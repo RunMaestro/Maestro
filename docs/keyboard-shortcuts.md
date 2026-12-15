@@ -82,6 +82,7 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
+| Send All Draft Messages       | unassigned by default   | unassigned by default     |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
 | Jump to Bottom                | `Cmd+Shift+J`           | `Ctrl+Shift+J`            |
 | Toggle Bookmark               | `Cmd+Shift+B`           | `Ctrl+Shift+B`            |
@@ -90,6 +91,7 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
 | Delegation Graph              | unassigned by default   | unassigned by default     |
+| Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |
 | Show/Hide Throughput Gauge    | `Opt+Cmd+Shift+T`       | `Alt+Ctrl+Shift+T`        |
@@ -110,6 +112,12 @@ replace each other rather than stacking, and their hotkeys stay live while one
 of them is up. Press `Opt+Cmd+U` from Director's Notes to land on the Usage
 Dashboard, then `Cmd+Shift+O` to go straight back. This holds for a rebound
 surface too, so a chord you chose yourself behaves the same as the default.
+
+When [Maestro Crew](./crew) is enabled in **Settings > Plugins**, `Ctrl+Cmd+C`
+(`Ctrl+Win+C` on Windows/Linux) toggles Crew HQ without intercepting copy
+(`Cmd+C` / `Ctrl+C`); **Crew: Open Team Dossiers** and **Crew: Dock / Float Live
+Stage** ship unbound and can be bound in **Settings > Shortcuts** or invoked
+from Quick Actions (`Cmd+K` / `Ctrl+K`).
 
 ## Panel Shortcuts
 

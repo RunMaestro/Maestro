@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Edit2, Save, X } from 'lucide-react';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { TemplatePromptTextarea } from './TemplatePromptTextarea';
 
 export interface CommandAccordionCardProps {
@@ -83,7 +84,7 @@ export function CommandAccordionCard({
 								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-all"
 								style={{
 									backgroundColor: theme.colors.success,
-									color: '#000000',
+									color: getStatusForeground(theme.colors, 'success'),
 								}}
 							>
 								<Save className="w-3 h-3" />

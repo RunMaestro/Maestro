@@ -12,6 +12,7 @@ import {
 	Ticket,
 } from 'lucide-react';
 import type { Theme, HistoryEntry } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { formatElapsedTime } from '../../utils/formatters';
 import { stripMarkdown } from '../../utils/textProcessing';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './historyConstants';
@@ -240,7 +241,10 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 						>
 							{entry.success ? (
 								entry.validated ? (
-									<DoubleCheck className="w-3 h-3" style={{ color: '#ffffff' }} />
+									<DoubleCheck
+										className="w-3 h-3"
+										style={{ color: getStatusForeground(theme.colors, 'success') }}
+									/>
 								) : (
 									<Check className="w-3 h-3" style={{ color: theme.colors.success }} />
 								)

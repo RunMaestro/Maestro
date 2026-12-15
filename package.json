@@ -147,6 +147,7 @@
 			"node_modules/smart-whisper/build/**/*",
 			"node_modules/onnxruntime-node/bin/**/*",
 			"node_modules/@github/copilot-sdk-*/**/*",
+			"node_modules/@img/sharp-libvips-*/**/*",
 			"dist/web-desktop/**/*"
 		],
 		"mac": {
@@ -644,7 +645,7 @@
 		"*.{js,cjs,mjs,jsx,ts,tsx,mts,cts}": [
 			"eslint --fix"
 		],
-		"{CLAUDE.md,docs/agent-guides/CANONICAL-UTILITIES.md}": [
+		"{CLAUDE.md,docs/agent-guides/{CANONICAL-UTILITIES,FEDERATION,SQLITE-VIEWER,STATS-ANALYTICS,CUE-PIPELINE,GROUP-CHAT,DATAVIEW,WEB-MOBILE}.md}": [
 			"node scripts/verify-docs-paths.mjs"
 		]
 	},

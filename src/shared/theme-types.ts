@@ -99,6 +99,22 @@ export interface ThemeColors {
 	warning: string;
 	/** Error state color (red tones) */
 	error: string;
+	/**
+	 * Text color for use ON success backgrounds. Optional: when unset it is
+	 * derived via `getStatusForeground` so every theme clears WCAG AA contrast.
+	 * Published as `--success-fg` by `useThemeStyles`.
+	 */
+	successForeground?: string;
+	/**
+	 * Text color for use ON warning backgrounds. Optional: derived via
+	 * `getStatusForeground` when unset. Published as `--warning-fg`.
+	 */
+	warningForeground?: string;
+	/**
+	 * Text color for use ON error backgrounds. Optional: derived via
+	 * `getStatusForeground` when unset. Published as `--error-fg`.
+	 */
+	errorForeground?: string;
 
 	/**
 	 * Background for a row or control under the pointer. Optional: when unset

@@ -26,6 +26,7 @@ import type {
 	CueTier1GrantRequest,
 } from '../../../../main/preload/cuePolicy';
 import type { Theme } from '../../../types';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { EscCloseButton } from '../../ui/EscCloseButton';
@@ -523,7 +524,7 @@ export function CueEscalationDrawer({
 														escalation.tier === 3
 															? {
 																	backgroundColor: theme.colors.error,
-																	color: '#ffffff',
+																	color: getStatusForeground(theme.colors, 'error'),
 																}
 															: {
 																	backgroundColor: theme.colors.accent,
@@ -629,7 +630,7 @@ export function CueEscalationDrawer({
 													className="px-2.5 py-1 rounded text-xs font-semibold cursor-pointer"
 													style={{
 														backgroundColor: theme.colors.error,
-														color: '#ffffff',
+														color: getStatusForeground(theme.colors, 'error'),
 													}}
 												>
 													Switch to Fail-Closed

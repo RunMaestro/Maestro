@@ -14,6 +14,25 @@ import { captureException, initRendererSentry } from './utils/sentry';
 import './index.css';
 
 const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
+const searchParams = new URLSearchParams(window.location.search);
+// HUD mode: the main process loads this same bundle into a transparent,
+// always-on-top child window with `?cadenzaHud`. Render just the floating
+// cadenza cards - no app chrome, no providers the cards don't need.
+const isCadenzaHud = searchParams.has('cadenzaHud');
+// Quick Chat mode: the hotkey-summoned floating chat window, loaded with
+// `?quickChat`. Renders only the chat view; the conversation runs in the app
+// window that owns the agent.
+const isQuickChat = searchParams.has('quickChat');
+// Floating widget mode: a desktop-level widget window (the Throughput Gauge,
+// the media player), loaded with `?floatingWidget=<id>`. Renders only that
+// widget's card; FloatingWidgetRoot refuses an id it does not know.
+const isFloatingWidget = searchParams.has(FLOATING_WIDGET_QUERY_PARAM);
+// Audio host mode: A Cappella's hidden window (src/main/acappella/audio-host-window.ts)
+// loads this bundle with `?acappellaAudio` purely to own an AudioContext, the
+// mic capture graph, and TTS playback. It renders nothing and must never mount
+// the app - a second full renderer would duplicate every store and listener.
+const isAcappellaAudioHost = searchParams.has('acappellaAudio');
+
 const AudioHostRoot = lazy(() =>
 	import('./acappella-audio').then((m) => ({ default: m.AudioHostRoot }))
 );
@@ -137,27 +156,6 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 	// Prevent default browser error handling
 	event.preventDefault();
 });
-
-// HUD mode: the main process loads this same bundle into a transparent,
-// always-on-top child window with `?cadenzaHud`. Render just the floating
-// cadenza cards - no app chrome, no providers the cards don't need.
-const isCadenzaHud = new URLSearchParams(window.location.search).has('cadenzaHud');
-// Quick Chat mode: the hotkey-summoned floating chat window, loaded with
-// `?quickChat`. Renders only the chat view; the conversation runs in the app
-// window that owns the agent.
-const isQuickChat = new URLSearchParams(window.location.search).has('quickChat');
-// Floating widget mode: a desktop-level widget window (the Throughput Gauge,
-// the media player), loaded with `?floatingWidget=<id>`. Renders only that
-// widget's card; FloatingWidgetRoot refuses an id it does not know.
-const isFloatingWidget = new URLSearchParams(window.location.search).has(
-	FLOATING_WIDGET_QUERY_PARAM
-);
-
-// Audio host mode: A Cappella's hidden window (src/main/acappella/audio-host-window.ts)
-// loads this bundle with `?acappellaAudio` purely to own an AudioContext, the
-// mic capture graph, and TTS playback. It renders nothing and must never mount
-// the app - a second full renderer would duplicate every store and listener.
-const isAcappellaAudioHost = new URLSearchParams(window.location.search).has('acappellaAudio');
 
 if (isAcappellaAudioHost) {
 	// The window is never painted, but drop the static splash anyway so anything

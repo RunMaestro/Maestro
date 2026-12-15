@@ -2006,6 +2006,65 @@ describe('app-lifecycle/window-manager', () => {
 		});
 	});
 
+	describe('window-shell-first creation (createWindowShell + loadWindow)', () => {
+		it('creates and hardens the primary dark shell without calling loadURL until loadWindow()', async () => {
+			const { WindowRegistry } = await import('../../../main/window-registry');
+			const registry = new WindowRegistry();
+			const windowManager = await makeWindowManager({ windowRegistry: registry });
+
+			const shell = windowManager.createWindowShell({
+				sessionIds: ['agent-1'],
+				bounds: { id: 'win-primary', x: 120, y: 140, width: 1300, height: 850 },
+			});
+
+			expect(shell.windowId).toBe('win-primary');
+			expect(shell.isMain).toBe(true);
+			expect(lastBrowserWindowOptions).toMatchObject({
+				x: 120,
+				y: 140,
+				width: 1300,
+				height: 850,
+				backgroundColor: '#0b0b0d',
+			});
+			// Security and lifecycle guards are wired immediately on shell creation.
+			expect(webContentsEventHandlers.has('will-attach-webview')).toBe(true);
+			expect(webContentsEventHandlers.has('will-navigate')).toBe(true);
+			// Registry knows about the primary immediately.
+			expect(registry.getPrimary()?.id).toBe('win-primary');
+			// Neither loadURL nor auto-updater has fired yet.
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+			expect(mockInitAutoUpdater).not.toHaveBeenCalled();
+
+			// Calling loadWindow() triggers loadURL once; repeated calls are idempotent.
+			windowManager.loadWindow(shell);
+			windowManager.loadWindow(shell);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith('app://app/index.html');
+		});
+
+		it('preserves showInactive demo behavior in createWindowShell()', async () => {
+			mockWindowStateStore.store.isMaximized = true;
+			const windowManager = await makeWindowManager({ showInactive: true });
+
+			windowManager.createWindowShell();
+
+			expect(lastBrowserWindowOptions?.show).toBe(false);
+			expect(mockWindowInstance.showInactive).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.maximize).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+		});
+
+		it('skips loadURL when the window shell was destroyed before loadWindow()', async () => {
+			const windowManager = await makeWindowManager();
+			const shell = windowManager.createWindowShell();
+			mockWindowInstance.isDestroyed.mockReturnValue(true);
+
+			windowManager.loadWindow(shell);
+
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+		});
+	});
+
 	// Display-configuration handling: saved bounds are validated against the
 	// current displays (via screen.getDisplayMatching) and an off-screen window
 	// (removed monitor / minimized sentinel) is repositioned onto the primary.

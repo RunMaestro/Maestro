@@ -10,6 +10,7 @@ import {
 	DEFAULT_CUE_INJECTION_THRESHOLD,
 	cueInjectionThresholdProblem,
 	CUE_SHELL_ARG_MODES,
+	CUE_SUSFACTOR_FAIL_MODES,
 	MAX_CUE_CONCURRENT_COMMANDS,
 	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
@@ -1031,9 +1032,24 @@ function validateWebhookConfig(
 	}
 }
 
+export interface ValidateSettingsOptions {
+	/**
+	 * When provided (loading an existing `cue.yaml` from disk), legacy
+	 * out-of-range or unrecognized values for `circuit_breaker_cooldown_minutes`,
+	 * `susfactor_fail_mode`, and `susfactor_max_chars` emit warnings here instead
+	 * of failing config-level validation and disarming valid subscriptions.
+	 * New edits omit this option so strict bounds stay enforced.
+	 */
+	legacyLoadWarnings?: string[];
+}
+
 /** Validates a settings block, including its shape and optional owner identifier. */
-export function validateSettings(rawSettings: unknown): string[] {
+export function validateSettings(
+	rawSettings: unknown,
+	options?: ValidateSettingsOptions
+): string[] {
 	const errors: string[] = [];
+	const legacyLoadWarnings = options?.legacyLoadWarnings;
 	if (rawSettings === undefined) return errors;
 	if (typeof rawSettings !== 'object' || rawSettings === null || Array.isArray(rawSettings)) {
 		errors.push('"settings" must be an object');
@@ -1126,6 +1142,31 @@ export function validateSettings(rawSettings: unknown): string[] {
 			);
 		}
 	}
+	if (settings.circuit_breaker_cooldown_minutes !== undefined) {
+		const rawCooldown = settings.circuit_breaker_cooldown_minutes;
+		const isPositiveInt =
+			typeof rawCooldown === 'number' &&
+			Number.isFinite(rawCooldown) &&
+			Number.isInteger(rawCooldown) &&
+			rawCooldown >= 1;
+		if (!isPositiveInt || rawCooldown > 1440) {
+			if (legacyLoadWarnings) {
+				if (isPositiveInt && rawCooldown > 1440) {
+					legacyLoadWarnings.push(
+						`"settings.circuit_breaker_cooldown_minutes" (${rawCooldown}) exceeds the 1-1440 range; clamping to 1440 at runtime`
+					);
+				} else {
+					legacyLoadWarnings.push(
+						`"settings.circuit_breaker_cooldown_minutes" (${JSON.stringify(rawCooldown)}) is invalid; ignoring and using the default cooldown`
+					);
+				}
+			} else {
+				errors.push(
+					'"settings.circuit_breaker_cooldown_minutes" must be a positive integer between 1 and 1440'
+				);
+			}
+		}
+	}
 	if (settings.max_cost_usd_per_day !== undefined) {
 		if (
 			typeof settings.max_cost_usd_per_day !== 'number' ||
@@ -1182,6 +1223,41 @@ export function validateSettings(rawSettings: unknown): string[] {
 			settings.susfactor_threshold > 1
 		) {
 			errors.push('"settings.susfactor_threshold" must be a number greater than 0 and at most 1');
+		}
+	}
+	if (settings.susfactor_fail_mode !== undefined) {
+		if (
+			typeof settings.susfactor_fail_mode !== 'string' ||
+			!(CUE_SUSFACTOR_FAIL_MODES as readonly string[]).includes(settings.susfactor_fail_mode)
+		) {
+			if (legacyLoadWarnings) {
+				legacyLoadWarnings.push(
+					`"settings.susfactor_fail_mode" (${JSON.stringify(settings.susfactor_fail_mode)}) is unrecognized; ignoring and retaining default screening behavior`
+				);
+			} else {
+				errors.push(
+					`"settings.susfactor_fail_mode" must be one of: ${CUE_SUSFACTOR_FAIL_MODES.join(', ')}`
+				);
+			}
+		}
+	}
+	if (settings.susfactor_max_chars !== undefined) {
+		// Accept any positive finite integer so existing cue.yaml files with
+		// values above MAX_CONFIGURABLE_SCORED_CHARS keep loading (runtime clamps
+		// them via resolveSusFactorMaxChars instead of disarming all subscriptions).
+		if (
+			typeof settings.susfactor_max_chars !== 'number' ||
+			!Number.isFinite(settings.susfactor_max_chars) ||
+			!Number.isInteger(settings.susfactor_max_chars) ||
+			settings.susfactor_max_chars < 1
+		) {
+			if (legacyLoadWarnings) {
+				legacyLoadWarnings.push(
+					`"settings.susfactor_max_chars" (${JSON.stringify(settings.susfactor_max_chars)}) is invalid; ignoring and retaining default screening behavior`
+				);
+			} else {
+				errors.push('"settings.susfactor_max_chars" must be a positive integer');
+			}
 		}
 	}
 	if (settings.failure_alert_threshold !== undefined) {
@@ -1376,13 +1452,27 @@ export function validateCueConfigDocument(
  */
 export interface PartitionedValidation {
 	configErrors: string[];
+	settingsWarnings: string[];
 	validIndices: number[];
 	subscriptionErrors: Array<{ index: number; errors: string[] }>;
 }
 
-export function partitionValidSubscriptions(config: unknown): PartitionedValidation {
+export interface PartitionValidationOptions {
+	/**
+	 * When true (loading an existing `cue.yaml`), warn and fall back for legacy
+	 * out-of-range cooldown or SusFactor values instead of invalidating the
+	 * whole config and disarming valid subscriptions.
+	 */
+	lenientLegacySettings?: boolean;
+}
+
+export function partitionValidSubscriptions(
+	config: unknown,
+	options?: PartitionValidationOptions
+): PartitionedValidation {
 	const result: PartitionedValidation = {
 		configErrors: [],
+		settingsWarnings: [],
 		validIndices: [],
 		subscriptionErrors: [],
 	};
@@ -1434,7 +1524,12 @@ export function partitionValidSubscriptions(config: unknown): PartitionedValidat
 		}
 	}
 
-	result.configErrors.push(...validateSettings(cfg.settings));
+	result.configErrors.push(
+		...validateSettings(
+			cfg.settings,
+			options?.lenientLegacySettings ? { legacyLoadWarnings: result.settingsWarnings } : undefined
+		)
+	);
 
 	return result;
 }

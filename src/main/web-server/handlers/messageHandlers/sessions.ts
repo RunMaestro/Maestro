@@ -19,7 +19,7 @@ import {
 	type DesktopAgentImportDeps,
 } from '../../../federation/import-agent';
 import { captureException } from '../../../utils/sentry';
-import type { CreateSessionConfig } from '../../types';
+import type { CreateSessionConfig, SessionHistoryResult } from '../../types';
 import { enrichSessionWithLiveInfo, invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type {
 	WebClient,
@@ -600,11 +600,11 @@ export function handleListDesktopSessions(
  * Errors are returned in the same response type rather than as a generic
  * `error` so the CLI's request/response pairing stays deterministic.
  */
-export function handleGetSessionHistory(
+export async function handleGetSessionHistory(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
-): void {
+): Promise<void> {
 	const tabId = typeof message.tabId === 'string' ? message.tabId : undefined;
 	if (!tabId) {
 		ctx.send(client, {
@@ -655,6 +655,30 @@ export function handleGetSessionHistory(
 		if (field === 'expectedCursor') expectedCursor = value;
 		else deltaBase = value;
 	}
+	// A hosted agent's tab: its transcript lives on its host, so read it there. A local tab
+	// answers null at once and keeps the synchronous read below.
+	const hosted = currentTurn
+		? null
+		: (ctx.callbacks.getHostedSessionHistory?.(tabId, { sinceMs, tail }) ?? null);
+	if (hosted) {
+		let read: SessionHistoryResult;
+		try {
+			read = await hosted;
+		} catch (error) {
+			// The host could not be read (most often: it is not connected). Answer with the
+			// reason in the same response type so the caller's pairing holds.
+			ctx.send(client, {
+				type: 'session_history_result',
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+				code: 'HOST_UNREACHABLE',
+				requestId: message.requestId,
+			});
+			return;
+		}
+		sendSessionHistory(ctx, client, message, read);
+		return;
+	}
 	const result = ctx.callbacks.getSessionHistory(
 		tabId,
 		currentTurn
@@ -678,6 +702,15 @@ export function handleGetSessionHistory(
 		return;
 	}
 
+	sendSessionHistory(ctx, client, message, result);
+}
+
+function sendSessionHistory(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage,
+	result: SessionHistoryResult
+): void {
 	ctx.send(client, {
 		type: 'session_history_result',
 		success: true,

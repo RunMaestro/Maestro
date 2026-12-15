@@ -145,4 +145,54 @@ describe('context:groomContext', () => {
 		expect(options.timeoutMs).toBeUndefined();
 		expect(options.sessionCustomModel).toBeUndefined();
 	});
+
+	describe('the model the agent chats on', () => {
+		const modelOf = () => groomContext.mock.calls[0][0].sessionCustomModel;
+
+		it('summarizes on it when the provider has no cheap model', async () => {
+			await register()({}, '/project', 'codex', 'summarize', {
+				cheapTurn: true,
+				customModel: 'gpt-6-luna',
+			});
+			expect(modelOf()).toBe('gpt-6-luna');
+		});
+
+		it("keeps a provider's cheap model for a summary", async () => {
+			await register()({}, '/project', 'claude-code', 'summarize', {
+				cheapTurn: true,
+				customModel: 'opus',
+			});
+			expect(modelOf()).toBe('haiku');
+		});
+
+		it('grooms on it', async () => {
+			await register()({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
+			expect(modelOf()).toBe('gpt-6-luna');
+		});
+
+		it.each([undefined, '', '   '])('falls back to the default for %j', async (customModel) => {
+			await register()({}, '/project', 'codex', 'groom', { customModel });
+			expect(modelOf()).toBeUndefined();
+		});
+
+		it('is not given to a utility agent of another provider', async () => {
+			await register({ utilityAgentId: 'claude-code' })({}, '/project', 'codex', 'groom', {
+				customModel: 'gpt-6-luna',
+			});
+			expect(groomContext.mock.calls[0][0]).toMatchObject({ agentType: 'claude-code' });
+			expect(modelOf()).toBeUndefined();
+		});
+
+		it('leaves a chosen utility model in charge', async () => {
+			await register({ utilityAgentId: 'codex', utilityModelId: 'gpt-5.5-mini' })(
+				{},
+				'/project',
+				'codex',
+				'groom',
+				{ customModel: 'gpt-6-luna' }
+			);
+			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
+			expect(modelOf()).toBeUndefined();
+		});
+	});
 });

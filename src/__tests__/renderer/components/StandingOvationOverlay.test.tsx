@@ -5,7 +5,7 @@
  * the user turned it on, fading it out when the overlay goes away.
  */
 
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StandingOvationOverlay } from '../../../renderer/components/StandingOvationOverlay';
 import { CONDUCTOR_BADGES } from '../../../renderer/constants/conductorBadges';
@@ -79,5 +79,26 @@ describe('StandingOvationOverlay', () => {
 
 		unmount();
 		expect(stopApplause).toHaveBeenCalledTimes(1);
+	});
+
+	it('opens the swag shop without closing the ovation', () => {
+		const onClose = vi.fn();
+		renderWithLayerStack(
+			<StandingOvationOverlay
+				theme={mockTheme}
+				themeMode="dark"
+				badge={CONDUCTOR_BADGES[2]}
+				cumulativeTimeMs={CONDUCTOR_BADGES[2].requiredTimeMs + HOUR}
+				onClose={onClose}
+				disableConfetti
+			/>
+		);
+
+		fireEvent.click(screen.getByLabelText('Swag shop'));
+
+		expect(window.maestro.shell.openExternal).toHaveBeenCalledWith(
+			expect.stringContaining('https://runmaestro.ai/swag/')
+		);
+		expect(onClose).not.toHaveBeenCalled();
 	});
 });

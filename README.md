@@ -199,6 +199,7 @@ Full documentation and usage guide available at **[docs.runmaestro.ai](https://d
 
 - **Discord**: [Join Us](https://runmaestro.ai/discord)
 - **GitHub Issues**: [Report bugs & request features](https://github.com/RunMaestro/Maestro/issues)
+- **Swag**: [Maestro swag shop](https://runmaestro.ai/swag/) - everything is sold at cost
 
 ## Team
 

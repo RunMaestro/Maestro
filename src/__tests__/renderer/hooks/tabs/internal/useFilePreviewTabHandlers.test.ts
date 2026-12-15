@@ -19,6 +19,7 @@ import { useMediaPlaybackStore } from '../../../../../renderer/stores/mediaPlayb
 import { useUIStore } from '../../../../../renderer/stores/uiStore';
 import { reopenUnifiedClosedTab } from '../../../../../renderer/utils/tabHelpers';
 import { recordJourney } from '../../../../../renderer/services/userJourney';
+import { isWebDesktop } from '../../../../../renderer/utils/runtimeContext';
 import {
 	createMockAITab,
 	createMockBrowserTab,
@@ -32,9 +33,15 @@ vi.mock('../../../../../renderer/services/userJourney', () => ({
 	recordJourney: vi.fn(),
 }));
 
+vi.mock('../../../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../../renderer/utils/runtimeContext')>()),
+	isWebDesktop: vi.fn(() => false),
+}));
+
 describe('useFilePreviewTabHandlers', () => {
 	beforeEach(() => {
 		vi.mocked(recordJourney).mockClear();
+		vi.mocked(isWebDesktop).mockReturnValue(false);
 		resetTabHandlerStores();
 		resetFilePreviewTabCacheState();
 		useMediaPlaybackStore.setState({
@@ -1667,6 +1674,136 @@ describe('useFilePreviewTabHandlers', () => {
 			expect(recovered.contentEvicted).toBe(false);
 			expect(recovered.loadError).toBeUndefined();
 			expect(recovered.isLoading).toBe(false);
+		});
+
+		it('falls back to persisted sessions:getFileTabContent when disk read fails for a projected tab', async () => {
+			const evictedTab = createMockFileTab({
+				id: 'file-fallback',
+				path: '/repo/offline.md',
+				name: 'offline',
+				content: '',
+				contentEvicted: true,
+			});
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [evictedTab],
+				activeFileTabId: null,
+			});
+			vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+			const getFileTabContent = vi.fn().mockResolvedValueOnce({
+				content: 'persisted-fallback-body',
+				lastModified: 12_345,
+				path: '/repo/offline.md',
+			});
+			(window.maestro.sessions as any).getFileTabContent = getFileTabContent;
+
+			try {
+				const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+				await act(async () => {
+					await result.current.handleSelectFileTab('file-fallback');
+				});
+
+				expect(getFileTabContent).toHaveBeenCalledWith('test-session', 'file-fallback');
+				const hydrated = getSession().filePreviewTabs.find((t) => t.id === 'file-fallback')!;
+				expect(hydrated.content).toBe('persisted-fallback-body');
+				expect(hydrated.lastModified).toBe(12_345);
+				expect(hydrated.contentEvicted).toBe(false);
+				expect(hydrated.loadError).toBeUndefined();
+			} finally {
+				delete (window.maestro.sessions as any).getFileTabContent;
+			}
+		});
+
+		it('rejects desktop-only maestro-media:// fallback URLs in web-desktop while keeping data URLs and desktop behavior intact', async () => {
+			const mediaUrl = 'maestro-media://stream/tok/2f7265706f2f70686f746f2e706e67';
+			const evictedImageTab = createMockFileTab({
+				id: 'file-media-fallback',
+				path: '/repo/photo.png',
+				name: 'photo',
+				extension: '.png',
+				content: '',
+				contentEvicted: true,
+			});
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [evictedImageTab],
+				activeFileTabId: null,
+			});
+
+			// Web-desktop browser must reject desktop-only maestro-media:// fallback and keep retryable loadError.
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+			const getFileTabContent = vi.fn().mockResolvedValueOnce({
+				content: mediaUrl,
+				lastModified: 12_345,
+				path: '/repo/photo.png',
+			});
+			(window.maestro.sessions as any).getFileTabContent = getFileTabContent;
+
+			try {
+				const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+				await act(async () => {
+					await result.current.handleSelectFileTab('file-media-fallback');
+				});
+
+				expect(getFileTabContent).toHaveBeenCalledWith('test-session', 'file-media-fallback');
+				const rejected = getSession().filePreviewTabs.find((t) => t.id === 'file-media-fallback')!;
+				expect(rejected.content).toBe('');
+				expect(rejected.contentEvicted).toBe(true);
+				expect(rejected.loadError).toContain('ENOENT');
+				expect(isFileTabLoadBlocked(rejected)).toBe(true);
+
+				// Browser-compatible data: URL fallback is still accepted in web-desktop.
+				const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+				vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+				getFileTabContent.mockResolvedValueOnce({
+					content: dataUrl,
+					lastModified: 22_222,
+					path: '/repo/photo.png',
+				});
+				await act(async () => {
+					await result.current.handleSelectFileTab('file-media-fallback');
+				});
+				const acceptedDataUrl = getSession().filePreviewTabs.find(
+					(t) => t.id === 'file-media-fallback'
+				)!;
+				expect(acceptedDataUrl.content).toBe(dataUrl);
+				expect(acceptedDataUrl.contentEvicted).toBe(false);
+				expect(acceptedDataUrl.loadError).toBeUndefined();
+
+				// Desktop Electron still accepts maestro-media:// fallback unchanged.
+				vi.mocked(isWebDesktop).mockReturnValue(false);
+				act(() => {
+					useSessionStore.setState({
+						sessions: [
+							{
+								...getSession(),
+								activeFileTabId: null,
+								filePreviewTabs: [evictedImageTab],
+							},
+						],
+					});
+				});
+				vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+				getFileTabContent.mockResolvedValueOnce({
+					content: mediaUrl,
+					lastModified: 33_333,
+					path: '/repo/photo.png',
+				});
+				await act(async () => {
+					await result.current.handleSelectFileTab('file-media-fallback');
+				});
+				const acceptedDesktop = getSession().filePreviewTabs.find(
+					(t) => t.id === 'file-media-fallback'
+				)!;
+				expect(acceptedDesktop.content).toBe(mediaUrl);
+				expect(acceptedDesktop.contentEvicted).toBe(false);
+				expect(acceptedDesktop.loadError).toBeUndefined();
+			} finally {
+				delete (window.maestro.sessions as any).getFileTabContent;
+			}
 		});
 
 		it('prevents a late rehydration read from overwriting a newer preview or clearing its isLoading', async () => {

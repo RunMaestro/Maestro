@@ -1,7 +1,8 @@
 /**
- * The About card's default size fills the window's height once the gilt
- * frame hangs at full weight above and below it, and keeps its fixed width.
- * Modal still clamps the result, so a saved size or a short window wins.
+ * The About card's default height CAP is the window's height less the gilt
+ * frame at full weight above and below it, at a fixed width. The card fits its
+ * content under that cap (Modal `fitContentHeight`). Modal still clamps the
+ * cap, so a saved size or a short window wins.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -23,7 +24,7 @@ describe('aboutDefaultSize', () => {
 		expect((h - size.height) / 2).toBe(ABOUT_FRAME_THICKNESS + ABOUT_FRAME_MARGIN);
 	});
 
-	it('is taller than the old fixed 768px card on a 900px window', () => {
+	it('caps the card above the old fixed 768px on a 900px window', () => {
 		const viewport = { width: 1440, height: 900 };
 		const size = resolveModalSize({
 			defaultSize: aboutDefaultSize(viewport),
@@ -35,7 +36,7 @@ describe('aboutDefaultSize', () => {
 		expect(size.height).toBeLessThanOrEqual(900 - 2 * ABOUT_FRAME_THICKNESS);
 	});
 
-	it('lets a size the user saved win over the default', () => {
+	it('lets a size the user saved replace the default cap', () => {
 		const viewport = { width: 1440, height: 900 };
 		const size = resolveModalSize({
 			savedSize: { width: 700, height: 600 },

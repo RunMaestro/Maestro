@@ -75,7 +75,13 @@ function readCommand(args: string[], signal: AbortSignal): Promise<string> {
 		execFile(
 			tailscaleExecutable(),
 			args,
-			{ signal, timeout: 5000, maxBuffer: TAILSCALE_MAX_BYTES, windowsHide: true },
+			{
+				signal,
+				timeout: 5000,
+				maxBuffer: TAILSCALE_MAX_BYTES,
+				windowsHide: true,
+				env: { ...process.env, TERM: process.env.TERM || 'dumb' },
+			},
 			(error, stdout, stderr) => {
 				if (error) reject(commandError(error, stderr, signal));
 				else if (signal.aborted) reject(commandError(undefined, '', signal));

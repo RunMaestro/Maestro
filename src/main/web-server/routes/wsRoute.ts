@@ -40,6 +40,7 @@ import {
 	enableWebSocketChunks,
 	sendBounded,
 } from '../services/socket-send';
+import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
 import type {
 	Theme,
 	WebClient,
@@ -66,6 +67,55 @@ const WS_CLOSE_SERVICE_RESTART = 1012;
 /** Host-side WebSocket ping interval to prune zombie half-open sockets. */
 const WS_SERVER_PING_INTERVAL_MS = 30_000;
 const WS_SERVER_MAX_MISSED_PONGS = 2;
+/** Cap initial legacy `autorun_state` frame size before trimming to progress summary fields. */
+const LEGACY_INITIAL_AUTORUN_MAX_BYTES = 32 * 1024;
+
+function toSlimLegacySession(session: SessionData): SessionData {
+	const raw = session as SessionData & {
+		aiLogs?: unknown;
+		shellLogs?: unknown;
+		snoozedTabs?: unknown;
+		autoRunState?: unknown;
+	};
+	const hasHeavyFields =
+		'aiLogs' in raw ||
+		'shellLogs' in raw ||
+		'snoozedTabs' in raw ||
+		'autoRunState' in raw ||
+		(Array.isArray(raw.aiTabs) &&
+			raw.aiTabs.some((tab) => tab && typeof tab === 'object' && 'logs' in tab));
+	if (!hasHeavyFields) return session;
+	const {
+		aiLogs: _aiLogs,
+		shellLogs: _shellLogs,
+		snoozedTabs: _snoozed,
+		autoRunState: _autoRun,
+		...rest
+	} = raw;
+	if (Array.isArray(rest.aiTabs)) {
+		rest.aiTabs = rest.aiTabs.map((tab) => {
+			if (!tab || typeof tab !== 'object' || !('logs' in tab)) return tab;
+			const { logs: _logs, ...slimTab } = tab as typeof tab & { logs?: unknown };
+			return slimTab;
+		});
+	}
+	return rest;
+}
+
+function toSlimAutoRunState(state: AutoRunState): AutoRunState {
+	const slim: AutoRunState = {
+		isRunning: state.isRunning,
+		totalTasks: state.totalTasks,
+		completedTasks: state.completedTasks,
+		currentTaskIndex: state.currentTaskIndex,
+	};
+	if (state.isStopping !== undefined) slim.isStopping = state.isStopping;
+	if (state.errorPaused !== undefined) slim.errorPaused = state.errorPaused;
+	if (state.goalMode !== undefined) slim.goalMode = state.goalMode;
+	if (state.goalProgress !== undefined) slim.goalProgress = state.goalProgress;
+	if (state.goalIteration !== undefined) slim.goalIteration = state.goalIteration;
+	return slim;
+}
 
 export type WsAdmissionResult =
 	| boolean
@@ -450,18 +500,16 @@ export class WsRoute {
 			// pushes. Bridge clients (`?bridgeChunks=1`) hydrate through `bridge.invoke` and drop
 			// these frames on arrival, so skip serializing and shipping them on every connect/resume.
 			if (!isBridgeClient) {
-				// Send initial sessions list (all sessions, not just "live" ones)
+				// Send initial sessions list (all sessions, not just "live" ones) in the slim shape
 				if (this.callbacks.getSessions) {
 					const allSessions = this.callbacks.getSessions(auth.cli === true);
-					const sessionsWithLiveInfo = allSessions.map((s) => {
-						const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
-						return {
-							...s,
-							agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
-							liveEnabledAt: liveInfo?.enabledAt,
-							isLive: this.callbacks.isSessionLive?.(s.id) || false,
-						};
-					});
+					const sessionsWithLiveInfo = allSessions.map((s) =>
+						enrichSessionWithLiveInfo(
+							toSlimLegacySession(s),
+							this.callbacks.getLiveSessionInfo,
+							this.callbacks.isSessionLive
+						)
+					);
 					sendBounded(
 						socket,
 						JSON.stringify({
@@ -526,15 +574,22 @@ export class WsRoute {
 							`Sending initial AutoRun state for session ${sid}: tasks=${state.completedTasks}/${state.totalTasks}`,
 							LOG_CONTEXT
 						);
-						sendBounded(
-							socket,
-							JSON.stringify({
+						const timestamp = Date.now();
+						let wire = JSON.stringify({
+							type: 'autorun_state',
+							sessionId: sid,
+							state,
+							timestamp,
+						});
+						if (!isBridgeClient && Buffer.byteLength(wire) > LEGACY_INITIAL_AUTORUN_MAX_BYTES) {
+							wire = JSON.stringify({
 								type: 'autorun_state',
 								sessionId: sid,
-								state,
-								timestamp: Date.now(),
-							})
-						);
+								state: toSlimAutoRunState(state),
+								timestamp,
+							});
+						}
+						sendBounded(socket, wire);
 					}
 				});
 			}

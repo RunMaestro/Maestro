@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import type { Session, Theme, RightPanelTab, BatchRunState } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import type { FileTreeChanges } from '../utils/fileExplorer';
 import { FileExplorerPanel } from './FileExplorerPanel';
 import type { HistoryPanelHandle } from './HistoryPanel';
@@ -1020,7 +1021,7 @@ export const RightPanel = memo(
 										className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-90"
 										style={{
 											backgroundColor: theme.colors.error,
-											color: 'white',
+											color: getStatusForeground(theme.colors, 'error'),
 										}}
 										title="Force kill the running process"
 									>
@@ -1322,7 +1323,7 @@ export const RightPanel = memo(
 												className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
 												style={{
 													backgroundColor: theme.colors.error,
-													color: 'white',
+													color: getStatusForeground(theme.colors, 'error'),
 													opacity: isMirroredRun ? 0.6 : 1,
 												}}
 												title={
@@ -1343,7 +1344,7 @@ export const RightPanel = memo(
 											className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
 											style={{
 												backgroundColor: theme.colors.error,
-												color: 'white',
+												color: getStatusForeground(theme.colors, 'error'),
 												border: `1px solid ${theme.colors.error}`,
 												opacity: isMirroredRun ? 0.6 : 1,
 											}}

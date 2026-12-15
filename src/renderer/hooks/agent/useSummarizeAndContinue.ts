@@ -16,6 +16,7 @@
  */
 
 import {
+	codifyTurnSettings,
 	projectTabProvider,
 	resolveTabNativeProvider,
 	resolveTabProvider,
@@ -256,6 +257,8 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						customPath: launchSession.customPath,
 						customArgs: launchSession.customArgs,
 						customEnvVars: launchSession.customEnvVars,
+						// The model this tab's chat turns run on, for a provider with no cheap model.
+						customModel: codifyTurnSettings(sourceTab, session).turnModel,
 						claudeTokenSource: getClaudeTokenSourceFields(launchSession),
 					},
 					sourceTab.logs,

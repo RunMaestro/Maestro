@@ -9,6 +9,7 @@ import {
 	selectModalOpen,
 	selectModalData,
 } from '../stores/modalStore';
+import { DraftMessagesModalHost } from './DraftMessagesModal';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
@@ -151,6 +152,9 @@ const PianolaModal = createRetryableLazy(async () => ({
 }));
 const ComputerHistoryViewer = createRetryableLazy(async () => ({
 	default: (await import('./ComputerHistory')).ComputerHistoryViewer,
+}));
+const CrewModal = createRetryableLazy(async () => ({
+	default: (await import('./Crew/CrewModal')).CrewModal,
 }));
 
 function LazyModalErrorDialog({
@@ -428,6 +432,7 @@ function AppStandaloneModalsInner({
 	const tourFromWizard = useModalStore(selectModalData('tour'))?.fromWizard ?? false;
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
+	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
 	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
 	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
@@ -524,6 +529,7 @@ function AppStandaloneModalsInner({
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />
 			)}
+			<DraftMessagesModalHost theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
 				errorFallback={
@@ -882,6 +888,19 @@ function AppStandaloneModalsInner({
 					<ComputerHistoryViewer theme={theme} onClose={modalCloser('computerHistory')} />
 				)}
 			</LazyBoundary>
+
+			{/* --- MAESTRO CREW HQ (parked while Encore crew is enabled, outside MainPanel isolation) --- */}
+			{encoreFeatures.crew && (
+				<LazyBoundary
+					errorFallback={
+						crewHqOpen
+							? renderLazyModalErrorFallback(theme, 'Maestro Crew HQ', modalCloser('crewHq'))
+							: null
+					}
+				>
+					<CrewModal theme={theme} isOpen={crewHqOpen} onClose={modalCloser('crewHq')} />
+				</LazyBoundary>
+			)}
 
 			{/* --- MAESTRO CUE YAML EDITOR (standalone, lazy-loaded) --- */}
 			<LazyBoundary

@@ -71,6 +71,26 @@ export interface AntigravityStepStore {
 	readToolResult(conversationId: string, stepIndex: number): string;
 }
 
+/**
+ * Read-only provider registered by the host (`src/main/index.ts` or `maestro-cli host`)
+ * to serve bounded (`<= 256 KB`), DLP-scrubbed, commercial-only Crew mirror snapshots
+ * over Maestro's authenticated SSH-forwarded WebSocket transport (Floor #7).
+ */
+export interface CrewMirrorRequestOptions {
+	maxTasks?: number;
+	includeRoster?: boolean;
+}
+
+export interface CrewMirrorProviderResponse {
+	supported: boolean;
+	snapshot?: Record<string, unknown>;
+	error?: string;
+}
+
+export type CrewMirrorProvider = (
+	options: CrewMirrorRequestOptions
+) => Promise<CrewMirrorProviderResponse> | CrewMirrorProviderResponse;
+
 const noop = (): void => {};
 
 const NOOP_LOGGER: MaestroLibLogger = { debug: noop, info: noop, warn: noop, error: noop };
@@ -87,6 +107,7 @@ let hostAntigravityStepStore: AntigravityStepStore = {
 	readThinking: () => '',
 	readToolResult: () => '',
 };
+let hostCrewMirrorProvider: CrewMirrorProvider = () => ({ supported: false });
 
 export function setMaestroLibLogger(next: MaestroLibLogger): void {
 	hostLogger = next;
@@ -119,6 +140,10 @@ export async function resolveSshTranslationFs(remote: SshRemoteConfig): Promise<
 
 export function setMaestroLibAntigravityStepStore(next: AntigravityStepStore): void {
 	hostAntigravityStepStore = next;
+}
+
+export function setMaestroLibCrewMirrorProvider(next: CrewMirrorProvider): void {
+	hostCrewMirrorProvider = next;
 }
 
 /**
@@ -191,3 +216,13 @@ export const antigravityStepStore: AntigravityStepStore = {
 	readThinking: (...args) => hostAntigravityStepStore.readThinking(...args),
 	readToolResult: (...args) => hostAntigravityStepStore.readToolResult(...args),
 };
+
+/**
+ * Read-only Crew mirror snapshot served by the registered host provider.
+ * Unregistered hosts answer `{ supported: false }`.
+ */
+export async function getCrewMirrorSnapshot(
+	options: CrewMirrorRequestOptions = {}
+): Promise<CrewMirrorProviderResponse> {
+	return hostCrewMirrorProvider(options);
+}

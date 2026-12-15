@@ -22,6 +22,22 @@ import {
 	type ExplicitHostEndpoint,
 } from './discovery';
 import { CLI_SECRET_HEADER } from '../../webLogin';
+import {
+	CALLER_RUN_UNAVAILABLE_CLOSE_CODE,
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+	isCallerRunUnavailableClose,
+} from './caller-run-unavailable';
+export {
+	CALLER_RUN_UNAVAILABLE_CLOSE_CODE,
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+	isCallerRunUnavailableClose,
+};
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
@@ -88,6 +104,7 @@ interface PendingRequest {
 
 export class BridgeConnection {
 	private ws: WebSocket | null = null;
+	private callerRunUnavailable = false;
 	private pendingRequests: Map<string, PendingRequest> = new Map();
 	/** What kind of peer the discovery file named, so an error can say who refused. */
 	private hostKind: CliServerInfo['hostKind'];
@@ -99,6 +116,7 @@ export class BridgeConnection {
 	 * Throws `MaestroNotRunningError` when no host is running or reachable.
 	 */
 	async connect(): Promise<void> {
+		this.callerRunUnavailable = false;
 		const explicit = this.options.endpoint;
 		if (explicit && !isDialableEndpoint(explicit)) {
 			// Never echo the endpoint: it holds the token.
@@ -173,7 +191,7 @@ export class BridgeConnection {
 				headers[CALLER_RUN_PROOF_HEADER] = proof;
 			} catch {
 				// Never expose the delivery path, file contents or OS error.
-				throw new Error('CallerRunUnavailable');
+				throw new CallerRunUnavailableError();
 			}
 		}
 
@@ -230,7 +248,9 @@ export class BridgeConnection {
 		commandOptions: SendCommandOptions = {}
 	): Promise<T> {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-			throw new Error('Not connected to Maestro');
+			throw this.callerRunUnavailable
+				? new CallerRunUnavailableError({ closeCode: CALLER_RUN_UNAVAILABLE_CLOSE_CODE })
+				: new Error('Not connected to Maestro');
 		}
 
 		const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -290,11 +310,14 @@ export class BridgeConnection {
 
 		this.ws.on('close', (code?: number, reason?: Buffer) => {
 			const reasonStr = reason?.toString();
+			const isCallerUnavailable = isCallerRunUnavailableClose(code, reasonStr);
+			if (isCallerUnavailable) this.callerRunUnavailable = true;
+			const error = isCallerUnavailable
+				? new CallerRunUnavailableError({ closeCode: code })
+				: new ConnectionClosedError({ closedByCaller: false, code, reason: reasonStr });
 			for (const [, pending] of this.pendingRequests) {
 				clearTimeout(pending.timeout);
-				pending.reject(
-					new ConnectionClosedError({ closedByCaller: false, code, reason: reasonStr })
-				);
+				pending.reject(error);
 			}
 			this.pendingRequests.clear();
 			this.ws = null;

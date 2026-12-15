@@ -36,6 +36,7 @@ export const CHUNK_NAMES = [
 	'peer',
 	'extra',
 	'cue',
+	'crew',
 	'host',
 	'dataview',
 	'pianola',
@@ -63,6 +64,10 @@ export const SHARED_MODULES = new Map([
 	[
 		normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/client/not-running.ts')),
 		'notRunning',
+	],
+	[
+		normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/client/caller-run-unavailable.ts')),
+		'callerRunUnavailable',
 	],
 	[
 		normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/client/bridge-connection.ts')),
@@ -122,8 +127,8 @@ const rawMdPlugin = {
 const lazyChunksExternalPlugin = {
 	name: 'lazy-chunks-external',
 	setup(build) {
-		build.onResolve({ filter: /^\.\/commands\/chunks\/([a-z-]+)$/ }, (args) => {
-			const match = /^\.\/commands\/chunks\/([a-z-]+)$/.exec(args.path);
+		build.onResolve({ filter: /^(?:\.\/commands|\.\.)\/chunks\/([a-z-]+)$/ }, (args) => {
+			const match = /^(?:\.\/commands|\.\.)\/chunks\/([a-z-]+)$/.exec(args.path);
 			if (!match || !CHUNK_NAMES.includes(match[1])) return null;
 			return {
 				path: `./maestro-cli-${match[1]}.cjs`,

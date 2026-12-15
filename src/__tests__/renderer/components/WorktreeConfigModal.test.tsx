@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, cleanup } from '@testing-library/react';
 import { WorktreeConfigModal } from '../../../renderer/components/WorktreeConfigModal';
-import { LayerStackProvider, useLayerStack } from '../../../renderer/contexts/LayerStackContext';
+import { LayerStackProvider, useLayerSnapshot } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
 import { createMockSession } from '../../helpers/mockSession';
 
@@ -84,8 +84,8 @@ describe('WorktreeConfigModal', () => {
 		let topAriaLabel: string | undefined;
 
 		function LayerProbe() {
-			const { getTopLayer } = useLayerStack();
-			topAriaLabel = getTopLayer()?.ariaLabel;
+			const layers = useLayerSnapshot();
+			topAriaLabel = layers[layers.length - 1]?.ariaLabel;
 			return null;
 		}
 

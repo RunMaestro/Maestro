@@ -1491,9 +1491,21 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									mine.content !== '' &&
 									(!isWebDesktop() || !isMediaStreamUrl(mine.content))
 								) {
-									return { ...tab, content: mine.content, lastModified: mine.lastModified };
+									return {
+										...tab,
+										content: mine.content,
+										lastModified: mine.lastModified,
+										...(tab.contentEvicted ? { contentEvicted: false } : {}),
+									};
 								}
-								return unusableStreamUrl ? { ...tab, content: '', lastModified: 0 } : tab;
+								return unusableStreamUrl
+									? {
+											...tab,
+											content: '',
+											lastModified: 0,
+											...(tab.path ? { contentEvicted: true } : {}),
+										}
+									: tab;
 							});
 							const updated = {
 								...merged,

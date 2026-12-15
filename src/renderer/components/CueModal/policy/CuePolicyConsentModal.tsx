@@ -24,6 +24,7 @@ import type { CuePolicyViolation, CueWaiverRecord } from '../../../../shared/cue
 import { CUE_TIER3_MIN_REASON_LENGTH } from '../../../../shared/cue/policy-registry';
 import type { CuePolicyGrantRequest } from '../../../../main/preload/cuePolicy';
 import type { Theme } from '../../../types';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { Modal, MODAL_BUTTON_BASE_CLASS, MODAL_BUTTON_SECONDARY_CLASS } from '../../ui/Modal';
 import { EscCloseButton } from '../../ui/EscCloseButton';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -447,7 +448,7 @@ export function CuePolicyConsentModal({
 						isCritical
 							? {
 									backgroundColor: theme.colors.error,
-									color: '#ffffff',
+									color: getStatusForeground(theme.colors, 'error'),
 								}
 							: {
 									backgroundColor: theme.colors.accent,

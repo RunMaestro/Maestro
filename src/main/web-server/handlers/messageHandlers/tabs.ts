@@ -1386,6 +1386,18 @@ export function handleOpenModal(
 		typeof message.group === 'string' && message.group.length > 0 ? message.group : undefined;
 	const agentId =
 		typeof message.agent === 'string' && message.agent.length > 0 ? message.agent : undefined;
+	let modalParams: Record<string, string> | undefined;
+	if (message.params && typeof message.params === 'object' && !Array.isArray(message.params)) {
+		const entries: Array<[string, string]> = [];
+		for (const [key, value] of Object.entries(message.params as Record<string, unknown>)) {
+			if (typeof value === 'string' && value.trim().length > 0) {
+				entries.push([key, value.trim()]);
+			}
+		}
+		if (entries.length > 0) {
+			modalParams = Object.fromEntries(entries);
+		}
+	}
 
 	const sendResult = (success: boolean, error?: string) => {
 		ctx.send(client, {
@@ -1464,6 +1476,7 @@ export function handleOpenModal(
 				subTab: subTabId,
 				group: target.group,
 				agent: target.agent,
+				...(modalParams ? { params: modalParams } : {}),
 			}),
 		formatReply: (success) => ({
 			success,

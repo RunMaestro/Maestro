@@ -545,10 +545,12 @@ describe('TuiDriver', () => {
 				'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n'
 			);
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
-			expect(writes()).toEqual(['\x1b[B']);
+			// "Yes" is drawn above the selector: Up heads toward it (a Down only
+			// reaches it where claude wraps the list).
+			expect(writes()).toEqual(['\x1b[A']);
 			feed('❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(writes()).toEqual(['\x1b[A', '\r']);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1244,6 +1246,9 @@ describe('TuiDriver', () => {
 			// "Go Back", then the editor with the conversation title written into its
 			// top border. A blind Enter 79 ms after the first answer used to land on
 			// "Go Back", and the labeled border kept `ready` from ever firing.
+			// "Continue" is drawn ABOVE the selected "Go Back": the driver presses Up.
+			// 2.1.341 wrapped a Down around to "Continue"; 2.1.347 does not, and a
+			// Down-only driver timed out on the selector parked on "Go Back".
 			const source = JSON.parse(
 				fs.readFileSync(
 					path.join(__dirname, '../../../scripts/harness-rules/rules.source.json'),
@@ -1301,10 +1306,10 @@ describe('TuiDriver', () => {
 				])
 			);
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
-			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B']);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A']);
 			feed(inkRepaint(6, ['❯ Continue', '  Go Back', '', copyFooter, '', '']));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r']);
 			expect(answered).toHaveBeenLastCalledWith('account-switch-copy-confirm');
 			expect(readyHandler).not.toHaveBeenCalled();
 
@@ -1313,7 +1318,7 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(
 				READY_TAP_INTERVAL_MS - 2 * (ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS) + 50
 			);
-			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r']);
 
 			const width = 120;
 			const label = ' An earlier prompt. (Branch 5) ';
@@ -1335,7 +1340,7 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
-			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r']);
 			expect(blocked).not.toHaveBeenCalled();
 		});
 

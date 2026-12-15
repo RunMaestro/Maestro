@@ -15,9 +15,10 @@
 // go do something.
 //
 // A `peer:agent` target (Federation) sends the same `cross_agent_ask` to that
-// peer's host and reads the reply the same way. `--from` and `--with-context`
-// name a LOCAL agent and its transcript, which the host cannot see, so they are
-// refused there rather than dropped.
+// peer's host and reads the reply the same way. `--from` names the asker there
+// (its consult tab and name), as the caller's own identity does; `--with-context`
+// forwards a LOCAL transcript the host cannot read, so it is refused there rather
+// than dropped.
 
 import { getSessionById, resolveAgentId } from '../services/storage';
 import {
@@ -125,9 +126,9 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	const askOnPeer = async (target: PeerTarget) => {
 		// `--btw` (and its `--tab`) rides the same message: a desktop host forks its own tab, as a
 		// `/btw` typed there does. A headless host refuses it.
-		if (options.from !== undefined || options.withContext) {
+		if (options.withContext) {
 			fail(
-				`${options.from !== undefined ? '--from' : '--with-context'} names a local agent, which the host on peer "${target.peer}" cannot see. Ask without it.`,
+				`--with-context forwards a local transcript, which the host on peer "${target.peer}" cannot read. Ask without it.`,
 				{},
 				ExitCode.InvalidUsage
 			);
@@ -138,27 +139,38 @@ export async function ask(agentId: string, question: string, options: AskOptions
 			fail(timeoutError);
 			return;
 		}
-		// A peer consult spends from this machine's chain like a local one. The
-		// chain id is not forwarded: the host keeps its own budget ledger.
+		// `--from`, or an agent's own shell, names the asker as a local ask does: the host keeps one
+		// consult tab per asking (machine, agent), named after it, so a follow-up continues that
+		// thread. The asker's working directory stays here: the host cannot read it.
+		let askerId: string | undefined;
+		if (options.from !== undefined) {
+			try {
+				askerId = resolveAgentId(options.from);
+			} catch (error) {
+				fail(`--from: ${error instanceof Error ? error.message : String(error)}`);
+				return;
+			}
+		} else {
+			askerId = readCallerIdentity(process.env)?.agentId;
+		}
+		const askerName = askerId ? getSessionById(askerId)?.name : undefined;
+		const askerFields: Record<string, unknown> = askerId
+			? {
+					askerKey: buildRemoteAskerKey({
+						machine: os.hostname(),
+						agentId: askerId,
+						tabId: CROSS_AGENT_ASK_TAB_ID,
+					}),
+					...(askerName ? { fromAgentName: askerName } : {}),
+				}
+			: {};
+		// A peer consult spends from this machine's chain like a local one, once the
+		// asker resolved. The chain id is not forwarded: the host keeps its own ledger.
 		const peerAdmission = admitCliConsult();
 		if (!peerAdmission.allowed) {
 			fail(peerAdmission.message, { code: peerAdmission.code });
 			return;
 		}
-		// An agent's own shell names it, as a local ask does: the host keeps one consult tab per
-		// asking (machine, agent), named after it, so a follow-up continues that thread.
-		const caller = readCallerIdentity(process.env);
-		const callerName = caller?.agentId ? getSessionById(caller.agentId)?.name : undefined;
-		const askerFields: Record<string, unknown> = caller?.agentId
-			? {
-					askerKey: buildRemoteAskerKey({
-						machine: os.hostname(),
-						agentId: caller.agentId,
-						tabId: CROSS_AGENT_ASK_TAB_ID,
-					}),
-					...(callerName ? { fromAgentName: callerName } : {}),
-				}
-			: {};
 		try {
 			await withPeerAgent(target, ({ agent, peer, withBridge }) =>
 				consult(withBridge, agent.id, question, askerFields, peerTimeoutMs, options, fail, {

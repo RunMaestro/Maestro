@@ -53,19 +53,19 @@ export const GitChangeCounts = memo(function GitChangeCounts({
 	return (
 		<span className={className} data-testid="git-change-counts">
 			{additions > 0 && (
-				<span className="flex items-center gap-0.5 text-green-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.success }}>
 					<Plus className={iconClassName} />
 					{additions}
 				</span>
 			)}
 			{deletions > 0 && (
-				<span className="flex items-center gap-0.5 text-red-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.error }}>
 					<Minus className={iconClassName} />
 					{deletions}
 				</span>
 			)}
 			{modified > 0 && (
-				<span className="flex items-center gap-0.5 text-orange-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.warning }}>
 					<FileEdit className={iconClassName} />
 					{modified}
 				</span>

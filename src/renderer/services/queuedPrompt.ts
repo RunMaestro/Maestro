@@ -241,6 +241,13 @@ export interface QueuedPromptOptions {
 	 * that said `@Backend` would otherwise pull that agent in.
 	 */
 	planMentions?: boolean;
+	/**
+	 * The page text of the Design Mode chips expanded into `text`
+	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
+	 * the text before `@mentions` are planned, exactly as the composer does, so
+	 * a page that said `@Backend` cannot consult that agent.
+	 */
+	designPickPageText?: string[];
 }
 
 /**
@@ -269,11 +276,19 @@ export function buildQueuedMessageItem({
 	turnSettings,
 	mentionRouting,
 	planMentions = true,
+	designPickPageText,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
+	const pageText = designPickPageText?.length ? designPickPageText : undefined;
 	const mentionPlan =
-		slashCommand || !planMentions ? null : planCrossAgentMentions(text, session.id, mentionRouting);
+		slashCommand || !planMentions
+			? null
+			: planCrossAgentMentions(
+					withoutDesignPickPageText(text, pageText),
+					session.id,
+					mentionRouting
+				);
 	const item: QueuedItem = {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -286,6 +301,7 @@ export function buildQueuedMessageItem({
 				}
 			: { type: 'message' as const, text }),
 		...(images && images.length > 0 ? { images: [...images] } : {}),
+		...(pageText ? { designPickPageText: [...pageText] } : {}),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
 		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
 		turnSettings: turnSettings ?? captureQueuedTurnSettings(tab, session),

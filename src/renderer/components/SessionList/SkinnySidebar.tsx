@@ -15,6 +15,7 @@ import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 import { isStudioProjectThread } from '../../utils/studioThreads';
+import { withFoldedWorktreeChildren } from '../../utils/sidebarRowOrder';
 
 /**
  * How much of the status color the initials badge is filled with. The active
@@ -97,7 +98,11 @@ interface SkinnySidebarProps {
 	visibleSessions: Session[];
 	/** Draw each agent as a two-letter badge instead of a bare status dot. */
 	showInitials: boolean;
+	/** Every parent's worktree children, including those folded out of `sortedSessions`. */
+	worktreeChildrenByParentId?: ReadonlyMap<string, Session[]>;
 }
+
+const NO_CHILDREN: ReadonlyMap<string, Session[]> = new Map();
 
 export const SkinnySidebar = memo(function SkinnySidebar({
 	theme,
@@ -113,6 +118,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	handleContextMenu,
 	visibleSessions,
 	showInitials,
+	worktreeChildrenByParentId = NO_CHILDREN,
 }: SkinnySidebarProps) {
 	const [hovered, setHovered] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
 	const consultedSessionIds = useConsultedSessionIds();
@@ -127,11 +133,17 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 			setHovered(null);
 		}
 	}, [hovered, visibleSessions]);
+	// `sortedSessions` leaves out the children of a folded parent, which the unread
+	// filter unfolds onto the rail, so the initials are built over them too.
+	const allSessions = useMemo(
+		() => withFoldedWorktreeChildren(sortedSessions, worktreeChildrenByParentId),
+		[sortedSessions, worktreeChildrenByParentId]
+	);
 	// Labels come from the WHOLE list, not the filtered one, so toggling the
 	// unread filter cannot rename an agent the user has already learned.
 	const initialsById = useMemo(
-		() => (showInitials ? buildAgentInitials(sortedSessions) : null),
-		[showInitials, sortedSessions]
+		() => (showInitials ? buildAgentInitials(allSessions) : null),
+		[showInitials, allSessions]
 	);
 
 	return (

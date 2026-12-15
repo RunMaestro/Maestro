@@ -130,4 +130,22 @@ describe('WizardContext reducer internals', () => {
 
 		expect(wizardReducer(dirtier, { type: 'RESET_WIZARD' })).toEqual(initialState);
 	});
+
+	it('toggles crewCompatible via SET_CREW_COMPATIBLE and resets to false', () => {
+		expect(initialState.crewCompatible).toBe(false);
+
+		const enabled = wizardReducer(initialState, {
+			type: 'SET_CREW_COMPATIBLE',
+			crewCompatible: true,
+		});
+		expect(enabled.crewCompatible).toBe(true);
+
+		const disabled = wizardReducer(enabled, {
+			type: 'SET_CREW_COMPATIBLE',
+			crewCompatible: false,
+		});
+		expect(disabled.crewCompatible).toBe(false);
+
+		expect(wizardReducer(enabled, { type: 'RESET_WIZARD' }).crewCompatible).toBe(false);
+	});
 });

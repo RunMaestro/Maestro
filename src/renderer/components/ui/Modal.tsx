@@ -40,6 +40,7 @@ import { X } from 'lucide-react';
 import { GhostIconButton } from './GhostIconButton';
 import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -228,6 +229,13 @@ export interface ModalProps {
 	minSize?: Partial<ModalSize>;
 	/** Maximum resizable frame size in pixels before viewport clamping. */
 	maxSize?: Partial<ModalSize>;
+	/**
+	 * With a `resizeKey`: the card is as tall as its content, and the resolved
+	 * height (saved, else `defaultSize`) is only its cap, past which the content
+	 * area scrolls. A drag sets the cap. See `fitContentHeight` on
+	 * `useResizableModal`.
+	 */
+	fitContentHeight?: boolean;
 	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
 	role?: 'dialog' | 'alertdialog';
 	/** Optional element ID labeling the modal (wired to aria-labelledby; omits aria-label when set). */
@@ -318,6 +326,7 @@ export function Modal({
 	defaultSize,
 	minSize,
 	maxSize,
+	fitContentHeight = false,
 	role = 'dialog',
 	ariaLabelledBy,
 	ariaDescribedBy,
@@ -352,6 +361,7 @@ export function Modal({
 		enabled: resizingEnabled,
 		externalRef: cardElementRef,
 		anchor: isFloating ? 'top-left' : 'center',
+		fitContentHeight,
 	});
 
 	// Register with layer stack for Escape handling and focus management. A hidden
@@ -773,7 +783,9 @@ export function ModalFooter({
 				className={`px-4 py-1.5 rounded text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed outline-none focus:ring-2 focus:ring-offset-1 ${confirmClassName}`}
 				style={{
 					backgroundColor: destructive ? theme.colors.error : theme.colors.accent,
-					color: destructive ? '#ffffff' : theme.colors.accentForeground,
+					color: destructive
+						? getStatusForeground(theme.colors, 'error')
+						: theme.colors.accentForeground,
 				}}
 			>
 				{confirmLabel}

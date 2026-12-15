@@ -20,6 +20,8 @@ import {
 	type CodexTransport,
 } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { parseGatewayUrlEdit } from '../../shared/local-models/gateway';
 import {
@@ -87,6 +89,7 @@ interface CreateAgentOptions {
 	contextWindow?: string;
 	providerPath?: string;
 	codexTransport?: string;
+	controlMode?: string;
 	sshRemote?: string;
 	sshCwd?: string;
 	syncHistoryToRemote?: string;
@@ -244,6 +247,21 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		codexTransport = normalized;
 	}
 
+	// Validate --control-mode (the New Agent dialog's Control Mode; only for a
+	// provider with native control). `current` is the default and is not sent.
+	let controlMode: HarnessControlMode | undefined;
+	if (options.controlMode !== undefined) {
+		let msg = controlModeRefusal(options.type, `"${name}"`);
+		if (!msg) {
+			try {
+				controlMode = parseControlMode(options.controlMode);
+			} catch (error) {
+				msg = error instanceof Error ? error.message : String(error);
+			}
+		}
+		if (msg) return failCommand(msg, options.json);
+	}
+
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
 	// the field behind the "Sync history to remote" checkbox in the UI).
 	let syncHistory: boolean | undefined;
@@ -389,10 +407,16 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
 	if (codexTransport) payload.codexTransport = codexTransport;
 	if (sessionKind) payload.sessionKind = sessionKind;
+	if (controlMode === 'native') payload.harnessControlMode = controlMode;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 	if (gatewayUrl) payload.gatewayUrl = gatewayUrl;
 	if (runOn) payload.runOn = runOn;
+
+	// Native control over SSH is created, as the New Agent dialog creates it, and
+	// said: every turn over SSH would be refused at spawn.
+	const notices =
+		controlMode === 'native' && sessionSshRemoteConfig ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	try {
 		const result = await sendCreateSession(payload);
@@ -438,6 +462,8 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 						...(result.skipped?.length ? { seedSkipped: result.skipped } : {}),
 						...(runOn ? { runOn } : {}),
 						...(peerPatch ? { peers: peerPatch } : {}),
+						...(controlMode !== undefined ? { controlMode } : {}),
+						...(notices.length > 0 ? { notices } : {}),
 					})
 				);
 			} else {
@@ -460,6 +486,8 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 					);
 				}
 				if (peerPatch) console.log('  Peers: saved (read them with show agent)');
+				if (controlMode !== undefined) console.log(`  Control mode: ${controlMode}`);
+				for (const notice of notices) console.log(`  ${notice}`);
 			}
 		} else {
 			return failCommand(result.error || 'Failed to create agent', options.json);

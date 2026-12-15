@@ -367,7 +367,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 						key: 'showStarredInUnreadFilter',
 						title: 'Show starred tabs when filtering by unread',
 						description:
-							'When the unread filter is active, starred tabs remain visible even if they have no unread messages.',
+							'When the unread filter is active, starred tabs and the Starred Sessions section in the Left Bar remain visible even if they have no unread messages.',
 						getValue: (s) => s.showStarredInUnreadFilter,
 						setValue: (s, v) => s.setShowStarredInUnreadFilter(v),
 						ariaLabel: 'Show starred tabs when filtering by unread',

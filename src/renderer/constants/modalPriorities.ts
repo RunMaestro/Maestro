@@ -226,6 +226,9 @@ export const MODAL_PRIORITIES = {
 	/** Batch runner modal for scratchpad auto mode */
 	BATCH_RUNNER: 720,
 
+	/** Crew standalone Shift Handoff / Standup drawer when Director's Notes is not open */
+	CREW_STANDALONE_STANDUP: 723,
+
 	/** Document selector modal (opens from BatchRunner to add documents) */
 	DOCUMENT_SELECTOR: 725,
 
@@ -280,6 +283,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
+
+	/** Crew Squad Draft Picker popover inside PromptComposerModal (> PROMPT_COMPOSER so Escape closes popover first) */
+	CREW_PROMPT_DRAFT_POPOVER: 726,
 
 	/** Agent prompt composer modal (opens from batch runner) */
 	AGENT_PROMPT_COMPOSER: 730,
@@ -345,6 +351,9 @@ export const MODAL_PRIORITIES = {
 	/** Execution queue browser modal */
 	EXECUTION_QUEUE_BROWSER: 670,
 
+	/** Draft Messages review (Cmd+K -> Send All Draft Messages). Its Send/Delete confirm is CONFIRM. */
+	DRAFT_MESSAGES: 669,
+
 	/** Keyboard shortcuts help modal */
 	SHORTCUTS_HELP: 650,
 
@@ -390,6 +399,15 @@ export const MODAL_PRIORITIES = {
 
 	/** Process monitor modal */
 	PROCESS_MONITOR: 550,
+
+	/** Crew Executive Impact Review & Yearbook modal */
+	CREW_YEARBOOK: 552,
+
+	/** Crew HQ persona dossier detail sub-modal (above CREW_HQ so Escape unwinds Dossier -> Crew HQ) */
+	CREW_DOSSIER_DETAIL: 549,
+
+	/** Crew HQ live stage, roster & watercooler modal */
+	CREW_HQ: 548,
 
 	/** Document Graph modal */
 	DOCUMENT_GRAPH: 545,
@@ -549,6 +567,9 @@ export const MODAL_PRIORITIES = {
 	 * which is what launches a checkout that can spill into it. */
 	GIT_COMMAND_RUNNER: 215,
 
+	/** Crew diff-to-persona attribution popover inside GitDiffViewer (> GIT_DIFF: 200) */
+	CREW_DIFF_ATTRIBUTION_POPOVER: 201,
+
 	/** Git diff preview overlay */
 	GIT_DIFF: 200,
 
@@ -567,6 +588,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Image lightbox overlay */
 	LIGHTBOX: 150,
+
+	/** Crew Squad Draft Picker popover in the main AI composer toolbar */
+	CREW_DRAFT_POPOVER: 146,
 
 	/** Edit-queued-item modal (below lightbox/annotator so those open on top of it
 	 * and Escape closes them first while editing a queued message's images). */

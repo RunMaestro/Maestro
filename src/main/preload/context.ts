@@ -63,6 +63,9 @@ export function createContextApi() {
 				customPath?: string;
 				customArgs?: string;
 				customEnvVars?: Record<string, string>;
+				// The model the agent's chat turns run on (the tab's, then the agent's).
+				// Used unless a cheap tier picks one, and never for a utility agent.
+				customModel?: string;
 				// Run this turn at the bottom of the model/effort ladders.
 				//
 				// Set it for summarization, whose output a human reads once. Do NOT set

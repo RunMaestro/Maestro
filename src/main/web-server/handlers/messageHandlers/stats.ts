@@ -3,10 +3,11 @@
  *
  * Extracted from WebSocketMessageHandler.ts. Handles:
  * get_stats_aggregation, get_model_usage, get_token_usage, get_lifetime_usage,
- * get_project_token_usage, get_stats_indexing, stats_query, get_achievements,
- * generate_director_notes_synopsis.
+ * get_leaderboard_standing, get_project_token_usage, get_stats_indexing, stats_query,
+ * get_achievements, generate_director_notes_synopsis.
  */
 
+import { app } from 'electron';
 import { getStatsDB } from '../../../stats/singleton';
 import { runReadonlyStatsQuery } from '../../../stats/readonly-query';
 import { readModelUsage } from '../../../local-models/model-usage';
@@ -24,6 +25,8 @@ import {
 	projectTokenUsageReplyFrame,
 } from '../../../../shared/projectTokenUsage';
 import { getLifetimeUsage } from '../../../stats/lifetime-usage/lifetime-usage-service';
+import { readLeaderboardStanding } from '../../../leaderboard/standing';
+import { leaderboardUserAgent } from '../../../leaderboard/sync';
 import { getSettingsStore } from '../../../stores';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
 import { getStatsIndexingState } from '../../../stats/stats-indexing';
@@ -183,6 +186,38 @@ export function handleGetLifetimeUsage(
 }
 
 /**
+ * Handle get_leaderboard_standing - the registered conductor's rank and the
+ * conductors directly ahead and behind (`maestro-cli leaderboard-standing`).
+ * The same read as About Maestro's standing strip. An install that is not
+ * registered gets a `success: false` reply and no request leaves the machine.
+ */
+export function handleGetLeaderboardStanding(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	readLeaderboardStanding({
+		registration: getSettingsStore().get('leaderboardRegistration'),
+		userAgent: leaderboardUserAgent(app.getVersion()),
+	})
+		.then((data) => {
+			ctx.send(client, {
+				type: 'leaderboard_standing',
+				data,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(
+				client,
+				`Failed to get leaderboard standing: ${error instanceof Error ? error.message : String(error)}`,
+				{ requestId: message.requestId }
+			);
+		});
+}
+
+/**
  * Handle get_project_token_usage - a Federation peer asking for the token usage
  * of its agents' projects on this machine (`projectTokenUsage()` over this
  * desktop's own session storages). Only numbers go back, never transcript text.
@@ -326,6 +361,7 @@ export const STATS_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_model_usage: handleGetModelUsage,
 	get_token_usage: handleGetTokenUsage,
 	get_lifetime_usage: handleGetLifetimeUsage,
+	get_leaderboard_standing: handleGetLeaderboardStanding,
 	get_project_token_usage: handleGetProjectTokenUsage,
 	get_stats_indexing: handleGetStatsIndexing,
 	stats_query: handleStatsQuery,

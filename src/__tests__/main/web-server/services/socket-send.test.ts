@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
 	acknowledgeWebSocketChunk,
+	CHUNK_ACK_TIMEOUT_MS,
 	enableWebSocketChunks,
 	sendBounded,
 	WEB_CLIENT_CHUNK_WINDOW_BYTES,
@@ -53,7 +54,7 @@ describe('bounded WebSocket output', () => {
 					expect(sendBounded(socket, 'x'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(true);
 					expect(sendBounded(socket, 'y'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(false);
 				}
-				if (action === 'timeout') vi.advanceTimersByTime(30_000);
+				if (action === 'timeout') vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
 				continuations[0]();
 				if (action === 'resume') {
 					expect(frames.length).toBeGreaterThan(16);
@@ -258,7 +259,7 @@ describe('bounded WebSocket output', () => {
 			// A duplicate acknowledgement must not credit the next chunk.
 			acknowledgeWebSocketChunk(socket, firstEnd);
 			expect(socket.send).toHaveBeenCalledTimes(count + 1);
-			vi.advanceTimersByTime(24_999);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS - 5000 - 1);
 			expect(socket.close).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(1);
 			expect(socket.close).toHaveBeenCalledExactlyOnceWith(
@@ -288,13 +289,13 @@ describe('bounded WebSocket output', () => {
 			const initial = vi
 				.mocked(socket.send)
 				.mock.calls.map((call) => JSON.parse(call[0] as string));
-			expect(initial).toHaveLength(2);
+			expect(initial).toHaveLength(1);
 			const end = initial.at(-1).offset + initial.at(-1).data.length;
 			vi.advanceTimersByTime(5000);
 			acknowledgeWebSocketChunk(socket, end);
-			expect(socket.send).toHaveBeenCalledTimes(4);
+			expect(socket.send).toHaveBeenCalledTimes(2);
 			// All old data was confirmed. The next window really was sent at 5s.
-			vi.advanceTimersByTime(25_000);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS - 5000);
 			expect(socket.close).not.toHaveBeenCalled();
 			while (true) {
 				const last = JSON.parse(vi.mocked(socket.send).mock.calls.at(-1)![0] as string);
@@ -303,7 +304,7 @@ describe('bounded WebSocket output', () => {
 			}
 			const chunks = vi.mocked(socket.send).mock.calls.map((call) => JSON.parse(call[0] as string));
 			expect(chunks.map((chunk) => chunk.data).join('')).toBe(payload);
-			vi.advanceTimersByTime(30_000);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
 			expect(socket.close).not.toHaveBeenCalled();
 			socket.emit('close');
 		} finally {

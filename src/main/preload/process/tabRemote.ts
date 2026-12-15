@@ -4,6 +4,7 @@ import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
 import type { OpenUiSurfaceRequest } from '../../../shared/uiSurfaces';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../../shared/draftCommands';
 import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
@@ -23,6 +24,10 @@ import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
+import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
 
 export function createTabRemoteApi() {
 	return {
@@ -150,6 +155,19 @@ export function createTabRemoteApi() {
 		): (() => void) => subscribeIpc('remote:starTab', callback),
 
 		/**
+		 * Subscribe to a remote draft verb (`maestro-cli drafts`). A round trip,
+		 * like the snooze verbs: the caller is told what was listed, edited,
+		 * sent or deleted.
+		 */
+		onRemoteDraftCommand: (
+			callback: (request: DraftCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:draftCommand', callback),
+
+		sendRemoteDraftCommandResponse: (responseChannel: string, result: DraftCommandResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
 		 * Subscribe to a remote snooze verb (`maestro-cli snooze`).
 		 *
 		 * A round trip rather than a fire-and-forget send: every verb answers the
@@ -171,6 +189,21 @@ export function createTabRemoteApi() {
 		sendRemoteAccountCommandResponse: (
 			responseChannel: string,
 			result: AccountCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote chat shell command (`maestro-cli dispatch --shell`,
+		 * `maestro-cli shell`). Same contract as `onRemoteSnoozeCommand`.
+		 */
+		onRemoteChatShellCommand: (
+			callback: (request: ChatShellCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:chatShellCommand', callback),
+
+		sendRemoteChatShellCommandResponse: (
+			responseChannel: string,
+			result: ChatShellCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

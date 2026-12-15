@@ -10,12 +10,7 @@ import {
 	isBlankEnvValue,
 	type EnvVarMerge,
 } from '../../agentEnvironment';
-import {
-	CALLER_AGENT_ID_ENV_VAR,
-	CALLER_TAB_ID_ENV_VAR,
-	CALLER_AUTORUN_ID_ENV_VAR,
-	CALLER_RUN_PROOF_FILE_ENV_VAR,
-} from '../../agentDelegation';
+import { CALLER_IDENTITY_ENV_VARS } from '../../agentDelegation';
 import { CONSULT_CHAIN_ENV_VAR, CONSULT_DEPTH_ENV_VAR } from '../../consultBudget';
 import { PROVIDER_ENV_VAR_SUGGESTIONS } from '../../envVarCatalog';
 
@@ -117,14 +112,13 @@ export function buildPtyTerminalEnv(shellEnvVars?: Record<string, string>): Node
 	delete env[QUERY_SOURCE_ENV_VAR];
 	// Same for the caller identity: a dispatch typed into a terminal is the user's,
 	// and attributing it to whichever agent launched Maestro would be a lie.
-	delete env[CALLER_AGENT_ID_ENV_VAR];
-	delete env[CALLER_TAB_ID_ENV_VAR];
+	for (const key of CALLER_IDENTITY_ENV_VARS) {
+		delete env[key];
+	}
 	// And for the consult chain: a terminal is where a chain STARTS, so a consult
 	// typed into one must not spend the budget of whichever turn launched Maestro.
 	delete env[CONSULT_CHAIN_ENV_VAR];
 	delete env[CONSULT_DEPTH_ENV_VAR];
-	delete env[CALLER_AUTORUN_ID_ENV_VAR];
-	delete env[CALLER_RUN_PROOF_FILE_ENV_VAR];
 
 	// Vim arrow-key ergonomics: when users launch `vi`/`vim` with distro defaults
 	// that force compatible mode, insert-mode arrows can degrade to literal ABCD.
@@ -185,16 +179,13 @@ const STRIPPED_ENV_VARS = [
 	// Caller identity inherited from whatever launched Maestro (an agent shell, in
 	// development). The real identity is re-applied from the session layer, which
 	// is merged after this list is stripped, so only a stale inherited copy dies.
-	CALLER_AGENT_ID_ENV_VAR,
-	CALLER_TAB_ID_ENV_VAR,
+	...CALLER_IDENTITY_ENV_VARS,
 	// The consult chain of whatever launched Maestro or `maestro-cli`. A chain
 	// reaches a child only when the spawner states it (the session layer again),
 	// at the child's own depth. An inherited copy would put every agent the app
 	// spawns in one stale chain and exhaust its budget for all of them.
 	CONSULT_CHAIN_ENV_VAR,
 	CONSULT_DEPTH_ENV_VAR,
-	CALLER_AUTORUN_ID_ENV_VAR,
-	CALLER_RUN_PROOF_FILE_ENV_VAR,
 	// Maestro's own NODE_ENV should not leak to agents
 	'NODE_ENV',
 ];
@@ -740,10 +731,7 @@ const SERVER_ENV_ALLOWED_PREFIXES: readonly string[] = ['LC_', 'XDG_', 'SSH_', '
  * process, and the Cue spawn restates both itself (see `STRIPPED_ENV_VARS`).
  */
 const SERVER_ENV_DENIED_NAMES: readonly string[] = [
-	CALLER_AGENT_ID_ENV_VAR,
-	CALLER_TAB_ID_ENV_VAR,
-	CALLER_AUTORUN_ID_ENV_VAR,
-	CALLER_RUN_PROOF_FILE_ENV_VAR,
+	...CALLER_IDENTITY_ENV_VARS,
 	QUERY_SOURCE_ENV_VAR,
 ];
 

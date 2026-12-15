@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import type { Theme } from '../../types';
 import { AnchoredMenuPopover } from '../ui/AnchoredMenuPopover';
 

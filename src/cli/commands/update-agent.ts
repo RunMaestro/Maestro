@@ -77,6 +77,9 @@ import {
 } from '../services/agent-setting-flags';
 import { failCommand, failFromError } from '../services/session-command';
 import { resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
 import { errorFrameMessage } from '../services/session-command';
 import { printTranslationReport } from '../services/translation-report';
 import {
@@ -104,6 +107,8 @@ const VALID_PROVIDER_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !=
 // see buildConfigPatch.
 interface UpdateAgentOptions extends PeerFlagOptions, AgentSettingFlagOptions, SshFlagOptions {
 	group?: string;
+	/** Edit Agent's Control Mode (`current` or `native`); update-agent only. */
+	controlMode?: string;
 	cwd?: string;
 	provider?: string;
 	convert?: boolean;
@@ -172,6 +177,17 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	return refused;
 }
 
+/**
+ * The shared setting flags' patch plus the flag only `update-agent` takes:
+ * `--control-mode`. Sent as given; the app and a host both store `current` as
+ * an unset field, as Edit Agent does.
+ */
+function buildUpdateConfigPatch(options: UpdateAgentOptions): Record<string, unknown> | undefined {
+	const patch = buildConfigPatch(options);
+	if (options.controlMode === undefined) return patch;
+	return { ...patch, harnessControlMode: parseControlMode(options.controlMode) };
+}
+
 /** The host's `AgentPatch` field for each key `buildConfigPatch()` writes. */
 const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	nudgeMessage: 'nudgeMessage',
@@ -185,6 +201,7 @@ const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	enableMaestroP: 'enableMaestroP',
 	maestroPMode: 'maestroPMode',
 	codexTransport: 'codexTransport',
+	harnessControlMode: 'harnessControlMode',
 	bookmarked: 'bookmarked',
 };
 
@@ -221,7 +238,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 
 	let configPatch: Record<string, unknown> | undefined;
 	try {
-		configPatch = buildConfigPatch(options);
+		configPatch = buildUpdateConfigPatch(options);
 	} catch (error) {
 		failCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
@@ -251,7 +268,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 
 	if (configPatch === undefined && cwd === undefined && provider === undefined) {
 		failCommand(
-			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -279,14 +296,28 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			if (options.codexTransport !== undefined && agent.toolType !== 'codex') {
 				throw wrongProvider('--codex-transport', 'Codex');
 			}
+			const controlModeRefused =
+				options.controlMode !== undefined
+					? controlModeRefusal(agent.toolType, peerAgentRef(peer, agent.id))
+					: undefined;
+			if (controlModeRefused) {
+				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
+			}
 			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
 			if (!ran.ok) throw hostCallError(peer, ran.error);
 			const result = ran.value as Extract<PeerAgentActionResult, { kind: 'update-agent' }>;
+			// The host saves native over SSH without a notice, so it is worked out here from the
+			// host's record of the agent. SSH cannot change on this path (refused above).
+			const notices = result.notices ?? [];
+			const nativeOverSsh =
+				configPatch?.harnessControlMode === 'native' &&
+				sshRecordOf(agent.sessionSshRemoteConfig)?.enabled === true &&
+				!notices.includes(NATIVE_OVER_SSH_NOTICE);
 			return {
 				peer,
 				agentId: agent.id,
 				applied: result.applied,
-				notices: result.notices ?? [],
+				notices: nativeOverSsh ? [...notices, NATIVE_OVER_SSH_NOTICE] : notices,
 			};
 		});
 	} catch (error) {
@@ -364,6 +395,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		retryOnTokenExhaustion: 'Retry on token exhaustion',
 		codexAutoResetOnExhaustion: 'Codex auto reset',
 		additionalDirectories: 'Additional directories',
+		harnessControlMode: 'Control mode',
 	};
 	for (const [key, value] of Object.entries(config)) {
 		// Derived marker, not something the caller typed - it is implied by
@@ -441,7 +473,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	// we touch the running app.
 	let configPatch: Record<string, unknown> | undefined;
 	try {
-		configPatch = buildConfigPatch(options);
+		configPatch = buildUpdateConfigPatch(options);
 	} catch (error) {
 		failFromError(error, options.json);
 	}
@@ -462,7 +494,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -637,6 +669,13 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	}
 
 	// Provider translation is handled separately from settings edits.
+	// Guard: --control-mode only for a provider with native control, the ones
+	// Edit Agent shows Control Mode for.
+	if (options.controlMode !== undefined && currentToolType !== undefined) {
+		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
+		if (refused) return failCommand(refused, options.json);
+	}
+
 	let providerType: string | undefined;
 	if (options.provider !== undefined) {
 		const requested = options.provider.trim().toLowerCase();
@@ -717,6 +756,23 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			}
 		}
 	}
+
+	// Native control over SSH is saved, as Edit Agent saves it, and said: every
+	// turn over SSH would be refused at spawn. Both sides are read as they will
+	// be after this update, so turning SSH on for an agent already saved as
+	// native warns too. An update that changes neither stays quiet.
+	const runsOverSsh =
+		sshPatch !== undefined && 'enabled' in sshPatch
+			? sshPatch.enabled === true
+			: session?.sessionSshRemoteConfig?.enabled === true;
+	const modeAfter = configPatch?.harnessControlMode ?? session?.harnessControlMode;
+	const nativeAfter =
+		currentToolType === undefined
+			? modeAfter === 'native'
+			: resolveHarnessControlMode({ toolType: currentToolType, harnessControlMode: modeAfter }) ===
+				'native';
+	const changesModeOrSsh = configPatch?.harnessControlMode !== undefined || sshPatch !== undefined;
+	const notices = changesModeOrSsh && nativeAfter && runsOverSsh ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	const applied: {
 		group?: string | null;
@@ -887,6 +943,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 				success: true,
 				agentId: sessionId,
 				...applied,
+				...(notices.length > 0 ? { notices } : {}),
 			})
 		);
 		return;
@@ -919,4 +976,5 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		}
 	}
 	if (applied.config !== undefined) printConfigLines(applied.config);
+	for (const notice of notices) console.log(`  ${notice}`);
 }

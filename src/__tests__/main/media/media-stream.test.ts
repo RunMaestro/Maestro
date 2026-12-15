@@ -4,9 +4,12 @@ import path from 'path';
 import { describe, it, expect } from 'vitest';
 import {
 	buildLocalMediaStreamUrl,
+	getActiveMediaStreamCount,
 	getStreamableImageMimeType,
 	handleMediaStreamRequest,
 	isStreamableImageFile,
+	MAX_CONCURRENT_MEDIA_STREAMS,
+	MEDIA_STREAM_HIGH_WATER_MARK,
 	parseRangeHeader,
 } from '../../../main/media/media-stream';
 
@@ -117,6 +120,77 @@ describe('raster image streaming on maestro-media://', () => {
 			expect(versionedResp.status).toBe(200);
 			expect(Buffer.from(await versionedResp.arrayBuffer())).toEqual(bytes);
 		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('destroys underlying read stream on request abort and bounds concurrent active streams', async () => {
+		expect(MEDIA_STREAM_HIGH_WATER_MARK).toBe(64 * 1024);
+		expect(MAX_CONCURRENT_MEDIA_STREAMS).toBe(32);
+
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-media-abort-'));
+		const openResponses: Response[] = [];
+		const controllers: AbortController[] = [];
+		try {
+			const pngPath = path.join(dir, 'large.png');
+			await fs.writeFile(pngPath, Buffer.alloc(256 * 1024, 0x42));
+			const url = buildLocalMediaStreamUrl(pngPath);
+
+			// Pre-aborted request returns 499 immediately without opening a stream.
+			const preAborted = new AbortController();
+			preAborted.abort();
+			const preResp = await handleMediaStreamRequest(
+				new Request(url, { signal: preAborted.signal })
+			);
+			expect(preResp.status).toBe(499);
+			expect(getActiveMediaStreamCount()).toBe(0);
+
+			// Aborting an active request destroys the stream and frees the slot.
+			const abortCtrl = new AbortController();
+			const abortResp = await handleMediaStreamRequest(
+				new Request(url, { signal: abortCtrl.signal })
+			);
+			expect(abortResp.status).toBe(200);
+			expect(getActiveMediaStreamCount()).toBe(1);
+			abortCtrl.abort();
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(getActiveMediaStreamCount()).toBe(0);
+
+			// Opening MAX_CONCURRENT_MEDIA_STREAMS leaves the 33rd request rejected with 429.
+			for (let i = 0; i < MAX_CONCURRENT_MEDIA_STREAMS; i++) {
+				const ctrl = new AbortController();
+				controllers.push(ctrl);
+				const resp = await handleMediaStreamRequest(new Request(url, { signal: ctrl.signal }));
+				expect(resp.status).toBe(200);
+				openResponses.push(resp);
+			}
+			expect(getActiveMediaStreamCount()).toBe(MAX_CONCURRENT_MEDIA_STREAMS);
+
+			const excessResp = await handleMediaStreamRequest(new Request(url));
+			expect(excessResp.status).toBe(429);
+			expect(excessResp.headers.get('retry-after')).toBe('1');
+
+			// Aborting all open streams frees every slot so subsequent requests succeed.
+			for (const ctrl of controllers) ctrl.abort();
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(getActiveMediaStreamCount()).toBe(0);
+
+			const afterResp = await handleMediaStreamRequest(new Request(url));
+			expect(afterResp.status).toBe(200);
+			await afterResp.arrayBuffer();
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(getActiveMediaStreamCount()).toBe(0);
+		} finally {
+			for (const ctrl of controllers) {
+				if (!ctrl.signal.aborted) ctrl.abort();
+			}
+			for (const resp of openResponses) {
+				try {
+					await resp.body?.cancel();
+				} catch {
+					// Already cancelled/aborted
+				}
+			}
 			await fs.rm(dir, { recursive: true, force: true });
 		}
 	});

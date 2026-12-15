@@ -89,6 +89,7 @@ import {
 	type ProjectTokenUsage,
 	type ProjectTokenUsageProject,
 } from '../../projectTokenUsage';
+import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import {
 	BridgeConnection,
 	CommandTimeoutError,
@@ -346,6 +347,7 @@ function agentWireFields(
 		['sessionSshRemoteConfig', input.ssh],
 		['autoRunFolderPath', input.autoRunFolderPath],
 		['sessionKind', input.sessionKind],
+		['harnessControlMode', input.harnessControlMode],
 	];
 	for (const [key, value] of optional) if (value !== undefined && value !== '') fields[key] = value;
 	if (input.contextWindow !== undefined) fields.contextWindowSource = 'user-edited';
@@ -656,6 +658,11 @@ class WsMaestroClient implements MaestroClient {
 			projects: readonly ProjectTokenUsageProject[],
 			options?: { timeoutMs?: number }
 		) => this.usageProjectTokens(projects, options),
+	};
+
+	readonly crewMirror = {
+		getSnapshot: (options?: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number }) =>
+			this.crewMirrorGetSnapshot(options),
 	};
 
 	readonly settings = {
@@ -1338,7 +1345,7 @@ class WsMaestroClient implements MaestroClient {
 					...(Array.isArray(payload.updated) ? (payload.updated as unknown[]) : []),
 				];
 				for (const agent of agentsOf({ sessions: records })) {
-					this.emitAll(this.mirror.upsert(agent));
+					this.emitAll(this.mirror.upsert(this.withRunningTurns(agent)));
 				}
 				if (Array.isArray(payload.removedIds)) {
 					for (const id of payload.removedIds) {
@@ -1450,6 +1457,30 @@ class WsMaestroClient implements MaestroClient {
 			this.emitAll(this.mirror.patchTab(agentId, tabId, { state: 'busy' }));
 		}
 		return state;
+	}
+
+	/**
+	 * `agent` as the host stored it, with every tab whose turn this client is following kept busy.
+	 * A desktop host stores each tab idle (it persists no runtime state) and pushes those records
+	 * mid-turn, on a usage or name write; folded as they are, they would draw a working tab idle
+	 * until its turn ended, since `beginTurn()` marks it busy once (#2358). Only adds busy: a tab a
+	 * host reports busy (a headless host's `withLiveTabState()`) stays as reported. The same holds
+	 * for a `get_sessions` projection: its tab states come from the stored records too, so a reply
+	 * folded by `reconcile()` would clear the tab just as a stored record would.
+	 */
+	private withRunningTurns<
+		A extends { id: string; aiTabs?: ReadonlyArray<{ id: string; state?: string }> },
+	>(agent: A): A {
+		if (!Array.isArray(agent.aiTabs)) return agent;
+		let changed = false;
+		const aiTabs = agent.aiTabs.map((tab) => {
+			if (tab.state === 'busy' || !this.turnStates.get(this.turnKey(agent.id, tab.id))?.running) {
+				return tab;
+			}
+			changed = true;
+			return { ...tab, state: 'busy' as const };
+		});
+		return changed ? { ...agent, aiTabs } : agent;
 	}
 
 	private handleProcessFrame(agentId: string, tabId: string, frame: ProcessFrame): void {
@@ -1588,7 +1619,9 @@ class WsMaestroClient implements MaestroClient {
 					}
 				} else if (Array.isArray(sessions.value.sessions)) {
 					const result = this.mirror.reconcile(
-						sessions.value.sessions as ProjectedAgent[],
+						(sessions.value.sessions as ProjectedAgent[]).map((agent) =>
+							this.withRunningTurns(agent)
+						),
 						requestedAt
 					);
 					if (result.events.length > 0 || result.needsRead) changed = true;
@@ -1629,7 +1662,10 @@ class WsMaestroClient implements MaestroClient {
 					this.refreshQueued = false;
 					const boot = await this.invoke<unknown>('agents.get', 'sessions:getBootstrap');
 					if (boot.ok && Array.isArray(boot.value)) {
-						this.emitAll(this.mirror.syncAgents(agentsOf({ sessions: boot.value })));
+						const stored = agentsOf({ sessions: boot.value });
+						this.emitAll(
+							this.mirror.syncAgents(stored.map((agent) => this.withRunningTurns(agent)))
+						);
 					}
 				} while (this.refreshQueued && this.state === 'connected');
 			} finally {
@@ -1752,14 +1788,17 @@ class WsMaestroClient implements MaestroClient {
 		]);
 		if (!boot.ok) return boot;
 		const all = agentsOf({ sessions: Array.isArray(boot.value) ? boot.value : [] });
-		this.emitAll(this.mirror.syncAgents(all));
+		this.emitAll(this.mirror.syncAgents(all.map((agent) => this.withRunningTurns(agent))));
 		if (!all.some((agent) => agent.id === agentId)) {
 			return this.fail('agents.get', 'not-found', `No agent ${agentId}`);
 		}
 		if (live.ok && Array.isArray(live.value.sessions)) {
 			// The reconcile poll's own fold (section 6.3), so the mirror reads the same either way.
 			this.emitAll(
-				this.mirror.reconcile(live.value.sessions as ProjectedAgent[], requestedAt).events
+				this.mirror.reconcile(
+					(live.value.sessions as ProjectedAgent[]).map((agent) => this.withRunningTurns(agent)),
+					requestedAt
+				).events
 			);
 		}
 		const found = this.mirror.getAgent(agentId) ?? all.find((agent) => agent.id === agentId);
@@ -2652,6 +2691,38 @@ class WsMaestroClient implements MaestroClient {
 			},
 			options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}
 		);
+	}
+
+	/** Read-only Federation Crew Mirror snapshot request (Floor #7, <= 256 KB, 5000ms default). */
+	private async crewMirrorGetSnapshot(
+		options: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number } = {}
+	): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>> {
+		const sent = await this.send(
+			'crewMirror.getSnapshot',
+			{
+				type: CREW_MIRROR_REQUEST_TYPE,
+				...(options.maxTasks !== undefined ? { maxTasks: options.maxTasks } : {}),
+				...(options.includeRoster !== undefined ? { includeRoster: options.includeRoster } : {}),
+			},
+			CREW_MIRROR_RESULT_TYPE,
+			{ timeoutMs: options.timeoutMs ?? 5000 }
+		);
+		if (!sent.ok) return sent;
+		if (sent.value.supported === false) {
+			return ok({ supported: false });
+		}
+		const checked = this.checkResult('crewMirror.getSnapshot', sent.value);
+		if (!checked.ok) return checked;
+		const snapshot =
+			typeof sent.value.snapshot === 'object' &&
+			sent.value.snapshot !== null &&
+			!Array.isArray(sent.value.snapshot)
+				? (sent.value.snapshot as Record<string, unknown>)
+				: undefined;
+		if (!snapshot) {
+			return this.fail('crewMirror.getSnapshot', 'failed', 'The host answered no Crew snapshot.');
+		}
+		return ok({ supported: true, snapshot });
 	}
 
 	/** The message `maestro-cli queue hold` sends a desktop, which a headless host answers too. */

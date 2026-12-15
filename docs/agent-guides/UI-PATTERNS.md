@@ -2727,3 +2727,45 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Settings store    | `src/renderer/stores/settingsStore.ts`                                                                      |
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
+
+## Commonly-reimplemented functions: UI components and settings forms
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Formatting, IDs, and pricing
+
+- **The text of a group's pill:** `groupBadgeLabel(group)`, `GROUP_SHORT_LABEL_MAX_LENGTH` in `src/shared/formatters.ts`; `<GroupPill>` in `src/renderer/components/ui/GroupPill.tsx`; `withGroupShortLabel()` in `src/shared/groupAgentDefaults.ts` (never `abbreviateGroupName(group.name)` directly)
+
+#### Composer, queue, and transcript
+
+- **The label above a form field:** `<FormFieldLabel theme htmlFor?>` in `src/renderer/components/ui/FormFieldLabel.tsx`
+
+#### Notifications, modals, and surfaces
+
+- **Chatting with a document:** `sendDocumentChatMessage()` / `resetDocumentChat()` / `popOutDocumentChat()` / `readDocumentChatView()` in `src/renderer/services/documentChat.ts`, bound to the panel by `useDocumentChat()` and drawn by `components/DocumentChat/`
+- **Open in Default App / Reveal in Finder from any client:** `openFileForUser()`, `openFileForUserLabel()`, `canRevealOnHost()`, `hostShellAvailable()` in `src/renderer/services/hostShell.ts` (never `shell.openPath` / `showItemInFolder` directly)
+
+#### UI components and widgets
+
+- **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
+- **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
+- **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
+- **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
+- **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`
+- **The agent settings form (tabs and panels):** `buildAgentSettingsTabs()`, `firstTabWithError()`, `AGENT_SETTINGS_FIELD_TAB`, `isModelConfigOption()`, `<AgentProviderSelect>`, `<GeneralTab>` / `<ProviderTab>` / `<ModelsTab>` / `<PeersTab>` / `<SshTab>` in `src/renderer/components/AgentSettings/`
+- **The tabs of the agent settings form (ids and labels):** `AGENT_SETTINGS_TAB_IDS`, `AGENT_SETTINGS_TAB_LABELS`, `AgentSettingsTabId` in `src/shared/agentSettingsTabs.ts`; `AGENT_SETTINGS_SURFACE_TABS` in `src/shared/uiSurfaces.ts`
+- **A group's defaults for new agents:** `withGroupDefaults()` in `src/shared/groupAgentDefaults.ts`; `buildGroupDefaults()`, `groupDefaultsToForm()` in `src/renderer/components/GroupSettingsModal/groupDefaultsForm.ts` (copy-at-create; never read at spawn)
+- **Publishing a group's defaults to its existing agents:** `diffGroupDefaults()`, `applyGroupDefaultsToSession()`, `PUBLISHABLE_KEYS`, `directGroupMembers()` in `src/shared/groupAgentDefaults.ts`; `publishGroupDefaults()`, `undoGroupDefaultsPublish()` in `src/renderer/services/groupDefaultsPublish.ts`
+- **Seeding a new agent from its group's defaults:** `resolveGroupDefaultsSeed()`, `groupDefaultsCreateExtras()` in `src/shared/groupAgentDefaults.ts`; `applySeededTokenProxy()` in `src/renderer/services/groupDefaultsPublish.ts`; `<GroupSeedBanner>` in `src/renderer/components/NewInstanceModal/GroupSeedBanner.tsx`
+- **Seeding a create from outside the dialog (CLI):** `seedRemoteCreate()`, `seedableGroup()` in `src/renderer/services/groupSeededCreate.ts`; `groupDefaultsCreateFields()`, `GroupSeededCreateReport` in `src/shared/groupAgentDefaults.ts`
+- **Reading and describing a group's Group Settings in a CLI verb:** `readGroupSettingsFlags()`, `groupSettingsBlocker()`, `describeGroupSettings()`, `verifyPersistedGroupSettings()` in `src/cli/services/group-settings.ts`
+- **Writing a group's Group Settings from outside the dialog (CLI):** `applyRemoteGroupSettings()` in `src/renderer/services/groupSettingsRemote.ts`; `applyGroupDefaultsPatch()` in `src/renderer/components/GroupSettingsModal/groupDefaultsPatch.ts`; `src/shared/groupSettingsUpdate.ts`
+- **Writing the group list to disk and waiting for it (before answering a remote caller):** `flushGroupsToDisk(groups)` in `src/renderer/services/groupPersistence.ts`
+- **A group's Onboarding and Offboarding prompts (lifecycle hooks):** `firingLifecycleHook()`, `groupLifecycleProblem()`, `applyGroupLifecyclePatch()` in `src/shared/groupLifecycle.ts`; `startGroupOnboarding()`, `offboardBeforeRemoval()`, `runGroupLifecycleNow()` in `src/renderer/services/groupLifecycle.ts`
+- **Agent settings the dialog and `update-agent` both write (resilience, auto reset, extra directories, parked env):** `applyAgentConfigExtras()`, `parseAdditionalDirFlag()`, `AGENT_SWITCH_KEYS`, `AGENT_CONFIG_EXTRA_KEYS` in `src/shared/agentConfigExtras.ts`
+- **Editing an agent's env vars:** `<AgentEnvVarsSection>` in `src/renderer/components/shared/AgentEnvVarsSection.tsx`; `hideEnvVars` on `<AgentConfigPanel>` when it is mounted elsewhere; `agentEnvVarHandlers()` beside it
+- **Editing an agent's peer grants:** `<PeerAgentsSection>` in `src/renderer/components/shared/PeerAgentsSection.tsx`, fed by `usePeerFleet(groupId)` in `src/renderer/hooks/agent/usePeerFleet.ts`; `PeerGrants`, `PEER_GRANT_FIELDS`, `peerGrantAccessMap()`, `withPeerGrant()` in `src/shared/peerAgents.ts`
+
+#### Markdown, text, and fonts
+
+- **A unified diff of two texts already in memory:** `<TextDiff theme before after>` in `src/renderer/components/ui/TextDiff.tsx`, over `buildSyntheticGitDiff()` / `parseGitDiff()` in `src/renderer/utils/gitDiffParser.ts`

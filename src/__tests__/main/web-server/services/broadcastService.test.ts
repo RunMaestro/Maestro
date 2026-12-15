@@ -20,7 +20,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 import {
+	BRIDGE_REPLAY_MAX_BYTES,
 	BroadcastService,
+	LEGACY_BROADCAST_MAX_FRAME_BYTES,
 	RESUME_GRACE_WINDOW_MS,
 	type WebClientInfo,
 	type SessionBroadcastData,
@@ -31,6 +33,10 @@ import type { Theme } from '../../../../shared/theme-types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
+import {
+	buildSparseSessionDeltaPair,
+	mergeSessionPersistenceChanges,
+} from '../../../../shared/sessionPersistenceMerge';
 
 /**
  * Create a mock WebSocket client
@@ -740,9 +746,14 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		service.broadcastToAll({ type: 'tiny' });
 
 		// seq 1 was evicted to make room, so a client that last saw 0 must reload,
-		// while one that saw 1 gets exactly the two frames still held.
+		// while a CLI client (not subject to the 256 KiB legacy cap) that saw 1
+		// gets both frames still held, and an unsubscribed legacy client skips the
+		// oversized `all`-scoped frame and receives only `tiny`.
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toBeNull();
-		expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toHaveLength(2);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, true)).toHaveLength(2);
+		expect(
+			service.resumeBridgeClient(service.bridgeEpoch, 1)?.map((frame) => JSON.parse(frame).type)
+		).toEqual(['tiny']);
 	});
 
 	it('refuses to resume across server runs, ahead of the counter, or past the buffer', () => {
@@ -778,8 +789,9 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['world'] });
 
 		// Bridge client only received the 2 bridge.event frames, never the 2100 legacy frames.
+		// Legacy client received the 2100 legacy frames and skipped the 2 bridge.event frames (UF-5).
 		expect(bridgeClient.socket.send).toHaveBeenCalledTimes(2);
-		expect(legacyClient.socket.send).toHaveBeenCalledTimes(2102);
+		expect(legacyClient.socket.send).toHaveBeenCalledTimes(2100);
 
 		// Bridge replay still holds the second bridge.event even though legacy replay evicted past afterFirst.
 		expect(service.resumeBridgeClient(service.bridgeEpoch, afterFirst)).toBeNull();
@@ -822,12 +834,19 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 				args: ['during-grace'],
 			});
 			expect(stringifySpy).toHaveBeenCalledTimes(1);
-			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)?.length).toBe(1);
+			// Bridge clients resume bridge.event frames during grace; legacy clients filter them out.
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, false, false, true)?.length
+			).toBe(1);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toEqual([]);
 
 			// Advance past the 10-minute grace window: replay rings are cleared and serialization stops.
 			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
 			expect(service.hasActiveOrResumableClients()).toBe(false);
 			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toBeNull();
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, false, false, true)
+			).toBeNull();
 			stringifySpy.mockClear();
 			service.broadcastToAll({
 				type: 'bridge.event',
@@ -1074,5 +1093,336 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('skips bridge.event frames for legacy clients while delivering them to bridge and CLI clients (UF-5)', () => {
+		const legacy = createMockClient('legacy');
+		const bridge: WebClientInfo = { ...createMockClient('bridge'), bridgeClient: true };
+		const cli: WebClientInfo = { ...createMockClient('cli'), cli: true, cliAuthenticated: true };
+		clients.set('legacy', legacy);
+		clients.set('bridge', bridge);
+		clients.set('cli', cli);
+
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:transcriptSync',
+			args: [{ sessionId: 's1', text: 'large transcript' }],
+		});
+		service.broadcastSessionStateChange('s1', 'busy', { name: 'Agent' });
+		service.broadcastTabsChange('s1', [createMockTab('t1')], 't1');
+
+		const sentTypes = (c: WebClientInfo) =>
+			vi.mocked(c.socket.send).mock.calls.map(([raw]) => JSON.parse(String(raw)).type);
+		expect(sentTypes(legacy)).toEqual(['session_state_change', 'tabs_changed']);
+		expect(sentTypes(bridge)).toEqual(['bridge.event', 'tabs_changed']);
+		expect(sentTypes(cli)).toEqual(['bridge.event', 'session_state_change', 'tabs_changed']);
+	});
+
+	it('caps oversized non-subscribed legacy frames at 256 KiB without dropping subscribed session or bridge frames (UF-5)', () => {
+		const dashboardLegacy = createMockClient('dashboard-legacy');
+		const subscribedLegacy = createMockClient('sub-legacy', { subscribedSessionId: 's1' });
+		const bridge: WebClientInfo = { ...createMockClient('bridge'), bridgeClient: true };
+		clients.set('dashboard-legacy', dashboardLegacy);
+		clients.set('sub-legacy', subscribedLegacy);
+		clients.set('bridge', bridge);
+
+		const oversized = 'x'.repeat(LEGACY_BROADCAST_MAX_FRAME_BYTES + 1024);
+		service.broadcastToSession('s1', { type: 'session_output', sessionId: 's1', data: oversized });
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:transcriptSync',
+			args: [oversized],
+		});
+
+		expect(dashboardLegacy.socket.send).not.toHaveBeenCalled();
+		expect(subscribedLegacy.socket.send).toHaveBeenCalledTimes(1);
+		expect(bridge.socket.send).toHaveBeenCalledTimes(1);
+	});
+
+	it('applies legacy bridge.event and 256 KiB cap filters identically during resumeBridgeClient replay while preserving bridge, CLI, and subscribed-session clients', () => {
+		const legacy = createMockClient('legacy');
+		const subscribedLegacy = createMockClient('sub-legacy', { subscribedSessionId: 's1' });
+		const bridge: WebClientInfo = { ...createMockClient('bridge'), bridgeClient: true };
+		const cli: WebClientInfo = { ...createMockClient('cli'), cli: true, cliAuthenticated: true };
+		clients.set('legacy', legacy);
+		clients.set('sub-legacy', subscribedLegacy);
+		clients.set('bridge', bridge);
+		clients.set('cli', cli);
+
+		const oversized = 'x'.repeat(LEGACY_BROADCAST_MAX_FRAME_BYTES + 1024);
+
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'process:data',
+			args: ['small-bridge-event'],
+		});
+		service.broadcastToAll({
+			type: 'sessions_list',
+			sessions: [],
+			payload: oversized,
+		});
+		service.broadcastToSession('s1', {
+			type: 'session_output',
+			sessionId: 's1',
+			data: oversized,
+		});
+		service.broadcastSessionStateChange('s1', 'busy', { name: 'Agent' });
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:transcriptSync',
+			args: [oversized],
+		});
+
+		const parseTypes = (frames: string[] | null) =>
+			frames?.map((raw) => JSON.parse(raw).type as string);
+
+		// Reconnecting unsubscribed legacy client must NOT receive bridge.event frames
+		// or >256 KiB non-subscribed frames (all-scoped or session-scoped).
+		const legacyReplay = service.resumeBridgeClient(service.bridgeEpoch, 0);
+		expect(parseTypes(legacyReplay)).toEqual(['session_state_change']);
+
+		// Reconnecting subscribed legacy client STILL receives its own >256 KiB
+		// session-scoped frame, while still filtering out bridge.event and >256 KiB all-scoped frames.
+		const subscribedReplay = service.resumeBridgeClient(service.bridgeEpoch, 0, 's1');
+		expect(parseTypes(subscribedReplay)).toEqual(['session_output', 'session_state_change']);
+
+		// Reconnecting bridge client STILL receives both bridge.event frames (including >256 KiB).
+		const bridgeReplay = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			0,
+			undefined,
+			false,
+			false,
+			true
+		);
+		expect(parseTypes(bridgeReplay)).toEqual(['bridge.event', 'bridge.event']);
+
+		// Reconnecting CLI client STILL receives bridge.event and >256 KiB frames.
+		const cliReplay = service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true);
+		expect(parseTypes(cliReplay)).toEqual([
+			'bridge.event',
+			'sessions_list',
+			'session_output',
+			'session_state_change',
+			'bridge.event',
+		]);
+	});
+
+	it('bounds bridgeReplay at 2 MiB and coalesces consecutive same-session sessions:lifecycleSync frames (UF-15)', () => {
+		const bridge: WebClientInfo = { ...createMockClient('bridge'), bridgeClient: true };
+		clients.set('bridge', bridge);
+		service.noteClientConnected(bridge);
+
+		// Three consecutive updates for s1 collapse into one entry in bridgeReplay.
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:lifecycleSync',
+			args: [{ added: [], removedIds: [], updated: [{ id: 's1', name: 'v1' }] }],
+		});
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:lifecycleSync',
+			args: [{ added: [], removedIds: [], updated: [{ id: 's1', name: 'v2' }] }],
+		});
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:lifecycleSync',
+			args: [{ added: [], removedIds: [], updated: [{ id: 's1', name: 'v3' }] }],
+		});
+		// Update for a different session s2 is NOT coalesced with s1.
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:lifecycleSync',
+			args: [{ added: [], removedIds: [], updated: [{ id: 's2', name: 'other' }] }],
+		});
+
+		const resumed = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			0,
+			undefined,
+			false,
+			false,
+			true
+		);
+		expect(resumed).toHaveLength(2);
+		expect(JSON.parse(resumed![0]).args[0].updated[0]).toEqual({ id: 's1', name: 'v3' });
+		expect(JSON.parse(resumed![1]).args[0].updated[0]).toEqual({ id: 's2', name: 'other' });
+
+		// Exceeding the 2 MiB bridgeReplay budget evicts older bridge frames cleanly.
+		expect(BRIDGE_REPLAY_MAX_BYTES).toBe(2 * 1024 * 1024);
+		const seqBeforeBig = service.getBridgeSeq();
+		const chunk1 = 'a'.repeat(1.2 * 1024 * 1024);
+		const chunk2 = 'b'.repeat(1.2 * 1024 * 1024);
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: [chunk1] });
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: [chunk2] });
+		expect(
+			service.resumeBridgeClient(service.bridgeEpoch, seqBeforeBig, undefined, false, false, true)
+		).toBeNull();
+	});
+
+	it('preserves A->B->C sparse lifecycle baseline chains without coalescing so a resuming client at state A merges cleanly to state C', () => {
+		const sparseBridge: WebClientInfo = {
+			...createMockClient('sparse-bridge'),
+			bridgeClient: true,
+			sparseLifecycle: true,
+		};
+		const fullBridge: WebClientInfo = {
+			...createMockClient('full-bridge'),
+			bridgeClient: true,
+		};
+		clients.set('sparse-bridge', sparseBridge);
+		clients.set('full-bridge', fullBridge);
+		service.noteClientConnected(sparseBridge);
+		service.noteClientConnected(fullBridge);
+
+		const stateA = {
+			id: 's1',
+			name: 'Alpha',
+			cwd: '/repo',
+			aiTabs: [{ id: 'tab-1', name: 'Tab A', starred: false }],
+		};
+		const stateB = {
+			...stateA,
+			name: 'Beta',
+			aiTabs: [{ id: 'tab-1', name: 'Tab B', starred: false }],
+		};
+		const stateC = {
+			...stateB,
+			name: 'Gamma',
+			aiTabs: [{ id: 'tab-1', name: 'Tab C', starred: true }],
+		};
+
+		const seqAtStateA = service.getBridgeSeq();
+		const deltaAB = buildSparseSessionDeltaPair(stateB, stateA)!;
+		const deltaBC = buildSparseSessionDeltaPair(stateC, stateB)!;
+		expect(deltaAB).not.toBeNull();
+		expect(deltaBC).not.toBeNull();
+
+		// Disconnect clients at state A while A->B and B->C are broadcast.
+		clients.delete('sparse-bridge');
+		clients.delete('full-bridge');
+		service.noteClientDisconnected(sparseBridge);
+		service.noteClientDisconnected(fullBridge);
+
+		service.broadcastToAll(
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [stateB], baselines: [stateA] }],
+			},
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [
+					{
+						added: [],
+						removedIds: [],
+						updated: [deltaAB.update],
+						baselines: [deltaAB.baseline],
+					},
+				],
+			}
+		);
+		const seqAtStateB = service.getBridgeSeq();
+
+		service.broadcastToAll(
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [stateC], baselines: [stateB] }],
+			},
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [
+					{
+						added: [],
+						removedIds: [],
+						updated: [deltaBC.update],
+						baselines: [deltaBC.baseline],
+					},
+				],
+			}
+		);
+
+		// Resuming sparse client at state A receives BOTH A->B and B->C in order.
+		const sparseResumedFromA = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateA,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(sparseResumedFromA).toHaveLength(2);
+
+		let sparseClientState: Record<string, unknown> = stateA;
+		for (const raw of sparseResumedFromA!) {
+			const payload = JSON.parse(raw).args[0] as {
+				updated: Array<Record<string, unknown>>;
+				baselines: Array<Record<string, unknown>>;
+			};
+			sparseClientState = mergeSessionPersistenceChanges(
+				payload.updated[0],
+				sparseClientState,
+				payload.baselines[0],
+				true,
+				true
+			);
+		}
+		expect(sparseClientState).toEqual(stateC);
+
+		// Resuming sparse client that already observed state B receives only B->C and merges to state C.
+		const sparseResumedFromB = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateB,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(sparseResumedFromB).toHaveLength(1);
+		const payloadBC = JSON.parse(sparseResumedFromB![0]).args[0] as {
+			updated: Array<Record<string, unknown>>;
+			baselines: Array<Record<string, unknown>>;
+		};
+		expect(
+			mergeSessionPersistenceChanges(
+				payloadBC.updated[0],
+				stateB,
+				payloadBC.baselines[0],
+				true,
+				true
+			)
+		).toEqual(stateC);
+
+		// Non-sparse bridge client at state A also keeps the intact baseline chain and merges to state C.
+		const fullResumedFromA = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateA,
+			undefined,
+			false,
+			false,
+			true,
+			false
+		);
+		expect(fullResumedFromA).toHaveLength(2);
+		let fullClientState: Record<string, unknown> = stateA;
+		for (const raw of fullResumedFromA!) {
+			const payload = JSON.parse(raw).args[0] as {
+				updated: Array<Record<string, unknown>>;
+				baselines: Array<Record<string, unknown>>;
+			};
+			fullClientState = mergeSessionPersistenceChanges(
+				payload.updated[0],
+				fullClientState,
+				payload.baselines[0],
+				true,
+				true
+			);
+		}
+		expect(fullClientState).toEqual(stateC);
 	});
 });

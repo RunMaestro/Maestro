@@ -311,6 +311,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'SET_WANTS_TOUR', wantsTour });
 	}, []);
 
+	const setCrewCompatible = useCallback((crewCompatible: boolean) => {
+		dispatch({ type: 'SET_CREW_COMPATIBLE', crewCompatible });
+	}, []);
+
 	const completeWizard = useCallback(async (sessionId: string | null) => {
 		await setWizardResumeStateAsync(null, 'completeWizard');
 		dispatch({ type: 'SET_COMPLETE', sessionId });
@@ -422,6 +426,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			getPhase1Content,
 			setAutoRunMode,
 			setWantsTour,
+			setCrewCompatible,
 			completeWizard,
 			saveStateForResume,
 			restoreState,
@@ -476,6 +481,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			getPhase1Content,
 			setAutoRunMode,
 			setWantsTour,
+			setCrewCompatible,
 			completeWizard,
 			saveStateForResume,
 			restoreState,

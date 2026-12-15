@@ -103,6 +103,8 @@ export interface CuePolicyHandlerDependencies {
 	getEscalationGate?: () => CueEscalationGateAdapter;
 	/** Optional SusFactor quarantine adapter override. */
 	getSusFactorAdapter?: () => CueSusFactorAdapter;
+	/** Optional callback fired after a boundary preset change commits (e.g. to drain queued Cue runs). */
+	onPresetChanged?: (state: CuePresetState) => void;
 }
 
 export const CUE_POLICY_REMOTE_SAFE_CHANNELS = [
@@ -514,9 +516,11 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 				const actor = callingLocalEffectActor(event);
 				assertDesktopActor(actor, 'cuePolicy:setPreset');
 				const service = await resolveService();
-				return service.setPreset(options.preset, {
+				const nextState = await service.setPreset(options.preset, {
 					actorSurface: 'desktop-ui',
 				});
+				deps.onPresetChanged?.(nextState);
+				return nextState;
 			}
 		)
 	);

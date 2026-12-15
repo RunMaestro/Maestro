@@ -7809,6 +7809,44 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.code).toBe('TAB_NOT_FOUND');
 		});
 
+		it("answers a hosted tab from its host's transcript, never the local record", async () => {
+			const getHostedSessionHistory = vi.fn().mockResolvedValue(mockHistory);
+			handler.setCallbacks({ ...callbacks, getHostedSessionHistory });
+			const response = await sendAndAwaitReply({
+				type: 'get_session_history',
+				tabId: 'tab-1',
+				tail: 5,
+				requestId: 'req-h',
+			});
+
+			expect(getHostedSessionHistory).toHaveBeenCalledWith('tab-1', {
+				sinceMs: undefined,
+				tail: 5,
+			});
+			expect(callbacks.getSessionHistory).not.toHaveBeenCalled();
+			expect(response).toMatchObject({ success: true, tabId: 'tab-1', requestId: 'req-h' });
+		});
+
+		it('emits HOST_UNREACHABLE with the reason when the host cannot be read', async () => {
+			const getHostedSessionHistory = vi
+				.fn()
+				.mockRejectedValue(new Error('Peer "pedtome" is not connected.'));
+			handler.setCallbacks({ ...callbacks, getHostedSessionHistory });
+			const response = await sendAndAwaitReply({
+				type: 'get_session_history',
+				tabId: 'tab-1',
+				requestId: 'req-u',
+			});
+
+			expect(response).toMatchObject({
+				type: 'session_history_result',
+				success: false,
+				code: 'HOST_UNREACHABLE',
+				error: 'Peer "pedtome" is not connected.',
+				requestId: 'req-u',
+			});
+		});
+
 		it('coerces a negative tail to undefined rather than passing it through', () => {
 			// Negative tail would silently invert `slice(-N)` semantics on the
 			// desktop side ("everything except the last N" instead of "last N").

@@ -33,7 +33,6 @@ import { isGroupChatBusy, type GroupChatBusySnapshot } from '../utils/groupChatS
 import { selectVisibleGroupChats } from '../utils/groupChatOrdering';
 import { CornerDot } from './ui/CornerDot';
 import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
-import { PATRON_ART } from '../constants/patronArt';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 import { contextMenuIconStyle } from './ui/ContextMenuHeader';
 
@@ -506,8 +505,6 @@ function GroupChatListInner({
 					{groupChats.length === 0 ? (
 						<EmptyStatePlaceholder
 							theme={theme}
-							art={PATRON_ART.collab}
-							artSize="sm"
 							title="No group chats yet"
 							verticalPadding="py-3"
 							horizontalPadding="px-3"

@@ -756,7 +756,10 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 				rawSettings?.circuit_breaker_cooldown_minutes
 			);
 			if (circuitBreakerCooldownMinutes !== undefined) {
-				policySettings.circuit_breaker_cooldown_minutes = circuitBreakerCooldownMinutes;
+				policySettings.circuit_breaker_cooldown_minutes = Math.min(
+					1440,
+					circuitBreakerCooldownMinutes
+				);
 			}
 			const maxCostUsdPerDay = asPositiveFinite(rawSettings?.max_cost_usd_per_day);
 			if (maxCostUsdPerDay !== undefined) policySettings.max_cost_usd_per_day = maxCostUsdPerDay;

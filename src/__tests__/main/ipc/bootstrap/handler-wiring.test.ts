@@ -31,6 +31,14 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
 const INTENTIONALLY_OMITTED: Record<string, string> = {
 	'registerACappellaHandlers.getDefaultScope':
 		'test seam; absent, a hotkey or remote-button press with no explicit scope binds the Conductor',
+	'registerCrewHandlers.getRegisteredWorkspaces':
+		'test seam; absent, the handler reads registered workspaces from getSessionsStore()',
+	'registerCrewHandlers.getService':
+		'lazy Encore seam; absent, the handler loads CrewService on demand via ensureCrewServiceAsync() only when Crew is enabled',
+	'registerCrewHandlers.getSshRemoteById':
+		'test seam; absent, the handler looks up live SSH remotes via getSshRemoteById() from stores',
+	'registerCrewHandlers.resolveRepoFilePathRemote':
+		'test seam; absent, the handler validates remote repo paths via resolveRepoFilePathRemote()',
 	'registerCueBackupHandlers.backupsDir':
 		'test seam; absent, the handler defaults to <userData>/cue-backups',
 	'registerCuePolicyHandlers.dataDir':
@@ -202,7 +210,9 @@ describe('IPC handler wiring parity', () => {
 		expect(source).toContain(
 			'await pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds)'
 		);
-		expect(source).toMatch(/void syncTokenProxy\(\);\s*\},\s*noteHostedAgentsChanged\s*\)/);
+		// The token proxy service is required lazily, like every module the bootstrap reaches.
+		expect(source).toContain("require('../../local-models/proxy/service')");
+		expect(source).toMatch(/\.syncTokenProxy\(\);\s*\},\s*noteHostedAgentsChanged\s*\)/);
 		expect(source).toContain("from './pianola-persistence'");
 		expect(source).toContain("from './sessions-persisted'");
 	});

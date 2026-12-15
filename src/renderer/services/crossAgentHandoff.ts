@@ -287,9 +287,12 @@ export function nextHostedHandoffDeadline(
 	return soonest;
 }
 
-/** The send boundary of a hosted turn: the last entry the tab holds that is not live. */
+/**
+ * The send boundary of a hosted turn: the last entry the tab holds that is not live, and not a
+ * message drawn at its send (`sentToHost`), which is the turn's own message.
+ */
 export function handoffSendBoundary(logs: LogEntry[]): string | undefined {
-	return [...logs].reverse().find((entry) => !entry.hostLive)?.id;
+	return [...logs].reverse().find((entry) => !entry.hostLive && !entry.sentToHost)?.id;
 }
 
 /** The entries a host wrote after `afterEntryId` (all of them when it is unknown or gone). */

@@ -65,7 +65,9 @@ import type {
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
 	TabContextOpCallback,
+	DraftCommandCallback,
 	AccountCommandCallback,
+	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	AutoRunProgrammeCommandCallback,
 	DiffReviewCommandCallback,
@@ -206,8 +208,12 @@ export interface MessageHandlerCallbacks {
 	messagePinCommand: MessagePinCommandCallback;
 	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
 	deleteMessage: MessageDeleteCallback;
+	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
+	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
 	accountCommand: AccountCommandCallback;
+	/** `maestro-cli dispatch --shell` / `shell` - run, read, or stop a chat shell command. */
+	chatShellCommand: ChatShellCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
 	/** `maestro-cli autorun programme --output` - draw a run's programme as a PNG. */
@@ -615,6 +621,12 @@ export interface MessageHandlerCallbacks {
 		tabId: string,
 		options?: GetSessionHistoryOptions
 	) => SessionHistoryResult | null;
+	/** `session show` on a hosted agent's tab: its transcript from its host. Null, at once,
+	 *  when the tab is not a hosted agent's. */
+	getHostedSessionHistory: (
+		tabId: string,
+		options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+	) => Promise<SessionHistoryResult> | null;
 }
 
 /**

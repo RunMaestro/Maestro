@@ -6,6 +6,8 @@ import { PIANOLA_DECISIONS_FILENAME } from '../../shared/pianola/storage';
 import { PianolaScopeFiles } from './pianola-scope-files';
 import { ConnectionClosedError } from '../../shared/maestro-lib/client/bridge-connection';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	readPianolaSupervisorTargets,
 	readPianolaScopeCheckpoint,
@@ -451,6 +453,17 @@ export async function pianolaWatchScope(
 			if (!moreWork) sweep.clear();
 			await wakeups.wait(moreWork ? Date.now() + 50 : nextDueAt);
 		}
+	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: error.message, code: error.code }));
+			} else {
+				console.error(`Error: ${error.message}`);
+			}
+			console.error(error.hint);
+			return exitWith(ExitCode.GeneralError);
+		}
+		throw error;
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);

@@ -100,6 +100,8 @@ export interface WizardState {
 	editedPhase1Content: string | null;
 	autoRunMode: WizardAutoRunMode;
 	wantsTour: boolean;
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 	isComplete: boolean;
 	createdSessionId: string | null;
 }
@@ -149,6 +151,7 @@ export type WizardAction =
 	| { type: 'SET_EDITED_PHASE1_CONTENT'; content: string | null }
 	| { type: 'SET_AUTO_RUN_MODE'; mode: WizardAutoRunMode }
 	| { type: 'SET_WANTS_TOUR'; wantsTour: boolean }
+	| { type: 'SET_CREW_COMPATIBLE'; crewCompatible: boolean }
 	| { type: 'SET_COMPLETE'; sessionId: string | null }
 	| { type: 'RESTORE_STATE'; state: Partial<WizardState> };
 
@@ -172,6 +175,7 @@ export interface SerializableWizardState {
 	editedPhase1Content: string | null;
 	autoRunMode: WizardAutoRunMode;
 	wantsTour: boolean;
+	crewCompatible?: boolean;
 	sessionSshRemoteConfig?: WizardSessionSshRemoteConfig;
 }
 
@@ -227,6 +231,7 @@ export interface WizardContextAPI {
 	getPhase1Content: () => string;
 	setAutoRunMode: (mode: WizardAutoRunMode) => void;
 	setWantsTour: (wantsTour: boolean) => void;
+	setCrewCompatible: (crewCompatible: boolean) => void;
 	completeWizard: (sessionId: string | null) => Promise<void>;
 	saveStateForResume: () => Promise<void>;
 	restoreState: (state: Partial<WizardState>) => void;

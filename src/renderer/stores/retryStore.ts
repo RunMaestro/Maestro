@@ -70,6 +70,7 @@ import {
 	settleContextCompaction,
 	type ContextCompactionRef,
 } from '../services/contextCompaction';
+import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import {
@@ -1842,12 +1843,21 @@ export function useActiveOutageSessionSignature(): string {
 
 /** Reactive: comma-joined signature of tab ids with an active outage within `sessionId`. */
 export function useStuckTabSignature(sessionId: string): string {
-	return useRetryStore((s) => {
-		const ids: string[] = [];
-		for (const id in s.outages) {
-			const o = s.outages[id];
-			if (o.sessionId === sessionId && o.status === 'active') ids.push(o.tabId);
-		}
-		return ids.sort().join(',');
-	});
+	return useRetryStore((s) =>
+		Array.from(collectStuckTabIds(s.outages, sessionId)).sort().join(',')
+	);
 }
+
+/** Tab ids of one agent with an active outage, for the reactive and event-time reads alike. */
+function collectStuckTabIds(outages: Record<string, OutageRecord>, sessionId: string): Set<string> {
+	const ids = new Set<string>();
+	for (const id in outages) {
+		const o = outages[id];
+		if (o.sessionId === sessionId && o.status === 'active') ids.add(o.tabId);
+	}
+	return ids;
+}
+
+registerStuckTabReader((sessionId) =>
+	collectStuckTabIds(useRetryStore.getState().outages, sessionId)
+);

@@ -190,6 +190,60 @@ describe('src/main/index.ts static import boundary (lazy plugin & Cue startup)',
 			)
 		).not.toContain('node-pty');
 	});
+
+	it('keeps heavy boot-deferred services and handler barrels out of top-level static imports', () => {
+		const mainDir = path.join(__dirname, '../../main');
+		const deferredIndexImports = [
+			'./ipc/handlers',
+			'./ipc/bootstrap',
+			'./process-manager',
+			'./agents',
+			'./stats',
+			'./history-manager',
+			'./wakatime-manager',
+			'./maestro-cli-manager',
+			'./quick-chat',
+			'./app-menu',
+			'./window-cycle',
+			'./process-listeners-wiring',
+			'./agent-run/setup-capture-listener',
+			'./app-lifecycle',
+			'./app-lifecycle/quit-handler',
+			'./media/media-stream',
+			'./concerto-html',
+		];
+		for (const spec of deferredIndexImports) {
+			expect(valueImports).not.toContain(spec);
+		}
+
+		const ipcBootstrapImports = collectStaticValueImportSpecifiers(
+			path.join(mainDir, 'ipc/bootstrap/index.ts')
+		);
+		expect(ipcBootstrapImports).not.toContain('../handlers');
+		expect(ipcBootstrapImports).not.toContain('../../stats');
+	});
+
+	it('opens the primary window shell before IPC setup and avoids protocol double-copy buffering', () => {
+		const source = fs.readFileSync(indexPath, 'utf8');
+		const shellIdx = source.indexOf('openPrimaryWindowShell()');
+		const criticalIpcIdx = source.indexOf('setupCriticalIpcHandlers(ipcBootstrapDeps)');
+		const loadWindowsIdx = source.indexOf('loadRestoredWindows(primaryShell, restoredWindowSpecs)');
+		const deferredIpcIdx = source.indexOf('setupDeferredIpcHandlers(ipcBootstrapDeps)');
+		const deferredStatsIdx = source.indexOf('statsDb.ensureStatsInitialized()');
+
+		expect(shellIdx).toBeGreaterThan(-1);
+		expect(criticalIpcIdx).toBeGreaterThan(shellIdx);
+		expect(loadWindowsIdx).toBeGreaterThan(criticalIpcIdx);
+		expect(deferredIpcIdx).toBeGreaterThan(loadWindowsIdx);
+		expect(deferredStatsIdx).toBeGreaterThan(loadWindowsIdx);
+
+		// UF-8: neither maestro-image:// nor app:// should double-copy via new Uint8Array(data).
+		expect(source).not.toContain('new Response(new Uint8Array(data)');
+		expect(source).toContain('Readable.toWeb(nodeStream)');
+		expect(source).toContain(
+			'new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength)'
+		);
+	});
 });
 
 describe('bootstrapPlugins lifecycle and shutdown safety', () => {

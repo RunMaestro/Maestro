@@ -21,6 +21,7 @@ export function buildSerializableWizardState(state: WizardState): SerializableWi
 		editedPhase1Content: state.editedPhase1Content,
 		autoRunMode: state.autoRunMode,
 		wantsTour: state.wantsTour,
+		crewCompatible: state.crewCompatible,
 		sessionSshRemoteConfig: state.sessionSshRemoteConfig,
 	};
 }

@@ -17,6 +17,7 @@ import {
 	modelIdInTierFamily,
 	parseHarnessTierDefaults,
 	parseTierTarget,
+	helperTurnChatModel,
 	isLadderEffortValue,
 	rejectedEffortForLevel,
 	resolveEffortLevel,
@@ -1014,5 +1015,30 @@ describe('Antigravity tiers and effort', () => {
 		]);
 		expect(rejectedEffortForLevel('antigravity', 'high', 'gemini-4-neon')).toBeUndefined();
 		resetEffortRejections();
+	});
+});
+
+describe('helperTurnChatModel', () => {
+	const own = { agentType: 'codex', effectiveAgentType: 'codex', utilityModelId: null };
+
+	it("inherits the chat model on the agent's own provider", () => {
+		expect(helperTurnChatModel({ ...own, chatModel: ' gpt-5.5 ' })).toBe('gpt-5.5');
+	});
+
+	it('inherits nothing when the agent has no chat model', () => {
+		expect(helperTurnChatModel({ ...own, chatModel: undefined })).toBeUndefined();
+		expect(helperTurnChatModel({ ...own, chatModel: '   ' })).toBeUndefined();
+	});
+
+	it('never hands the chat model to a utility agent of another provider', () => {
+		expect(
+			helperTurnChatModel({ ...own, effectiveAgentType: 'claude-code', chatModel: 'gpt-5.5' })
+		).toBeUndefined();
+	});
+
+	it('never overrides a utility model the user chose', () => {
+		expect(
+			helperTurnChatModel({ ...own, utilityModelId: 'gpt-5-mini', chatModel: 'gpt-5.5' })
+		).toBe(undefined);
 	});
 });

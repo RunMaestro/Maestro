@@ -71,6 +71,13 @@ describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
 	});
+	it('lets a browser client read the leaderboard standing but not sync with credentials', () => {
+		expect(isRemoteMethodAllowed('leaderboard:getStanding')).toBe(true);
+		expect(isRemoteMethodAllowed('leaderboard:sync')).toBe(false);
+	});
+	it('lets a browser client read the host diagnostics for a bug report', () => {
+		expect(isRemoteMethodAllowed('app:getDiagnostics')).toBe(true);
+	});
 	it('allows web-desktop file explorer remote tree listing methods', () => {
 		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
 		expect(isRemoteMethodAllowed('fs:listTreeBatchRemote')).toBe(true);
@@ -90,6 +97,12 @@ describe('remote method inventory', () => {
 
 	it('names the channel in its refusal', () => {
 		expect(remoteDeniedChannelError('updates:rollback')).toContain('updates:rollback');
+	});
+
+	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
+		expect(isRemoteSettingWritable('crewSettings')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettingsOverride')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettings.configDirOverride')).toBe(false);
 	});
 
 	describe('Cue policy & SusFactor remote security split (PM-04)', () => {

@@ -51,6 +51,8 @@ export interface OpenUiSurfaceRequest {
 	group?: string;
 	/** The agent whose surface this is. Only a surface with `agentClick` takes one. */
 	agent?: string;
+	/** Extra surface-specific values (the Crew persona, for one). */
+	params?: Record<string, string>;
 }
 
 /** Where inside a surface an open request lands, once validated. */
@@ -75,6 +77,7 @@ export type UiSurfaceEncoreFlag =
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
+	| 'crew'
 	| 'recall'
 	| 'ompWorkbench';
 
@@ -179,6 +182,24 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Prompt Links',
 		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
 		encore: 'promptLinks',
+	},
+	{
+		id: 'crew',
+		label: 'Crew HQ',
+		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
+		modal: 'crewHq',
+		description:
+			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
+		tabs: [
+			{ id: 'stage', label: 'Live Stage' },
+			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'models', label: 'Model Efficacy' },
+			{ id: 'watercooler', label: 'Management & Watercooler' },
+		],
+		shortcutId: 'openCrew',
+		commandPalette: 'Crew: Open Crew HQ',
+		click: 'Crew HQ in the Left Bar hamburger menu or Left Bar footer',
+		encore: 'crew',
 	},
 	{
 		id: 'concerto',
@@ -427,6 +448,16 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Inspect and reorder queued messages for the active agent.',
 		shortcutId: 'executionQueue',
 		commandPalette: 'Execution Queue',
+	},
+	{
+		id: 'draft-messages',
+		label: 'Draft Messages',
+		aliases: ['drafts', 'send-all-drafts'],
+		modal: 'draftMessages',
+		description: 'Review, edit, send or delete the unsent drafts across every agent.',
+		shortcutId: 'sendAllDrafts',
+		commandPalette: 'Send All Draft Messages',
+		click: 'Main menu > Draft Messages',
 	},
 	{
 		id: 'prompt-composer',

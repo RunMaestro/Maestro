@@ -964,4 +964,87 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		expect(readFileFirstLineRemote).toHaveBeenCalledWith(legacyBig, sshConfig, 64 * 1024);
 		expect(readFileRemote).not.toHaveBeenCalled();
 	});
+
+	describe('remote header memo', () => {
+		const sshConfig: SshRemoteConfig = {
+			id: 'ssh-codex',
+			name: 'dev',
+			host: 'dev.example.com',
+			port: 22,
+			username: 'alice',
+			privateKeyPath: '',
+			enabled: true,
+		};
+		const dir = '~/.codex/sessions/2026/01/01';
+		const fileA = `${dir}/legacy-a.jsonl`;
+		const fileB = `${dir}/legacy-b.jsonl`;
+		let listing: Array<{ filePath: string; filename: string; size: number; mtimeMs: number }>;
+		let headers: Record<string, string>;
+
+		beforeEach(() => {
+			listing = [
+				{ filePath: fileA, filename: 'legacy-a.jsonl', size: 100, mtimeMs: 1000 },
+				{ filePath: fileB, filename: 'legacy-b.jsonl', size: 200, mtimeMs: 2000 },
+			];
+			headers = {
+				[fileA]: JSON.stringify({ type: 'session_meta', payload: { id: 'id-a' } }),
+				[fileB]: JSON.stringify({ type: 'session_meta', payload: { id: 'id-b' } }),
+			};
+			vi.spyOn(storage as any, 'findAllRemoteSessionFilesWithStats').mockImplementation(
+				async () => listing
+			);
+			vi.mocked(readFileFirstLineRemote).mockImplementation(async (filePath) => ({
+				success: true,
+				data: headers[filePath],
+			}));
+		});
+
+		it('reads each unchanged header once, so a repeated miss spawns no header reads', async () => {
+			expect(await storage.findSessionFile('missing', undefined, sshConfig)).toBeNull();
+			expect(readFileFirstLineRemote).toHaveBeenCalledTimes(2);
+
+			expect(await storage.findSessionFile('missing', undefined, sshConfig)).toBeNull();
+			// A header seen during the miss answers a later lookup with no read.
+			expect(await storage.findSessionFile('id-b', undefined, sshConfig)).toBe(fileB);
+			expect(readFileFirstLineRemote).toHaveBeenCalledTimes(2);
+		});
+
+		it('re-reads only a rollout whose size or mtime changed, so a rewritten header stops matching', async () => {
+			expect(await storage.findSessionFile('id-a', undefined, sshConfig)).toBe(fileA);
+			vi.mocked(readFileFirstLineRemote).mockClear();
+
+			headers[fileA] = JSON.stringify({ type: 'session_meta', payload: { id: 'id-a2' } });
+			listing[0] = { ...listing[0], size: 150, mtimeMs: 3000 };
+
+			expect(await storage.findSessionFile('id-a', undefined, sshConfig)).toBeNull();
+			expect(await storage.findSessionFile('id-a2', undefined, sshConfig)).toBe(fileA);
+			// fileA once for its new stamp, fileB once (first seen now).
+			expect(vi.mocked(readFileFirstLineRemote).mock.calls.map(([p]) => p)).toEqual([fileA, fileB]);
+		});
+
+		it('does not remember a failed read, so an ssh hiccup never pins a miss', async () => {
+			vi.mocked(readFileFirstLineRemote).mockImplementationOnce(async () => ({
+				success: false,
+				error: 'ssh: connection reset',
+			}));
+			expect(await storage.findSessionFile('id-a', undefined, sshConfig)).toBeNull();
+			expect(await storage.findSessionFile('id-a', undefined, sshConfig)).toBe(fileA);
+		});
+
+		it('shares one header read per file across concurrent lookups', async () => {
+			const [missing, found] = await Promise.all([
+				storage.findSessionFile('missing', undefined, sshConfig),
+				storage.findSessionFile('id-b', undefined, sshConfig),
+			]);
+			expect(missing).toBeNull();
+			expect(found).toBe(fileB);
+			expect(vi.mocked(readFileFirstLineRemote).mock.calls.map(([p]) => p)).toEqual([fileA, fileB]);
+		});
+
+		it('keeps headers per remote', async () => {
+			await storage.findSessionFile('missing', undefined, sshConfig);
+			await storage.findSessionFile('missing', undefined, { ...sshConfig, id: 'ssh-other' });
+			expect(readFileFirstLineRemote).toHaveBeenCalledTimes(4);
+		});
+	});
 });

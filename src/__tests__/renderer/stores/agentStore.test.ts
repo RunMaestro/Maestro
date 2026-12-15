@@ -1478,6 +1478,40 @@ describe('agentStore', () => {
 			expect(mockSpawn.mock.calls[1][0]).not.toHaveProperty('hostedTurn');
 		});
 
+		// A Federation client of this host draws the message when its turn starts, not when the
+		// answer comes back: the run is announced as a composer send is.
+		it('announces the queued message as its turn starts, ahead of the spawn', async () => {
+			const broadcast = vi.mocked(window.maestro.process.broadcastUserInput);
+			broadcast.mockClear();
+			const item = createQueuedItem({ tabId: 'tab-1', text: 'Build the feature' });
+			seedTabSession({
+				logs: [
+					{
+						id: 'host-entry',
+						source: 'user',
+						text: item.text!,
+						timestamp: 2,
+						queuedItemId: item.id,
+					},
+				],
+			});
+
+			await useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps);
+
+			expect(broadcast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionId: 'session-1',
+					tabId: 'tab-1',
+					inputMode: 'ai',
+					entry: expect.objectContaining({ id: 'host-entry', text: 'Build the feature' }),
+				})
+			);
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(broadcast.mock.invocationCallOrder[0]).toBeLessThan(
+				mockSpawn.mock.invocationCallOrder[0]
+			);
+		});
+
 		describe('New Session Message', () => {
 			const seedTab = (agentSessionId: string | null) =>
 				seedTabSession({ agentSessionId }, { newSessionMessage: 'Always check linting' });

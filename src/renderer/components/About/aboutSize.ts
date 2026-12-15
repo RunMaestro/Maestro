@@ -13,12 +13,13 @@ export const ABOUT_FRAME_MARGIN = 4;
 export const ABOUT_WIDTH = 680;
 
 /**
- * The About card's size when nothing is saved: the fixed width, and every pixel
- * of height the window leaves once the frame hangs at full weight above and
- * below it, so the hero, achievements, the ticket and the buttons show with as
- * little scrolling as the screen allows. Modal still clamps the result (its
- * viewport cap and the card's minSize), and on a window too short for that
- * minimum the fitted frame thins instead.
+ * The About card's size when nothing is saved: the fixed width, and as its
+ * height CAP every pixel the window leaves once the frame hangs at full weight
+ * above and below it. The card itself fits its content (Modal's
+ * `fitContentHeight`), so it only reaches this height, and scrolls, when the
+ * content is taller: the timeline open, or a short screen. Modal still clamps
+ * the cap (its viewport limit and the card's minSize), and on a window too
+ * short for that minimum the fitted frame thins instead.
  */
 export function aboutDefaultSize(viewport: ModalViewport): ModalSize {
 	return {

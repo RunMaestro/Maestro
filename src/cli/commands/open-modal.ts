@@ -35,6 +35,7 @@ interface OpenModalOptions {
 	subTab?: string;
 	group?: string;
 	agent?: string;
+	persona?: string;
 	list?: boolean;
 	json?: boolean;
 }
@@ -170,6 +171,14 @@ export async function openModal(
 	const groupName = groupId ? readGroups().find((group) => group.id === groupId)?.name : undefined;
 	const agentName = agentId ? getSessionById(agentId)?.name : undefined;
 
+	const persona =
+		typeof options.persona === 'string' && options.persona.trim().length > 0
+			? options.persona.trim().toLowerCase()
+			: undefined;
+	if (persona && surface.id !== 'crew') {
+		failCommand(`--persona is only supported with the "crew" surface.`, options.json);
+	}
+
 	try {
 		const result = await withMaestroClient(async (client) =>
 			client.sendCommand<{ type: string; success: boolean; error?: string }>(
@@ -180,6 +189,7 @@ export async function openModal(
 					subTab: subTabId,
 					group: groupId,
 					agent: agentId,
+					...(persona ? { params: { persona } } : {}),
 				},
 				'open_modal_result'
 			)
@@ -200,6 +210,7 @@ export async function openModal(
 					sub_tab: subTabId ?? '',
 					group: groupId ?? '',
 					agent: agentId ?? '',
+					...(persona ? { persona } : {}),
 					shortcut: shortcutFor(surface) ?? '',
 					command_palette: surface.commandPalette ?? '',
 					click: surface.click ?? '',

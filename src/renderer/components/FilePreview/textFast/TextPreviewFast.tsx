@@ -1,5 +1,6 @@
 import {
 	forwardRef,
+	memo,
 	useCallback,
 	useEffect,
 	useImperativeHandle,
@@ -7,9 +8,14 @@ import {
 	useRef,
 	useState,
 } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useVirtualizer, type Rect, type Virtualizer } from '@tanstack/react-virtual';
 import { paginate, DEFAULT_LINES_PER_PAGE } from './pagination';
-import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
+import {
+	createLazyShikiObserver,
+	HIGHLIGHTED_ATTR,
+	HIGHLIGHTED_THEME_ATTR,
+	type LazyShikiObserverHandle,
+} from '../shared/lazyShikiObserver';
 import { findTextHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
@@ -28,11 +34,109 @@ import type { TextPage, TextPreviewFastHandle, TextPreviewFastProps } from './ty
 const SYNC_PARSE_BYTES = 64 * 1024;
 
 /** Approximate per-page rendered height in CSS pixels. Each page is
- * `DEFAULT_LINES_PER_PAGE` lines × base font × line-height, times the reader's
+ * `DEFAULT_LINES_PER_PAGE` lines * base font * line-height, times the reader's
  * font zoom. Fixed-size virtualization means we don't need real measurement,
  * but it does mean this must track the font size the stylesheet paints. */
-function pageHeightFor(fontScale: number, baseFontPx: number): number {
+export function pageHeightFor(fontScale: number, baseFontPx: number): number {
 	return Math.ceil(DEFAULT_LINES_PER_PAGE * baseFontPx * fontScale * TEXT_LINE_HEIGHT);
+}
+
+/** Per-line height in CSS pixels for a fixed-height virtualized page. */
+export function lineHeightForPage(pageHeightPx: number): number {
+	return pageHeightPx / DEFAULT_LINES_PER_PAGE;
+}
+
+/** Initial viewport height assumption used before ResizeObserver delivers the
+ * real box size so page 0 (+ overscan) paints on frame 1 without a forced
+ * synchronous layout read inside useLayoutEffect. */
+const INITIAL_VIEWPORT_RECT: Rect = { width: 0, height: 800 };
+
+/**
+ * Custom element-rect observer for fixed-height vertical virtualization.
+ * Avoids TanStack Virtual's synchronous `offsetWidth`/`offsetHeight` read
+ * inside `useLayoutEffect` on mount (which forces layout immediately after
+ * React commits the `<style>` and container DOM), coalesces `ResizeObserver`
+ * deliveries into a single rAF, and ignores width-only resizes that cannot
+ * change the visible vertical page range.
+ */
+function observeTextFastRect(
+	instance: Virtualizer<HTMLDivElement, Element>,
+	cb: (rect: Rect) => void
+): (() => void) | undefined {
+	const element = instance.scrollElement;
+	if (!element) return;
+	const targetWindow = instance.targetWindow;
+	if (!targetWindow) return;
+
+	let lastHeight = -1;
+	const notifyIfChanged = (width: number, height: number) => {
+		const roundedHeight = Math.round(height);
+		if (roundedHeight === lastHeight) return;
+		lastHeight = roundedHeight;
+		cb({ width: Math.round(width), height: roundedHeight });
+	};
+
+	if (typeof targetWindow.ResizeObserver !== 'function') {
+		notifyIfChanged(element.offsetWidth, element.offsetHeight);
+		return () => {};
+	}
+
+	let rafId: number | null = null;
+	let pendingWidth = 0;
+	let pendingHeight = 0;
+	const observer = new targetWindow.ResizeObserver((entries) => {
+		const entry = entries[0];
+		if (entry?.borderBoxSize?.[0]) {
+			pendingWidth = entry.borderBoxSize[0].inlineSize;
+			pendingHeight = entry.borderBoxSize[0].blockSize;
+		} else if (entry?.contentRect) {
+			pendingWidth = entry.contentRect.width;
+			pendingHeight = entry.contentRect.height;
+		} else {
+			pendingWidth = element.offsetWidth;
+			pendingHeight = element.offsetHeight;
+		}
+		if (Math.round(pendingHeight) === lastHeight) return;
+		if (rafId !== null) return;
+		rafId = targetWindow.requestAnimationFrame(() => {
+			rafId = null;
+			notifyIfChanged(pendingWidth, pendingHeight);
+		});
+	});
+	observer.observe(element, { box: 'border-box' });
+
+	return () => {
+		if (rafId !== null) {
+			targetWindow.cancelAnimationFrame(rafId);
+			rafId = null;
+		}
+		observer.disconnect();
+	};
+}
+
+/**
+ * Custom vertical scroll-offset observer. `TextPreviewFast` never consumes
+ * `virtualizer.isScrolling`, so reporting `isScrolling = false` avoids the
+ * two extra start/end scroll re-renders and debounce timers on scrolls that
+ * stay within the same virtual page range.
+ */
+function observeTextFastOffset(
+	instance: Virtualizer<HTMLDivElement, Element>,
+	cb: (offset: number, isScrolling: boolean) => void
+): (() => void) | undefined {
+	const element = instance.scrollElement;
+	if (!element) return;
+	let lastOffset = element.scrollTop;
+	const onScroll = () => {
+		const next = element.scrollTop;
+		if (next === lastOffset) return;
+		lastOffset = next;
+		cb(next, false);
+	};
+	element.addEventListener('scroll', onScroll, { passive: true });
+	return () => {
+		element.removeEventListener('scroll', onScroll);
+	};
 }
 
 /** Pixels of overscan above/below the viewport - TanStack Virtual unit is
@@ -54,6 +158,75 @@ function escapeHtmlForPre(value: string): string {
 		.replace(/>/g, '&gt;')
 		.replace(/"/g, '&quot;');
 }
+
+function buildPageGutter(startLine: number, endLine: number): string {
+	const numbers: string[] = [];
+	for (let n = startLine; n < endLine; n++) {
+		numbers.push(String(n + 1));
+	}
+	return numbers.join('\n');
+}
+
+interface TextPageRowProps {
+	page: TextPage;
+	itemIndex: number;
+	itemStart: number;
+	pageHeightPx: number;
+	isCode: boolean;
+	language: string;
+}
+
+const TextPageRow = memo(function TextPageRow({
+	page,
+	itemIndex,
+	itemStart,
+	pageHeightPx,
+	isCode,
+	language,
+}: TextPageRowProps) {
+	const gutter = useMemo(
+		() => buildPageGutter(page.startLine, page.endLine),
+		[page.startLine, page.endLine]
+	);
+	const text = useMemo(() => page.lines.join('\n'), [page.lines]);
+	const codeHtml = useMemo(
+		() => (isCode ? { __html: escapeHtmlForPre(text) } : null),
+		[isCode, text]
+	);
+
+	return (
+		<div
+			data-virtual-page={itemIndex}
+			data-source-line={page.startLine + 1}
+			data-source-line-end={page.endLine}
+			data-lines-per-page={DEFAULT_LINES_PER_PAGE}
+			className={TEXT_PAGE_CLASS}
+			style={{
+				position: 'absolute',
+				top: 0,
+				left: 0,
+				width: '100%',
+				transform: `translateY(${itemStart}px)`,
+				height: `${pageHeightPx}px`,
+				contain: 'layout style',
+			}}
+		>
+			<div className={TEXT_PAGE_GUTTER_CLASS}>{gutter}</div>
+			{isCode && codeHtml ? (
+				// Code pages render with a `language-X` class so the lazy Shiki
+				// observer upgrades the inner HTML on intersection. Until then,
+				// the escaped raw text is what the user sees.
+				<div className={TEXT_PAGE_CONTENT_CLASS}>
+					<pre>
+						<code className={`language-${language}`} dangerouslySetInnerHTML={codeHtml} />
+					</pre>
+				</div>
+			) : (
+				<div className={TEXT_PAGE_CONTENT_CLASS}>{text}</div>
+			)}
+		</div>
+	);
+});
 
 /**
  * Fast tier preview for plain text and code files. Virtualizes the document
@@ -78,10 +251,15 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 	) {
 		const isCode = isCodeLanguage(language);
 		const scrollRef = useRef<HTMLDivElement | null>(null);
-		const [pages, setPages] = useState<TextPage[]>([]);
+		const [pages, setPages] = useState<TextPage[]>(() =>
+			content.length < SYNC_PARSE_BYTES ? paginate(content) : []
+		);
+		const parsedContentRef = useRef<string | null>(
+			content.length < SYNC_PARSE_BYTES ? content : null
+		);
 
 		// Page height follows the zoom. Mirrored into a ref so the (deliberately
-		// stable) imperative handle's line ⇄ pixel math reads the current value
+		// stable) imperative handle's line <-> pixel math reads the current value
 		// instead of the one captured when the handle was built.
 		// MUST use the same base size the stylesheet paints with. Fixed-size
 		// virtualization trusts this number, so a stylesheet at 16px and a
@@ -99,22 +277,29 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 		contentRef.current = content;
 
 		// Parse pipeline. Defer large parses so the first frame paints a skeleton
-		// rather than blocking input.
+		// rather than blocking input. Smaller files already parsed synchronously in
+		// useState above, avoiding a skeleton -> content double layout on mount.
 		useEffect(() => {
+			if (parsedContentRef.current === content) return;
 			let cancelled = false;
 			if (content.length < SYNC_PARSE_BYTES) {
 				const parsed = paginate(content);
-				if (!cancelled) setPages(parsed);
+				parsedContentRef.current = content;
+				setPages(parsed);
 				return () => {
 					cancelled = true;
 				};
 			}
 
-			setPages([]);
+			parsedContentRef.current = null;
+			setPages((prev) => (prev.length === 0 ? prev : []));
 			const handle = setTimeout(() => {
 				if (cancelled) return;
 				const parsed = paginate(content);
-				if (!cancelled) setPages(parsed);
+				if (!cancelled) {
+					parsedContentRef.current = content;
+					setPages(parsed);
+				}
 			}, 0);
 			return () => {
 				cancelled = true;
@@ -122,38 +307,79 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 			};
 		}, [content]);
 
+		const getScrollElement = useCallback(() => scrollRef.current, []);
+		const estimateSize = useCallback(() => pageHeightPx, [pageHeightPx]);
 		const virtualizer = useVirtualizer({
 			count: pages.length,
-			getScrollElement: () => scrollRef.current,
-			estimateSize: () => pageHeightPx,
+			getScrollElement,
+			estimateSize,
 			overscan: OVERSCAN_PAGES,
 			// Lets the last page scroll clear of the pane's floating controls.
 			paddingEnd: FLOATING_CONTROLS_CLEARANCE_PX,
+			initialRect: INITIAL_VIEWPORT_RECT,
+			observeElementRect: observeTextFastRect,
+			observeElementOffset: observeTextFastOffset,
+			useFlushSync: false,
 		});
 
-		// Zoom change → re-run the size estimate. Fixed-size virtualization caches
+		// Zoom change -> re-run the size estimate. Fixed-size virtualization caches
 		// measurements, so without this the pages keep their pre-zoom offsets and
-		// the text overlaps the page below it.
+		// the text overlaps the page below it. Skip initial mount so we don't force
+		// a redundant virtualizer notification before any zoom has changed.
+		const prevPageHeightRef = useRef(pageHeightPx);
 		useEffect(() => {
+			if (prevPageHeightRef.current === pageHeightPx) return;
+			prevPageHeightRef.current = pageHeightPx;
 			virtualizer.measure();
 		}, [pageHeightPx, virtualizer]);
 
 		// Lazy Shiki for code pages only. Plain-text Fast tier never loads Shiki.
+		// Recreate the observer on theme-mode changes and clear stale highlight
+		// markers so visible pages re-highlight cleanly with the new theme instead
+		// of keeping old theme colors.
+		const highlighterRef = useRef<LazyShikiObserverHandle | null>(null);
 		useEffect(() => {
-			if (!isCode) return;
+			if (!isCode || pages.length === 0) {
+				highlighterRef.current?.disconnect();
+				highlighterRef.current = null;
+				return;
+			}
 			const root = scrollRef.current;
 			if (!root) return;
+			// Clear any previous-theme markers so currently mounted pages re-observe.
+			for (const el of root.querySelectorAll<HTMLElement>(`code[${HIGHLIGHTED_ATTR}]`)) {
+				el.removeAttribute(HIGHLIGHTED_ATTR);
+				el.removeAttribute(HIGHLIGHTED_THEME_ATTR);
+			}
 			const highlighter = createLazyShikiObserver({
 				theme,
 				componentName: 'textFast/codeHighlighter',
 			});
-			highlighter.observe(root);
-			const rafId = requestAnimationFrame(() => highlighter.observe(root));
+			highlighterRef.current = highlighter;
 			return () => {
-				cancelAnimationFrame(rafId);
 				highlighter.disconnect();
+				if (highlighterRef.current === highlighter) {
+					highlighterRef.current = null;
+				}
 			};
-		}, [theme, pages, isCode]);
+		}, [theme.mode, pages, isCode, language]);
+
+		const totalSize = virtualizer.getTotalSize();
+		const virtualItems = virtualizer.getVirtualItems();
+		const virtualRangeKey =
+			virtualItems.length > 0
+				? `${virtualItems[0].index}:${virtualItems[virtualItems.length - 1].index}`
+				: '';
+
+		// Observe currently mounted virtual pages on initial mount, file/theme
+		// switch, and as the user scrolls through the file.
+		useEffect(() => {
+			if (!isCode || !virtualRangeKey) return;
+			const root = scrollRef.current;
+			const highlighter = highlighterRef.current;
+			if (!root || !highlighter) return;
+			highlighter.observe(root);
+		}, [isCode, virtualRangeKey, pages, theme.mode, language]);
 
 		useImperativeHandle(
 			ref,
@@ -189,7 +415,7 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 				getTopLine: () => {
 					const root = scrollRef.current;
 					if (!root) return 1;
-					const lineHeight = pageHeightRef.current / DEFAULT_LINES_PER_PAGE;
+					const lineHeight = lineHeightForPage(pageHeightRef.current);
 					const pageList = pagesRef.current;
 					const total = pageList.length ? pageList[pageList.length - 1].endLine : 1;
 					const line = Math.floor(root.scrollTop / lineHeight) + 1;
@@ -198,7 +424,7 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 				scrollToLine: (line: number) => {
 					const root = scrollRef.current;
 					if (!root) return;
-					const lineHeight = pageHeightRef.current / DEFAULT_LINES_PER_PAGE;
+					const lineHeight = lineHeightForPage(pageHeightRef.current);
 					root.scrollTop = Math.max(0, (line - 1) * lineHeight);
 				},
 			}),
@@ -220,47 +446,6 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 			[theme, fontScale, baseFontPx]
 		);
 
-		// Pre-compute the gutter contents per page once per parse - line
-		// numbers are stable so we don't need to do this in render.
-		const pageGutter = useCallback((page: TextPage) => {
-			const numbers: string[] = [];
-			for (let n = page.startLine; n < page.endLine; n++) {
-				numbers.push(String(n + 1));
-			}
-			return numbers.join('\n');
-		}, []);
-
-		const renderPage = (page: TextPage) => {
-			const text = page.lines.join('\n');
-			if (isCode) {
-				// Code pages render with a `language-X` class so the lazy Shiki
-				// observer upgrades the inner HTML on intersection. Until then,
-				// the escaped raw text is what the user sees.
-				return (
-					<>
-						<div className={TEXT_PAGE_GUTTER_CLASS}>{pageGutter(page)}</div>
-						<div className={TEXT_PAGE_CONTENT_CLASS}>
-							<pre>
-								<code
-									className={`language-${language}`}
-									dangerouslySetInnerHTML={{ __html: escapeHtmlForPre(text) }}
-								/>
-							</pre>
-						</div>
-					</>
-				);
-			}
-			return (
-				<>
-					<div className={TEXT_PAGE_GUTTER_CLASS}>{pageGutter(page)}</div>
-					<div className={TEXT_PAGE_CONTENT_CLASS}>{text}</div>
-				</>
-			);
-		};
-
-		const totalSize = virtualizer.getTotalSize();
-		const virtualItems = virtualizer.getVirtualItems();
-
 		return (
 			<div
 				ref={setContainer}
@@ -281,21 +466,15 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 						{virtualItems.map((item) => {
 							const page = pages[item.index];
 							return (
-								<div
+								<TextPageRow
 									key={page.id}
-									data-virtual-page={item.index}
-									className={TEXT_PAGE_CLASS}
-									style={{
-										position: 'absolute',
-										top: 0,
-										left: 0,
-										width: '100%',
-										transform: `translateY(${item.start}px)`,
-										height: `${pageHeightPx}px`,
-									}}
-								>
-									{renderPage(page)}
-								</div>
+									page={page}
+									itemIndex={item.index}
+									itemStart={item.start}
+									pageHeightPx={pageHeightPx}
+									isCode={isCode}
+									language={language}
+								/>
 							);
 						})}
 					</div>

@@ -26,7 +26,7 @@ import type { AgentDetector } from '../../agents';
 import type Store from 'electron-store';
 import type { AgentConfigsData, MaestroSettings } from '../../stores/types';
 import { captureException } from '../../utils/sentry';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { ToolType } from '../../../shared/types';
 import { MAX_TASK_MAX_TOKENS, runLocalTask } from '../../local-models/task-router';
 import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
@@ -161,6 +161,13 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 					customArgs?: string;
 					customEnvVars?: Record<string, string>;
 					/**
+					 * The model the calling agent's chat turns run on (the tab's, then
+					 * the agent's). The turn runs on it unless a cheap tier picks one,
+					 * so a provider with no cheap model (Codex among them) does not fall
+					 * back to a CLI default the account may refuse.
+					 */
+					customModel?: string;
+					/**
 					 * Pin this turn to the bottom of both ladders. Summarization sets it;
 					 * grooming and transfer must not, because their output becomes the
 					 * context every later turn reads. The handler cannot tell the three
@@ -231,6 +238,14 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				const cheapTurn = options?.cheapTurn
 					? cheapTurnSettings(effectiveAgentType as ToolType)
 					: undefined;
+				// The model the agent's chat turns use, by the same rule as its binary
+				// and arguments above, and never over a utility model the user chose.
+				const chatModel = helperTurnChatModel({
+					chatModel: options?.customModel,
+					agentType,
+					effectiveAgentType,
+					utilityModelId: utility.modelId,
+				});
 
 				// Use the shared groomContext utility
 				const result = await groomContext(
@@ -257,8 +272,10 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						// undefined means "inherit the agent's own value" all the way
 						// down - so grooming and transfer are untouched by this. An
 						// explicit tier is not the caller's own setting leaking, so it
-						// applies to a mapped provider too.
-						sessionCustomModel: utility.modelId ?? cheapTurn?.model,
+						// applies to a mapped provider too. With no tier model, the model
+						// the agent's chat turns use (never on a mapped provider; see
+						// `chatModel`).
+						sessionCustomModel: utility.modelId ?? cheapTurn?.model ?? chatModel,
 						sessionCustomEffort: cheapTurn?.effort,
 						// The token source belongs to the session's agent, like its path
 						// and env above, so a mapped provider runs on its own default.

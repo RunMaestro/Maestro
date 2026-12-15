@@ -6,7 +6,6 @@ import {
 	Trash2,
 	Clock,
 	Folder,
-	FolderOpen,
 	Copy,
 	Check,
 	Pause,
@@ -15,7 +14,6 @@ import {
 	Hammer,
 	Merge,
 } from 'lucide-react';
-import { useEventListener } from '../hooks/utils/useEventListener';
 import { useFocusOnMount, useFocusOnClose } from '../hooks/utils/useFocusAfterRender';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import type { Session, Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
@@ -50,6 +48,7 @@ import {
 	QueueDragShimmer,
 	queueDragCardStyle,
 } from './queue/queueDrag';
+import { AgentScopeToggle, type AgentScope } from './queue/AgentScopeToggle';
 
 interface ExecutionQueueBrowserProps {
 	isOpen: boolean;
@@ -90,7 +89,7 @@ export function ExecutionQueueBrowser({
 	onForceSendItem,
 	onMergeItem,
 }: ExecutionQueueBrowserProps) {
-	const [viewMode, setViewMode] = useState<'current' | 'global'>('current');
+	const [viewMode, setViewMode] = useState<AgentScope>('current');
 	// Force Send awaiting confirmation. Only the parallel case confirms - sending
 	// alongside another tab's turn is what can put two agents on the same files.
 	const [forceSendConfirm, setForceSendConfirm] = useState<{
@@ -173,21 +172,6 @@ export function ExecutionQueueBrowser({
 		setSelectedIndex(0);
 		if (!isOpen) setActionMenuOpen(false);
 	}, [isOpen, viewMode]);
-
-	// Cmd/Ctrl+Shift+[ / ] cycles between the Current Agent / All Agents tabs
-	// (matches the app-wide prev/next-tab shortcut). Use e.code so it works
-	// regardless of the brace characters Shift produces on macOS.
-	useEventListener(
-		'keydown',
-		(e) => {
-			const ke = e as KeyboardEvent;
-			if (!(ke.metaKey || ke.ctrlKey) || !ke.shiftKey) return;
-			if (ke.code !== 'BracketLeft' && ke.code !== 'BracketRight') return;
-			ke.preventDefault();
-			setViewMode((prev) => (prev === 'current' ? 'global' : 'current'));
-		},
-		{ enabled: isOpen && !editing }
-	);
 
 	// Row navigation is handled on the card itself, not on `window`: whatever
 	// had focus when the browser opened (the composer textarea, a tab strip)
@@ -404,42 +388,15 @@ export function ExecutionQueueBrowser({
 					</div>
 				}
 			>
-				{/* View Toggle */}
-				<div
-					className="px-4 py-2 border-b flex items-center gap-2"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<button
-						onClick={() => setViewMode('current')}
-						className={`px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 transition-colors ${
-							viewMode === 'current' ? '' : 'opacity-60 hover:opacity-80'
-						}`}
-						style={{
-							backgroundColor: viewMode === 'current' ? theme.colors.accent : 'transparent',
-							color: viewMode === 'current' ? theme.colors.bgMain : theme.colors.textMain,
-						}}
-					>
-						<Folder className="w-3.5 h-3.5" />
-						Current Agent
-						{currentSessionItems > 0 && (
-							<span className="ml-1 text-xs opacity-80">({currentSessionItems})</span>
-						)}
-					</button>
-					<button
-						onClick={() => setViewMode('global')}
-						className={`px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 transition-colors ${
-							viewMode === 'global' ? '' : 'opacity-60 hover:opacity-80'
-						}`}
-						style={{
-							backgroundColor: viewMode === 'global' ? theme.colors.accent : 'transparent',
-							color: viewMode === 'global' ? theme.colors.bgMain : theme.colors.textMain,
-						}}
-					>
-						<FolderOpen className="w-3.5 h-3.5" />
-						All Agents
-						<span className="ml-1 text-xs opacity-80">({totalQueuedItems})</span>
-					</button>
-				</div>
+				{/* View Toggle (Cmd/Ctrl+Shift+[ / ] flips it) */}
+				<AgentScopeToggle
+					theme={theme}
+					scope={viewMode}
+					onScopeChange={setViewMode}
+					currentCount={currentSessionItems}
+					globalCount={totalQueuedItems}
+					cycleShortcutEnabled={isOpen && !hasChildSurface}
+				/>
 
 				{/* Queue List */}
 				<div className="flex-1 overflow-y-auto p-4 space-y-4">

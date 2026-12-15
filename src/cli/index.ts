@@ -7,6 +7,10 @@ import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
 import {
+	DEFAULT_CHAT_SHELL_TAIL_LINES,
+	DEFAULT_CHAT_SHELL_WAIT_SECONDS,
+} from '../shared/chatShellCommands';
+import {
 	agentOpt,
 	applyOptions,
 	collect,
@@ -26,6 +30,7 @@ import {
 	type SubcommandEntry,
 	type SubcommandMap,
 } from './utils/register';
+import { registerCrewCommands } from './commands/crew/register';
 import {
 	addInlinePolicyOptions,
 	allowWhileEncoreOff,
@@ -46,6 +51,7 @@ import type * as CoreChunk from './commands/chunks/core';
 import type * as PeerChunk from './commands/chunks/peer';
 import type * as ExtraChunk from './commands/chunks/extra';
 import type * as CueChunk from './commands/chunks/cue';
+import type * as CrewChunk from './commands/chunks/crew';
 import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
@@ -65,6 +71,7 @@ type ChunkMap = {
 	peer: typeof PeerChunk;
 	extra: typeof ExtraChunk;
 	cue: typeof CueChunk;
+	crew: typeof CrewChunk;
 	host: typeof HostChunk;
 	dataview: typeof DataviewChunk;
 	pianola: typeof PianolaChunk;
@@ -81,6 +88,7 @@ const chunkLoaders: { [C in keyof ChunkMap]: () => Promise<ChunkMap[C]> } = {
 	peer: () => import('./commands/chunks/peer'),
 	extra: () => import('./commands/chunks/extra'),
 	cue: () => import('./commands/chunks/cue'),
+	crew: () => import('./commands/chunks/crew'),
 	host: () => import('./commands/chunks/host'),
 	dataview: () => import('./commands/chunks/dataview'),
 	pianola: () => import('./commands/chunks/pianola'),
@@ -144,6 +152,12 @@ function lazyNs<C extends keyof ChunkMap, K extends keyof ChunkMap[C]>(
 }
 
 const listGroups = lazyFn('core', 'listGroups');
+const shellRead = lazyFn('extra', 'shellRead');
+const shellStop = lazyFn('extra', 'shellStop');
+const draftsList = lazyFn('extra', 'draftsList');
+const draftsEdit = lazyFn('extra', 'draftsEdit');
+const draftsSend = lazyFn('extra', 'draftsSend');
+const draftsDelete = lazyFn('extra', 'draftsDelete');
 const listAgents = lazyFn('core', 'listAgents');
 const listPlaybooks = lazyFn('core', 'listPlaybooks');
 const showPlaybook = lazyFn('extra', 'showPlaybook');
@@ -218,6 +232,7 @@ const removeAgent = lazyFn('peer', 'removeAgent');
 const updateAgent = lazyFn('peer', 'updateAgent');
 const listSshRemotes = lazyFn('core', 'listSshRemotes');
 const listModels = lazyFn('core', 'listModels');
+const listProviders = lazyFn('core', 'listProviders');
 const rollback = lazyFn('extra', 'rollback');
 const listTerminals = lazyFn('core', 'listTerminals');
 const sendTerminal = lazyFn('extra', 'sendTerminal');
@@ -256,6 +271,7 @@ const movementCmd = lazyNs('extra', 'movementCmd');
 const supportPackage = lazyFn('extra', 'supportPackage');
 const feedbackCmd = lazyNs('extra', 'feedbackCmd');
 const statsCmd = lazyNs('extra', 'statsCmd');
+const leaderboardCmd = lazyNs('extra', 'leaderboardCmd');
 const renameAgent = lazyFn('extra', 'renameAgent');
 const renameGroup = lazyFn('extra', 'renameGroup');
 const updateGroup = lazyFn('extra', 'updateGroup');
@@ -589,6 +605,16 @@ registerGroup(
 			},
 			listModels,
 		],
+		'providers [provider]': [
+			'List the provider CLIs Maestro detects (e.g. claude-code, codex), as New Agent lists them',
+			{
+				'--recheck':
+					'Detect again past the cache, like the refresh beside a provider in New Agent (finds a CLI installed after Maestro started, and says why a named one is still missing)',
+				'--ssh-remote <id-or-name>':
+					'Detect on this SSH remote (ID or name) instead of this machine',
+			},
+			listProviders,
+		],
 		terminals: [
 			'List open terminal tabs in the desktop app (all agents unless --agent is given)',
 			{ '-a, --agent <id>': 'Only list terminals belonging to this agent' },
@@ -753,6 +779,8 @@ registerSubcommands(program, {
 			'--callback-timeout <seconds>':
 				'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch',
 			'--json': ALWAYS_JSON_DESC,
+			'--shell':
+				"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.",
 		},
 		dispatch,
 	],
@@ -887,6 +915,35 @@ registerGroup(
 		],
 	},
 	{ json: 'Output as JSON' }
+);
+// Shell commands - the read and stop halves of `dispatch --shell`. They address a
+// command-mode card in an AI chat, not a terminal tab (that is `send-terminal`
+// and `read-terminal`).
+registerGroup(
+	program,
+	'shell',
+	'Read or stop a shell command run in an AI chat (start one with dispatch --shell)',
+	{
+		'read <agent-id> [run-id]': [
+			"Print a chat shell command's output (default: the newest in the tab, whoever ran it)",
+			{
+				'-t, --tab <id>': "AI tab to read (default: the agent's active AI tab)",
+				'--tail <n>': `Return only the last N lines (default: ${DEFAULT_CHAT_SHELL_TAIL_LINES})`,
+				'--wait': 'Wait for the command to finish before printing',
+				'--timeout <seconds>': `With --wait: give up and exit 1 after this long (default ${DEFAULT_CHAT_SHELL_WAIT_SECONDS}); the command keeps running`,
+				'--json': 'Output as JSON: status, exit code, duration, and output',
+			},
+			shellRead,
+		],
+		'stop <agent-id> [run-id]': [
+			"Stop a running chat shell command, as the card's Stop button does",
+			{
+				'-t, --tab <id>': "AI tab to act on (default: the agent's active AI tab)",
+				'--json': 'Output as JSON',
+			},
+			shellStop,
+		],
+	}
 );
 
 const SNOOZE_WAKE_QUIET_DESC = 'Accepted and ignored: a wake restores the tab without focusing it';
@@ -1124,6 +1181,39 @@ registerSubcommands(
 	},
 	{ json: true }
 );
+// Draft commands - the CLI half of the Draft Messages review (Cmd+K -> "Send All
+// Draft Messages"): the unsent text, images and Design Mode picks waiting in AI
+// tab composers. Shell-mode drafts are never listed or sent.
+registerGroup(program, 'drafts', 'List, edit, send or delete unsent draft messages across agents', {
+	list: [
+		'List every unsent draft, agent by agent',
+		{ '-a, --agent <id>': 'Only list drafts in this agent', '--json': 'Output as JSON' },
+		draftsList,
+	],
+	'edit <tab-id> <text>': [
+		"Replace a draft's text (accepts a unique tab id prefix; images and picks stay)",
+		{ '-a, --agent <id>': 'Agent that owns the tab', '--json': 'Output the edited draft as JSON' },
+		draftsEdit,
+	],
+	'send [tab-ids...]': [
+		'Send drafts to their own tabs, queued behind any work the agent has',
+		{
+			'--all': 'Send every draft (of --agent, when given)',
+			'-a, --agent <id>': 'Only act on drafts in this agent',
+			'--json': 'Output as JSON',
+		},
+		draftsSend,
+	],
+	'delete [tab-ids...]': [
+		'Discard drafts: their text, staged images and Design Mode picks',
+		{
+			'--all': 'Delete every draft (of --agent, when given)',
+			'-a, --agent <id>': 'Only act on drafts in this agent',
+			'--json': 'Output as JSON',
+		},
+		draftsDelete,
+	],
+});
 
 // Group chat commands - start and drive multi-agent group chats in the desktop app.
 registerGroup(
@@ -1266,6 +1356,7 @@ registerSubcommands(
 				'-g, --group <id>':
 					'Open the surface on one agent group (Delegation Graph, Group Settings)',
 				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent)",
+				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
 			openModal,
@@ -2667,6 +2758,8 @@ registerSubcommands(
 				'--provider-path <path>': 'Custom provider path',
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
+				'--control-mode <mode>':
+					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--ssh-remote <id-or-name>': 'SSH remote (ID or name) for remote execution',
 				'--ssh-cwd <path>':
 					'Working directory on the SSH remote (the agent runs there; defaults to --cwd)',
@@ -2858,6 +2951,8 @@ registerSubcommands(
 				'--maestro-p-path <path>': 'Override the maestro-p binary path (empty string clears)',
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
+				'--control-mode <mode>':
+					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
 				// Agent Resilience and the rest of the Edit Agent dialog.
 				'--retry-on-availability <bool>':
@@ -5362,6 +5457,11 @@ registerSubcommands(
 	{ json: true }
 );
 
+// Maestro Crew commands - live FlashMob stage, UML diagrams, audited persona
+// dossiers, 5-horizon spotlights, banter, and One-Click Setup. Hidden and
+// refused while `encoreFeatures.crew` is off.
+registerCrewCommands(program, encoreFlags, () => loadChunk('crew'));
+
 // SQLite commands - read a database the way the file preview's SQLite viewer shows it
 registerGroup(
 	program,
@@ -5920,6 +6020,13 @@ registerSubcommands(program, {
 		undefined,
 		statsCmd.statsLifetime,
 		{ json: 'Output the full lifetime usage object as JSON' },
+	],
+	// Not gated: About Maestro's standing strip, which this reads, is not.
+	'leaderboard-standing': [
+		"Show your leaderboard standing (About's standing strip): your rank, and the conductors directly ahead and behind with the time between you",
+		undefined,
+		leaderboardCmd.leaderboardStanding,
+		{ json: 'Output the standing object as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",

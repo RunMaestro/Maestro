@@ -656,6 +656,10 @@ function MaestroConsoleInner() {
 	]);
 
 	useEffect(() => {
+		if (!encoreFeatures.crew) useModalStore.getState().closeModal('crewHq');
+	}, [encoreFeatures.crew]);
+
+	useEffect(() => {
 		if (!encoreFeatures.ompWorkbench) {
 			useOmpWorkbenchStore.getState().clearAll();
 			return;

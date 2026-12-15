@@ -1,11 +1,11 @@
 import type { ConfirmQueueItem, ReleaseQueueItem } from './stores/queue-item-receipt';
-import { setSessionLifecycleRecipientFilter } from './ipc/handlers/persistence';
-import { canonicalJson } from '../shared/canonicalJson';
 import { existsSync } from 'fs';
-import { hostCallerRuns } from './agent-run/caller-identity';
+import { open as openFile, readFile, stat } from 'fs/promises';
+import { Readable } from 'stream';
 import {
 	app,
 	BrowserWindow,
+	nativeImage,
 	powerMonitor,
 	protocol,
 	safeStorage,
@@ -15,38 +15,29 @@ import {
 	type IpcMainInvokeEvent,
 } from 'electron';
 import { isMacOS } from '../shared/platformDetection';
-import { DURATION_MS } from '../shared/duration';
-import { installApplicationMenu, setMenuEncoreFeatures, setMenuWindowCycler } from './app-menu';
-import { attachWindowCycleShortcut, cycleWindows, type WindowCycleDirection } from './window-cycle';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
-import { readFile } from 'fs/promises';
 // Sentry is imported dynamically below to avoid module-load-time access to electron.app
 // which causes "Cannot read properties of undefined (reading 'getAppPath')" errors
-import { ProcessManager } from './process-manager';
-import { isRetiredOnRendererCrash } from './process-manager/utils/rendererCrashCleanup';
+import type { ProcessManager } from './process-manager';
 import type { WebServer } from './web-server';
-import { AgentDetector } from './agents';
-import { createAgentConfigLookup, customPathsFromAgentConfigs } from './agents/agent-config-lookup';
-import { shouldDropSentryEvent } from '../shared/sentryFilters';
-import { sentryUserForInstallation } from '../shared/sentryContext';
-import { v8OomFingerprint } from '../shared/sentryGrouping';
-import { serializeError } from '../shared/serializeError';
+import type { AgentDetector } from './agents';
 import { getBuildProvenance } from './utils/build-provenance';
-import {
-	disposeAllGlobalHotkeys,
-	getGlobalHotkeyRegistry,
-	initGlobalHotkey,
-	setGlobalShowHotkey,
-} from './global-hotkey-manager';
 import type { CueEngine } from './cue/cue-engine';
-import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
 import type { SshRemoteConfig, ToolType } from '../shared/types';
-import { nativeCurrentTurns } from './pianola/current-turn';
 import type { PianolaSupervisor } from './pianola/pianola-supervisor';
 import type { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
 import type { PianolaMemoryHost } from './pianola/memory-host';
+import type { WindowCycleDirection } from './window-cycle';
+import {
+	configureCrewBootstrap,
+	createLazyCrewSupervisorHooks,
+	ensureCrewLoaded,
+	getLoadedCrewService,
+} from './crew/lifecycle';
+import type { MaestroTapCallbacks } from './crew/ingestors/maestro-session-tap';
+import { appendNotificationHistoryRecord } from './ipc/handlers/notification-history';
 // Computer History and MaestroRun are lazy-loaded (MaestroRun is macOS-only
 // and skipped entirely on non-darwin platforms).
 type ComputerHistoryModule = typeof import('./computer-history');
@@ -87,6 +78,8 @@ function loadFederation(): FederationModule {
 function wireMirrorPushOnce(): void {
 	if (mirrorPushWired) return;
 	mirrorPushWired = true;
+	const { noteHostConnection, forgetHostPeer } =
+		require('./ssh-reachability') as typeof import('./ssh-reachability');
 	loadFederation().onMirrorPush(({ peerId, event }) => {
 		if (event.type === 'peer.state') {
 			noteHostConnection({
@@ -98,10 +91,10 @@ function wireMirrorPushOnce(): void {
 			});
 		} else if (event.type === 'peer.removed') {
 			forgetHostPeer(peerId);
+			getLoadedCrewService()?.getFederationMirror().handlePeerRemoved(peerId);
 		}
 	});
 }
-import { hostingSettingOf, settleHostingAfterExternalChange } from './federation/hosting-gate';
 // Plugin runtime modules are lazy-loaded via `./plugins/bootstrap-plugins` only
 // when `encoreFeatures.plugins` is enabled (type-only imports here).
 import type { PluginManager } from './plugins/plugin-manager';
@@ -112,28 +105,17 @@ import type { AuthorizationStore } from './plugins/authorization-ledger';
 import type { FirstPartyPluginBridge } from './plugins/first-party-bridge';
 import type { FirstPartyEncoreFlag } from '../shared/plugins/first-party';
 import type { BootstrappedPluginsRuntime } from './plugins/bootstrap-plugins';
-import { createCadenzaDelivery, registerCadenzaIpcHandlers } from './cadenza-bridge';
-import { createPluginHostViewBridge } from './plugin-host-view-bridge';
-import { recordCommandLineRuns } from './cot-export/runtime';
-import { withIpcErrorLogging, createHandlerOpts } from './utils/ipcHandler';
+import type { EncoreServiceHooks } from './encore-feature-lifecycle';
+import type { createPluginHostViewBridge } from './plugin-host-view-bridge';
+import type { createCadenzaDelivery } from './cadenza-bridge';
+import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { logger } from './utils/logger';
-import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
-import { getHistoryManager } from './history-manager';
-import { initDispatchCallbacks, selectDispatchTargetOutput } from './dispatch-callbacks';
-import { AUTORUN_DELEGATION_CHANNEL } from '../shared/autoRunDelegation';
-import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
-import { parseHarnessTierDefaults } from '../shared/modelTiers';
-import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
-import { resolveAgentAutoTurn } from './local-models/auto-turn';
 import {
 	isEncoreFeatureEnabled,
 	requireEncoreFeature,
 	resolveEncoreFeatures,
 } from '../shared/encoreFeatureDefaults';
-import { createEncoreFeatureLifecycle, type EncoreServiceHooks } from './encore-feature-lifecycle';
-import { startCoworkingService, stopCoworkingService } from './coworking/coworking-lifecycle';
-import { opencodeServerManager } from './opencode-server/OpencodeServerManager';
 import {
 	initializeStores,
 	getEarlySettings,
@@ -150,41 +132,6 @@ import {
 } from './stores';
 import { createReadOnlyStoreView } from './stores/cached-reads';
 import { runSettingsMigrations } from './stores/migrations';
-import { migrateClaudeSessionNamesFromHistory } from './stores/migrations/claude-session-names-backfill';
-import {
-	ensureCliServer,
-	flushRemoteCopyWriteBack,
-	pendingRemoteCopyWrites,
-	startCliDiscoveryWatchdog,
-	stopCliDiscoveryWatchdog,
-} from './ipc/handlers';
-import { setupIpcHandlers } from './ipc/bootstrap';
-import { stopCoworkingBridge } from './coworking/coworking-bridge';
-import { initializeStatsDB, closeStatsDB } from './stats';
-import { evaluateCueGate } from './local-models/cue-gate';
-import { scoreCueInjectionText } from './local-models/cue-injection-screen';
-import { closeEmbeddingStore } from './local-models/embedding-store';
-import { refreshModelRouting, startModelRouting } from './local-models/route-turn';
-import { refreshSemanticIndexer, stopSemanticIndexer } from './local-models/semantic-indexer';
-import { startSemanticIndex } from './local-models/semantic-index-startup';
-import { configureTabCleanup } from './local-models/tab-cleanup';
-import { configureTokenProxy, syncTokenProxy } from './local-models/proxy/service';
-import {
-	configureModelServer,
-	resumeModelServerAtLaunch,
-	stopModelServerNow,
-} from './local-models/server/supervisor';
-import { configureAgentSystemOne } from './local-models/system-one/agent-service';
-import { configureSystemOne } from './local-models/system-one/service';
-import { configureAgentRunOn } from './local-models/run-on';
-import { configureRunOnTest } from './local-models/run-on-test';
-import { configureHarnessTierOptions } from './local-models/tier-options';
-import { getConfiguredLocalModelEndpoints } from './local-models/endpoint-service';
-import { modelServerForHarness } from './local-models/server/server-endpoint';
-import { createSshRemoteStoreAdapter } from './utils/ssh-remote-resolver';
-import { stopSessionCleanup } from './group-chat/group-chat-moderator';
-import { addParticipantByAgentId } from './group-chat/group-chat-router';
-import { initializePrompts } from './prompt-manager';
 import {
 	captureException,
 	attachSentryScopeTags,
@@ -196,103 +143,43 @@ import {
 	configureImageStore,
 	parseThumbnailRequest,
 } from './storage/session-image-store';
-import { getOrCreateThumbnail } from './storage/session-image-thumbnails';
 import { CONCERTO_HTML_SCHEME } from '../shared/concerto-html';
-import { createConcertoHtmlResponse } from './concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
-import { handleMediaStreamRequest } from './media/media-stream';
 import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
-// initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
-import { checkWslEnvironment } from './utils/wslDetector';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
-import { startMainRuntimeDiagnostics } from './utils/main-runtime-diagnostics';
-// Extracted modules (Phase 1 refactoring)
-import { wireProcessListeners } from './process-listeners-wiring';
-// Phase 2 refactoring - dependency injection
 import {
 	createSafeSend,
 	isWebContentsAvailable,
 	setSafeSendRecipientFilter,
 } from './utils/safe-send';
-import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
-import { discoverAgentModels, setModelsRefreshedBroadcaster } from './agents/model-discovery';
 import type {
 	createWebServerFactory,
 	WebServerFactoryDependencies,
 } from './web-server/web-server-factory';
-import { getLiveModeController } from './web-server/live-mode';
-import { registerBrowserRelayHandlers } from './browser/browser-relay';
-import { isHostBrowserPageWindow } from './browser/browser-pages';
 import type { DebugPackageDependencies } from './debug-package';
-import { requestAutoRunSnapshots } from './debug-package/autorun-snapshots';
-// Phase 4 refactoring - app lifecycle
-import {
-	setupGlobalErrorHandlers,
-	createCliWatcher,
-	createSettingsWatcher,
-	createWindowManager,
-	createQuitHandler,
-	createGpuWakeRecovery,
-	closeCadenzaHudWindow,
-	claimDataDirForDesktop,
-	type QuitHandler,
-} from './app-lifecycle';
-// A Cappella's hidden audio host window (created lazily on the first voice
-// session, closed here when the Encore Feature is switched off).
-import { getACappellaTransport, getVoiceSessionService } from './acappella';
-import type { VoiceWidgetState } from '../shared/floatingWidgets';
-import { closeAcappellaAudioHostWindow } from './acappella/audio-host-window';
-import {
-	shutdownACappellaForDisable,
-	stopVoiceSessionForWindow,
-	syncACappellaAfterExternalSettingsChange,
-} from './ipc/handlers/acappella';
-import { migrateLegacyLocalModelStorage } from './local-models/storage-migration';
-import { hydrateUserLocalModels } from './local-models/user-models';
+// Direct imports of pre-ready lifecycle primitives so the app-lifecycle barrel
+// does not eagerly pull in quit-handler / cue-executor / watchers before
+// BrowserWindow shell creation.
+import { setupGlobalErrorHandlers } from './app-lifecycle/error-handlers';
+import { createWindowManager, type WindowShellHandle } from './app-lifecycle/window-manager';
+import { claimDataDirForDesktop } from './app-lifecycle/data-dir-guard';
+import type { CliWatcher } from './app-lifecycle/cli-watcher';
+import type { SettingsWatcher } from './app-lifecycle/settings-watcher';
+import type { QuitHandler } from './app-lifecycle/quit-handler';
 // Multi-window registry (single source of truth for window<->session ownership)
 import { WindowRegistry } from './window-registry';
-import { createQuickChatController, closeQuickChatWindow } from './quick-chat';
-import {
-	createFloatingWidgetWindow,
-	type FloatingWidgetController,
-} from './floating-widgets/floating-widget-window';
-import {
-	createFloatingWidgetRelay,
-	type FloatingWidgetRelay,
-} from './floating-widgets/floating-widget-relay';
-import { restoreMediaWindowAtLaunch } from './floating-widgets/media-window-launch';
-import {
-	FLOATING_WIDGET_IDS,
-	FLOATING_WIDGET_SPECS,
-	type FloatingWidgetId,
-} from '../shared/floatingWidgets';
+import type { QuickChatController } from './quick-chat';
+import type { FloatingWidgetController } from './floating-widgets/floating-widget-window';
+import type { FloatingWidgetRelay } from './floating-widgets/floating-widget-relay';
+import type { FloatingWidgetId, VoiceWidgetState } from '../shared/floatingWidgets';
 // Multi-window startup restore: turn the persisted MultiWindowState back into
 // window-creation specs (pruning agents that no longer exist).
 import { planWindowRestore, pickFocusWindowSpec } from './window-state-persistence';
 import type { WindowState as SharedWindowState } from '../shared/window-types';
-import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
-import { setAgentRunSink } from './agent-run/broadcast';
-import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
 import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
-import { sshRemoteManager } from './ssh-remote-manager';
-import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
-import { setupAgentRunRecovery } from './agent-run/setup-recovery';
-import { createTimeZoneWatcher } from './utils/timezone-watcher';
-import { noteSystemSuspend, noteSystemResume } from './utils/sleep-tracker';
-import { createWakeStallGuard } from './process-manager/wake-stall-guard';
-import { clearGhCache } from './utils/cliDetection';
-import { WakaTimeManager } from './wakatime-manager';
-import { setWakaTimeManager } from './wakatime-instance';
-import { MaestroCliManager } from './maestro-cli-manager';
-import {
-	createInteractiveReplayController,
-	type InteractiveReplayController,
-} from './agents/claude-interactive-replay';
-import {
-	getStoredExplicitConfigDir,
-	setSnapshot as setClaudeUsageSnapshot,
-} from './stores/claudeUsageStore';
-import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
+import type { WakaTimeManager } from './wakatime-manager';
+import type { MaestroCliManager } from './maestro-cli-manager';
+import type { InteractiveReplayController } from './agents/claude-interactive-replay';
 import type { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
 import type { ClaudeTuiCanary } from './agents/claude-tui-canary';
 import type { HarnessRulesService } from './harness-rules/harness-rules-service';
@@ -303,10 +190,124 @@ import {
 	HARNESS_RULE_UPDATES_SETTING,
 	type HarnessRulesAgentFields,
 } from '../shared/harness-rules/status';
-import { setComputerHistoryServiceFactory } from './ipc/handlers/computerHistory';
-import { setMaestroRunServiceFactory } from './ipc/handlers/maestroRun';
-import { setHarnessRulesServiceFactory } from './ipc/handlers/harnessRules';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
+
+/**
+ * Return the cached exports of a main-process module ONLY if it was already
+ * loaded earlier in this process. Used on shutdown and hot filters so unused
+ * optional subsystems are never loaded just to check or close them.
+ */
+function getLoadedMainModule<T>(modulePath: string): T | null {
+	if (typeof require === 'undefined' || !require.cache) return null;
+	try {
+		const resolved = require.resolve(modulePath);
+		const cached = require.cache[resolved];
+		return cached ? (cached.exports as T) : null;
+	} catch {
+		return null;
+	}
+}
+
+function isHostBrowserPageWindow(window: BrowserWindow): boolean {
+	return (
+		getLoadedMainModule<typeof import('./browser/browser-pages')>(
+			'./browser/browser-pages'
+		)?.isHostBrowserPageWindow(window) ?? false
+	);
+}
+
+/**
+ * Files above 256 KB stream through custom protocols (`app://`, `maestro-image://`)
+ * with 64 KB chunks so large renderer bundles and images do not double-buffer
+ * in external memory. Smaller files and entries inside a packed `.asar` archive
+ * read once and wrap a zero-copy Uint8Array view over the Buffer's backing slice
+ * (calling `fsp.open` on a packed `.asar` entry triggers Electron's ASAR temp-file
+ * extraction path, which can 404 if macOS cleans up the extracted temp file).
+ */
+const PROTOCOL_STREAM_THRESHOLD_BYTES = 256 * 1024;
+const PROTOCOL_STREAM_HIGH_WATER_MARK = 64 * 1024;
+// Matches paths inside an `.asar` archive on POSIX or Windows while excluding
+// `.asar.unpacked` (ordinary files on disk, safe to stream with `fsp.open`).
+const ASAR_ARCHIVE_PATH_RE = /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i;
+
+function isAsarPath(filePath: string): boolean {
+	return ASAR_ARCHIVE_PATH_RE.test(filePath);
+}
+
+async function createFileProtocolResponse(
+	filePath: string,
+	headers: Record<string, string>,
+	signal?: AbortSignal
+): Promise<Response> {
+	if (signal?.aborted) {
+		return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+	}
+	const fileStat = await stat(filePath);
+	if (!fileStat.isFile()) {
+		const err = Object.assign(
+			new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`),
+			{ code: 'EISDIR' }
+		);
+		throw err;
+	}
+	if (!isAsarPath(filePath) && fileStat.size > PROTOCOL_STREAM_THRESHOLD_BYTES) {
+		// Open the file descriptor first so ENOENT / EACCES / EISDIR errors propagate
+		// synchronously into the caller's catch block (404/error mapping) before we
+		// construct the 200 Response, and stat the live fd for an exact content-length.
+		const fh = await openFile(filePath, 'r');
+		let fdSize = fileStat.size;
+		try {
+			if (signal?.aborted) {
+				await fh.close();
+				return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+			}
+			const fdStat = await fh.stat();
+			if (!fdStat.isFile()) {
+				const err = Object.assign(
+					new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`),
+					{ code: 'EISDIR' }
+				);
+				throw err;
+			}
+			fdSize = fdStat.size;
+		} catch (openErr) {
+			await fh.close().catch(() => {});
+			throw openErr;
+		}
+		const nodeStream = fh.createReadStream({
+			highWaterMark: PROTOCOL_STREAM_HIGH_WATER_MARK,
+			autoClose: true,
+		});
+		if (signal) {
+			const onAbort = () => {
+				nodeStream.destroy();
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			nodeStream.once('close', () => {
+				signal.removeEventListener('abort', onAbort);
+			});
+		}
+		const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+		return new Response(webStream, {
+			status: 200,
+			headers: {
+				...headers,
+				'content-length': String(fdSize),
+			},
+		});
+	}
+	const data = await readFile(filePath);
+	// Zero-copy view over the exact Buffer slice (avoids the full-file copy that
+	// `new Uint8Array(data)` allocates).
+	const body = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+	return new Response(body, {
+		status: 200,
+		headers: {
+			...headers,
+			'content-length': String(data.byteLength),
+		},
+	});
+}
 
 // ============================================================================
 // Data Directory Configuration (MUST happen before any Store initialization)
@@ -331,7 +332,13 @@ const IMAGE_SCHEME = 'maestro-image';
 	const privilegedSchemes: Electron.CustomScheme[] = [
 		{
 			scheme: IMAGE_SCHEME,
-			privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+			privileges: {
+				standard: true,
+				secure: true,
+				supportFetchAPI: true,
+				corsEnabled: true,
+				stream: true,
+			},
 		},
 		{
 			scheme: CONCERTO_HTML_SCHEME,
@@ -443,7 +450,6 @@ if (disableGpuAcceleration) {
 
 // Generate installation ID on first run (one-time generation)
 // This creates a unique identifier per Maestro installation for telemetry differentiation
-nativeCurrentTurns.setEnabled(isEncoreFeatureEnabled(readOnlyStore, 'pianola'));
 let installationId = store.get('installationId');
 // An installationId already on disk means this settings store existed before
 // this boot, i.e. the app has launched before. Record that once, permanently -
@@ -463,29 +469,12 @@ if (!installationId) {
 // canonical "first thing we do after the settings store is up" hook.
 runSettingsMigrations(store);
 
-// Initialize WakaTime heartbeat manager
-const wakatimeManager = new WakaTimeManager(store, app.getVersion());
-// Publish it so Cue (which spawns agents outside the ProcessManager) shares
-// this instance's debounce and CLI-install state instead of making its own.
-setWakaTimeManager(wakatimeManager);
-const maestroCliManager = new MaestroCliManager();
-
-// Repair an AppImage-installed shim when an update renamed the AppImage, or
-// when an older build recorded a /tmp/.mount_* path that is gone. Fire and
-// forget: the shim is marker-guarded, and a failed repair must not block startup.
-void maestroCliManager.healAppImageShim();
-
-// Auto-install WakaTime CLI on startup if enabled
-if (store.get('wakatimeEnabled', false)) {
-	wakatimeManager.ensureCliInstalled();
-}
-
-// Auto-install WakaTime CLI when user enables the feature
-store.onDidChange('wakatimeEnabled', (newValue) => {
-	if (newValue === true) {
-		wakatimeManager.ensureCliInstalled();
-	}
-});
+// WakaTime and Maestro CLI managers are lazy-required and constructed inside
+// `app.whenReady()` after the primary window shell appears, and their disk/CLI
+// startup work (`healAppImageShim`, `ensureCliInstalled`) is deferred past
+// `loadWindow()`.
+let wakatimeManager: WakaTimeManager | null = null;
+let maestroCliManager: MaestroCliManager | null = null;
 
 // Initialize Sentry for crash reporting (dynamic import to avoid module-load-time errors)
 // Only enable in production - skip during development to avoid noise from hot-reload artifacts
@@ -508,6 +497,12 @@ if (crashReportingEnabled && !isDevelopment && buildProvenance.sentryDsn) {
 	const sentryDsn = buildProvenance.sentryDsn;
 	import('@sentry/electron/main')
 		.then(({ init, setTags, IPCMode }) => {
+			const { shouldDropSentryEvent } =
+				require('../shared/sentryFilters') as typeof import('../shared/sentryFilters');
+			const { sentryUserForInstallation } =
+				require('../shared/sentryContext') as typeof import('../shared/sentryContext');
+			const { v8OomFingerprint } =
+				require('../shared/sentryGrouping') as typeof import('../shared/sentryGrouping');
 			const version = app.getVersion();
 			init({
 				dsn: sentryDsn,
@@ -622,8 +617,21 @@ const windowStateStore = getWindowStateStore();
 const claudeSessionOriginsStore = getClaudeSessionOriginsStore();
 const agentSessionOriginsStore = getAgentSessionOriginsStore();
 
-const { getAgentConfigForAgent, getCustomEnvVarsForAgent } =
-	createAgentConfigLookup(agentConfigsStore);
+let agentConfigLookup: ReturnType<
+	typeof import('./agents/agent-config-lookup').createAgentConfigLookup
+> | null = null;
+function ensureAgentConfigLookup() {
+	if (!agentConfigLookup) {
+		const { createAgentConfigLookup } =
+			require('./agents/agent-config-lookup') as typeof import('./agents/agent-config-lookup');
+		agentConfigLookup = createAgentConfigLookup(agentConfigsStore);
+	}
+	return agentConfigLookup;
+}
+const getAgentConfigForAgent = (agentId: string) =>
+	ensureAgentConfigLookup().getAgentConfigForAgent(agentId);
+const getCustomEnvVarsForAgent = (agentId: string) =>
+	ensureAgentConfigLookup().getCustomEnvVarsForAgent(agentId);
 
 // Note: History storage is now handled by HistoryManager which uses per-session files
 // in the history/ directory. The legacy maestro-history.json file is migrated automatically.
@@ -661,7 +669,7 @@ let pluginEventBus: PluginEventBusImpl | null = null;
 // Host-only receipt implementation, assigned during IPC bootstrap.
 let releaseQueueItemInPersistence: ReleaseQueueItem | null = null;
 let confirmQueueItemInPersistence: ConfirmQueueItem | null = null;
-// Set by registerPersistenceHandlers (in setupIpcHandlers). Lets the plugin
+// Set by registerPersistenceHandlers (in setupCriticalIpcHandlers). Lets the plugin
 // focus verbs record into the persistence layer's `session.activated` dedupe so
 // the two emit paths never desync. Null before IPC setup / when unavailable.
 let noteSessionActivatedInPersistence: ((sessionId: string) => void) | null = null;
@@ -669,6 +677,16 @@ let usageRefreshScheduler: UsageRefreshScheduler | null = null;
 let claudeTuiCanary: ClaudeTuiCanary | null = null;
 let harnessRulesService: HarnessRulesService | null = null;
 let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig> | null = null;
+let cliWatcher: CliWatcher | null = null;
+let settingsWatcher: SettingsWatcher | null = null;
+let timeZoneWatcher: ReturnType<
+	typeof import('./utils/timezone-watcher').createTimeZoneWatcher
+> | null = null;
+let deliverCadenzaFn: ReturnType<typeof createCadenzaDelivery>['deliverCadenza'] | null = null;
+let pluginHostViewBridge: ReturnType<typeof createPluginHostViewBridge> | null = null;
+let quickChatController: QuickChatController | null = null;
+let floatingWidgetControllers: Record<FloatingWidgetId, FloatingWidgetController> | null = null;
+let floatingWidgetRelay: FloatingWidgetRelay | null = null;
 
 // Create safeSend with dependency injection (Phase 2 refactoring).
 // Broadcasts to EVERY open window, not just the primary one - see the
@@ -676,19 +694,14 @@ let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig>
 // process:* events to the agents they own.
 const safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
 
-// Hydrate capability snapshots from disk and wire IPC broadcaster so the
-// renderer status pills update live as detection / spawn-error events fire.
-capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeSend));
-
-// A forced model discovery pushes the fresh list to every open model picker.
-setModelsRefreshedBroadcaster(safeSend);
-
 /**
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
  * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
  */
 const hostsAgentsOn = (peerId: string, remoteId: string): boolean => {
 	// The Federation gate's own rule: on only with the default-off migration's marker written.
+	const { hostingSettingOf } =
+		require('./federation/hosting-gate') as typeof import('./federation/hosting-gate');
 	if (!hostingSettingOf(store).isOn()) return false;
 	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
 	return sessions.some((session) => {
@@ -699,129 +712,24 @@ const hostsAgentsOn = (peerId: string, remoteId: string): boolean => {
 	});
 };
 
-// One dialog per unreachable SSH remote, in every window and web client, fed by
-// every path that runs ssh (agent turns, remote-fs, remote git, shell commands).
-configureSshReachability({
-	resolveRemote: getSshRemoteById,
-	probe: (remote) => sshRemoteManager.probeReachability(remote),
-	emit: (event) => safeSend('ssh-remote:reachability', event),
-	hasLiveTransport: (remoteId) =>
-		federationModule?.getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
-	// A hosted agent's host that stops answering is an outage of its remote, told through the
-	// same dialog. Only a host one of this machine's agents runs on counts.
-	hostsAgents: hostsAgentsOn,
-	reconnectHost: async (remoteId) => {
-		const result = await federationModule?.getPeerMirrorService()?.reconnectRemote(remoteId);
-		return result?.ok ?? false;
-	},
-});
-
-// Create CLI activity watcher with dependency injection (Phase 4 refactoring)
-const cliWatcher = createCliWatcher({
-	getMainWindow: () => mainWindow,
-	getUserDataPath: () => app.getPath('userData'),
-});
-
-// Watch for the laptop crossing timezones. Chromium refreshes its renderers on
-// an OS timezone change but leaves the main process's V8 date cache stale, so
-// without this every local-time Cue schedule would keep firing on the old wall
-// clock until the app restarted.
-const timeZoneWatcher = createTimeZoneWatcher({
-	onChange: ({ previousZone, zone }) => {
-		if (!cueEngine?.isEnabled()) return;
-		try {
-			cueEngine.handleTimeZoneChange(previousZone, zone);
-		} catch (err) {
-			logger.error(`Cue handleTimeZoneChange failed: ${err}`, 'TimeZone');
-			void captureException(err, { operation: 'cue.handleTimeZoneChange' });
-		}
-	},
-	onLog: (level, message) => {
-		if (level === 'warn') logger.warn(message, 'TimeZone');
-		else logger.info(message, 'TimeZone');
-	},
-});
-
-// Create settings file watcher for external changes (e.g., from maestro-cli)
-const settingsWatcher = createSettingsWatcher({
-	// Broadcast to EVERY open window so a settings change (from maestro-cli or
-	// another Maestro window) reloads in all of them - not just the main window.
-	getBroadcastWindows: () => BrowserWindow.getAllWindows(),
-	getSettingsPath: () => syncPath,
-	getAgentConfigsPath: () => productionDataPath,
-	onSettingsChangedExternally: () => {
-		// Re-apply settings the MAIN process acts on. Without this, a CLI write
-		// updates the file and the renderer while the main process keeps running
-		// on the value it read at startup - for sleep prevention that means the
-		// OS power assertion stays held after the user has turned the feature off.
-		const enabled = store.get('preventSleepEnabled') === true;
-		if (enabled !== powerManager.isEnabled()) {
-			powerManager.setEnabled(enabled);
-		}
-		const keepDisplayAwake = store.get('preventDisplaySleepEnabled') === true;
-		if (keepDisplayAwake !== powerManager.isKeepingDisplayAwake()) {
-			powerManager.setKeepDisplayAwake(keepDisplayAwake);
-		}
-		// A CLI or hand write can repoint ghPath without going through
-		// settings:set, which is where the cache is otherwise invalidated. The
-		// clear is unconditional because the previous value is not available
-		// here, and the only cost of an unnecessary one is a single `which`.
-		clearGhCache();
-		// `maestro-cli models assign semantic-search ...` and `settings set
-		// semanticIndexCue ...` edit the file directly. A no-op unless one of
-		// those two actually moved.
-		refreshSemanticIndexer();
-		// `maestro-cli models assign model-routing ...` moves the embedding router
-		// to another model, or off. A no-op unless that assignment moved.
-		refreshModelRouting();
-		// `maestro-cli settings set acappella...` and `voice wake-phrase` edit the
-		// A Cappella blob in the file. The always-on wake word and the voice
-		// hotkeys follow the store's change event, which an outside write never
-		// fires, so they are re-read here.
-		syncACappellaAfterExternalSettingsChange();
-		// `maestro-cli settings set federationHostedAgents ...` writes the file directly: start or
-		// stop Federation now, not at the next launch.
-		settleHostingAfterExternalChange();
-	},
-	onAgentConfigsChangedExternally: () => {
-		// A provider's custom binary set outside the Settings UI (maestro-cli
-		// `settings agent set <provider> customPath`) must reach the detector, or
-		// every spawn that takes `agent.path` keeps running the old binary until a
-		// restart. The Settings setter applies it the same way.
-		const customPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
-		if (
-			agentDetector &&
-			canonicalJson(agentDetector.getCustomPaths()) !== canonicalJson(customPaths)
-		) {
-			agentDetector.setCustomPaths(customPaths);
-			logger.info('Reloaded custom agent paths after an outside change', 'SettingsWatcher');
-		}
-	},
-});
-
 // Fallback must match DEFAULT_START_PORT in scripts/dev-port.mjs. Never 5173
 // (Vite's default) - sharing it lets an agent-built dev server hijack the port
 // and replace the whole app window. See scripts/dev-port.mjs for the rationale.
 const devServerPort = process.env.VITE_PORT ? parseInt(process.env.VITE_PORT, 10) : 17173;
 const devServerUrl = `http://localhost:${devServerPort}`;
 
-// Forward declaration: quitHandler is constructed after the window, but the
-// window manager needs a lazy reference so the auto-updater install path can
-// bypass the busy-agent quit confirmation gate (otherwise on Windows the
-// installer is orphaned by before-quit preventDefault).
+// Forward declaration: quitHandler is constructed right after the primary window
+// shell appears, but the window manager needs a lazy reference so the
+// auto-updater install path can bypass the busy-agent quit confirmation gate
+// (otherwise on Windows the installer is orphaned by before-quit preventDefault).
 let quitHandler: QuitHandler | null = null;
 
 // Registry that tracks every BrowserWindow and which agents (sessions) live in
 // each - the single source of truth for window<->session ownership. The object
 // is constructed here (it has no app-ready dependencies); it stays empty until
-// the primary window registers itself as `isMain` when createWindow() runs on
-// app-ready, and secondary windows register via createSecondaryWindow.
+// the primary window registers itself as `isMain` when createWindowShell() runs
+// on app-ready, and secondary windows register via createSecondaryWindow.
 const windowRegistry = new WindowRegistry();
-// Agent lifecycle deltas go to app windows only: feature windows and offscreen
-// browser pages never mount the listener, and every send clones the payload.
-setSessionLifecycleRecipientFilter(
-	(window) => !isHostBrowserPageWindow(window) && !windowRegistry.isFeatureWindow(window)
-);
 // Offscreen host browser pages never subscribe to any Maestro IPC channel.
 // UI feature windows (Quick Chat, Cadenza HUD, Floating Widgets) only subscribe
 // to settings/theme/plugin-contribution/dataview invalidation broadcasts via
@@ -892,86 +800,20 @@ const acappellaAudioHostDeps = {
 	windowRegistry,
 };
 
-// See src/main/cadenza-bridge/ and src/main/plugin-host-view-bridge/ for what
-// each of these does (Phase 5 refactoring).
-const { deliverCadenza } = createCadenzaDelivery({
-	getMainWindow: () => mainWindow,
-	sessionsStore,
-	settingsStore: store,
-	cadenzaHudDeps,
-});
-const { arePluginHostViewsEnabled, pluginHostViews } = createPluginHostViewBridge({
-	getMainWindow: () => mainWindow,
-	getPluginManager: () => pluginManager,
-	settingsStore: store,
-	deliverCadenza,
-});
-registerCadenzaIpcHandlers({ getMainWindow: () => mainWindow, settingsStore: store });
+function closeCadenzaHudWindowIfLoaded(): void {
+	getLoadedMainModule<typeof import('./app-lifecycle/cadenza-hud-window')>(
+		'./app-lifecycle/cadenza-hud-window'
+	)?.closeCadenzaHudWindow();
+}
 
-// Disabling either side of the bridge purges any live views immediately. If both
-// are enabled after a flag change, re-sync static data without asking a renderer
-// read path to refresh plugin discovery.
-// (Stopping the community-plugin runtime when `plugins` turns off is the
-// plugins hook of the Encore lifecycle below.)
-store.onDidChange('encoreFeatures', (encoreFeatures) => {
-	const resolvedEncore = resolveEncoreFeatures(encoreFeatures);
-	nativeCurrentTurns.setEnabled(resolvedEncore.pianola);
-	if (resolvedEncore.pianola) {
-		ensurePianolaLifecycle?.();
-	}
-	pianolaMemoryHost?.reconcile();
-	if (!resolvedEncore.concerto) closeCadenzaHudWindow();
-	// Switching A Cappella off releases the microphone immediately rather than at
-	// quit: a hidden window holding an open capture device is exactly the thing a
-	// user turning the feature off is asking to be rid of.
-	if (resolvedEncore.aCappella) {
-		getACappellaTransport()?.syncFeatureEnabled();
-	} else {
-		floatingWidgetControllers['acappella-voice'].close();
-		// The full stand-down: session, audio bridge, inference pipeline, Bonjour
-		// advert, and every connected device. Awaited only for its own ordering -
-		// the window is closed after it, because the bridge stops capture through
-		// the window it is about to lose, and closing first would leave the pipeline
-		// counting frames from a device nobody owns any more.
-		void shutdownACappellaForDisable().finally(() => closeAcappellaAudioHostWindow());
-	}
-	// A switched-off Throughput Gauge leaves no widget window behind.
-	if (!resolvedEncore.throughputGauge) {
-		floatingWidgetControllers['throughput-gauge'].close();
-	}
-	// Feature changes also invalidate cached settings guests, including changes
-	// made outside this renderer. Reads remain pure; do not refresh discovery.
-	try {
-		mainWindow?.webContents.send(
-			'plugins:changed',
-			undefined,
-			pluginManager?.getContributions().panels.map((panel) => panel.id) ?? []
-		);
-	} catch {
-		// Renderer may be gone during shutdown.
-	}
-	if (!arePluginHostViewsEnabled()) {
-		pluginHostViews.purgeAll();
-		return;
-	}
-	pluginHostViews.sync();
-});
+function closeQuickChatWindowIfLoaded(): void {
+	getLoadedMainModule<typeof import('./quick-chat')>('./quick-chat')?.closeQuickChatWindow();
+}
 
-// Every Encore Feature's background services follow its flag through ONE path:
-// this store change, which the Extensions toggle, `maestro-cli encore
-// enable|disable` (a plain set_setting that never reaches the first-party
-// bridge), and an external settings edit all produce. A flag that turns off
-// stops the feature's watchers, timers, sockets, and child processes; one that
-// turns on starts them. The hooks are bound at app-ready, where the services
-// exist, and are the same objects the first-party bridges hold. See
-// src/main/encore-feature-lifecycle.ts.
-const encoreLifecycle = createEncoreFeatureLifecycle({
-	onError: (flag, phase, error) => {
-		void captureException(error, { operation: `encore:${flag}:${phase}` });
-		logger.error(`Encore feature "${flag}" failed to ${phase}: ${String(error)}`, 'Encore');
-	},
-});
-store.onDidChange('encoreFeatures', (value) => encoreLifecycle.apply(value));
+function closeFloatingWidgetWindows(): void {
+	if (!floatingWidgetControllers) return;
+	for (const controller of Object.values(floatingWidgetControllers)) controller.close();
+}
 
 // Collectors for a support (debug) package. One object shared by the debug and
 // feedback IPC handlers and the CLI bridge, so every path builds the same zip.
@@ -985,116 +827,14 @@ const debugPackageDeps: DebugPackageDependencies = {
 	sessionsStore,
 	groupsStore,
 	bootstrapStore,
-	requestAutoRunSnapshots: () =>
-		requestAutoRunSnapshots(windowRegistry.getAppWindows(), {
+	requestAutoRunSnapshots: () => {
+		const { requestAutoRunSnapshots } =
+			require('./debug-package/autorun-snapshots') as typeof import('./debug-package/autorun-snapshots');
+		return requestAutoRunSnapshots(windowRegistry.getAppWindows(), {
 			ownerOf: (sessionId) => windowRegistry.getWindowForSession(sessionId),
-		}),
+		});
+	},
 };
-
-// Quick Chat: the hotkey-summoned floating chat window. Its IPC handlers and
-// hotkey register at app-ready (see quickChatController.init below).
-const quickChatController = createQuickChatController({
-	settingsStore: store,
-	windowDeps: {
-		isDevelopment,
-		preloadPath,
-		rendererProductionUrl,
-		devServerUrl,
-		windowRegistry,
-		// Per-device, like every other window's bounds.
-		boundsStore: {
-			get: () => windowStateStore.get('quickChat'),
-			set: (bounds) => windowStateStore.set('quickChat', bounds),
-		},
-		// A voice session bound to Quick Chat has this window as its only surface,
-		// so putting the window away ends it.
-		onHidden: (windowId) => void stopVoiceSessionForWindow(windowId, 'hidden'),
-	},
-	getMainWindow: () => mainWindow,
-	getWindowForSession,
-});
-
-// Floating widgets: always-on-top desktop windows for the throughput gauge and
-// the media player (see Plans/floating-widgets.md). One controller per widget,
-// with the same window deps as Quick Chat; the relay carries state and commands
-// between each widget and the window that owns it. IPC registers at app-ready
-// (see floatingWidgetRelay.init below).
-const floatingWidgetControllers = Object.fromEntries(
-	FLOATING_WIDGET_IDS.map((id) => [
-		id,
-		createFloatingWidgetWindow(FLOATING_WIDGET_SPECS[id], {
-			isDevelopment,
-			preloadPath,
-			rendererProductionUrl,
-			devServerUrl,
-			windowRegistry,
-			// Per-device, like every other window's bounds.
-			boundsStore: {
-				get: () => windowStateStore.get('floatingWidgets')?.[id],
-				set: (bounds) =>
-					windowStateStore.set('floatingWidgets', {
-						...windowStateStore.get('floatingWidgets'),
-						[id]: bounds,
-					}),
-			},
-			// The gauge is an Encore Feature: while it is off, its window never exists.
-			isEnabled:
-				id === 'throughput-gauge'
-					? () => isEncoreFeatureEnabled(store, 'throughputGauge')
-					: id === 'acappella-voice'
-						? () => isEncoreFeatureEnabled(store, 'aCappella')
-						: undefined,
-		}),
-	])
-) as Record<FloatingWidgetId, FloatingWidgetController>;
-
-const floatingWidgetRelay: FloatingWidgetRelay = createFloatingWidgetRelay({
-	controllers: floatingWidgetControllers,
-	// The gauge's rate engine runs in the primary app window; the media player
-	// owns its media element in its own window.
-	getAuthorityWindow: floatingWidgetRelayAuthority,
-	canPublishState: (id, senderId) =>
-		id !== 'acappella-voice' || floatingWidgetRelayAuthority(id)?.webContents.id === senderId,
-	canControlVisibility: (id, senderId) => {
-		if (id !== 'acappella-voice') return true;
-		const published = floatingWidgetRelay.getState(id) as VoiceWidgetState | null;
-		const ownerId = published?.session.windowId;
-		const owner = (ownerId ? windowRegistry.get(ownerId) : null) ?? windowRegistry.getPrimary();
-		return owner?.browserWindow.webContents.id === senderId;
-	},
-	getAllWindows: () => BrowserWindow.getAllWindows(),
-});
-
-function floatingWidgetRelayAuthority(id: FloatingWidgetId): BrowserWindow | null {
-	if (id === 'acappella-voice') {
-		// The protocol lives in main; HUD preferences and focus belong to the
-		// originating app window. Retain that owner after the service goes idle.
-		const published = floatingWidgetRelay.getState(id) as VoiceWidgetState | null;
-		const ownerId = getVoiceSessionService()?.getSnapshot().windowId ?? published?.session.windowId;
-		return (
-			(ownerId ? windowRegistry.get(ownerId)?.browserWindow : null) ??
-			windowRegistry.getPrimary()?.browserWindow ??
-			mainWindow
-		);
-	}
-	return id === 'throughput-gauge'
-		? (windowRegistry.getPrimary()?.browserWindow ?? mainWindow)
-		: floatingWidgetControllers[id].getWindow();
-}
-
-// Closing the originating app window also retires its HUD. The existing
-// registry bootstrap stops the voice session and releases its microphone.
-windowRegistry.onChange((change) => {
-	if (change.type !== 'removed') return;
-	const published = floatingWidgetRelay.getState('acappella-voice') as VoiceWidgetState | null;
-	if (published?.session.windowId === change.windowId) {
-		floatingWidgetControllers['acappella-voice'].close();
-	}
-});
-
-function closeFloatingWidgetWindows(): void {
-	for (const controller of Object.values(floatingWidgetControllers)) controller.close();
-}
 
 // What a CLI or web caller is told when it asks a switched-off Cue to act.
 const CUE_DISABLED_MESSAGE =
@@ -1117,7 +857,7 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	getDebugPackageDeps: () => debugPackageDeps,
 	getMainWindow: () => mainWindow,
 	getWindowForSession,
-	deliverCadenza,
+	deliverCadenza: (...args) => (deliverCadenzaFn ? deliverCadenzaFn(...args) : false),
 	getProcessManager: () => processManager,
 	getCueEngine: () => getOrCreateCueEngine(),
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
@@ -1163,6 +903,8 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	},
 	addGroupChatParticipant: async (chatId, agentId) => {
 		try {
+			const { addParticipantByAgentId } =
+				require('./group-chat/group-chat-router') as typeof import('./group-chat/group-chat-router');
 			const { participant, alreadyMember } = await addParticipantByAgentId(chatId, agentId);
 			return { success: true, participantName: participant.name, alreadyMember };
 		} catch (error) {
@@ -1193,16 +935,13 @@ const createWebServer: ReturnType<typeof createWebServerFactory> = (options) => 
 	return _createWebServer(options);
 };
 
-// createWindow is now handled by windowManager (Phase 4 refactoring)
-// The window manager creates and configures the BrowserWindow with:
-// - Window state persistence (position, size, maximized/fullscreen)
-// - DevTools installation in development
-// - Auto-updater initialization in production
-function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<SharedWindowState> }) {
-	mainWindow = windowManager.createWindow(options);
+function attachMainWindowListeners(win: BrowserWindow): void {
+	mainWindow = win;
 	// The plugin registry may have discovered static views before the renderer
 	// existed. Re-forward host-owned data after every renderer load/reload.
-	mainWindow.webContents.on('did-finish-load', () => pluginHostViews.replay());
+	mainWindow.webContents.on('did-finish-load', () =>
+		pluginHostViewBridge?.pluginHostViews.replay()
+	);
 	// Handle closed event to clear the reference
 	mainWindow.on('closed', () => {
 		mainWindow = null;
@@ -1210,9 +949,9 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 		// can't steal focus), so tear it down explicitly when Maestro closes.
 		// It deliberately stays visible while Maestro is merely minimized - the
 		// whole point of a HUD is to watch things while working in other apps.
-		closeCadenzaHudWindow();
+		closeCadenzaHudWindowIfLoaded();
 		// Same for Quick Chat: it is a feature window, not a reason to keep running.
-		closeQuickChatWindow();
+		closeQuickChatWindowIfLoaded();
 		closeFloatingWidgetWindows();
 
 		// The primary window is the app's anchor: it owns the auto-updater, the
@@ -1239,27 +978,33 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 	// terminal PTYs, Auto Run tasks and synopses (see rendererCrashCleanup.ts).
 	mainWindow.webContents.on('render-process-gone', () => {
 		if (!processManager) return;
+		const { isRetiredOnRendererCrash } =
+			require('./process-manager/utils/rendererCrashCleanup') as typeof import('./process-manager/utils/rendererCrashCleanup');
 		for (const proc of processManager.getAll()) {
 			if (isRetiredOnRendererCrash(proc)) processManager.kill(proc.sessionId, { sync: true });
 		}
 	});
 }
 
+// createWindow is now handled by windowManager (Phase 4 refactoring)
+// The window manager creates and configures the BrowserWindow with:
+// - Window state persistence (position, size, maximized/fullscreen)
+// - DevTools installation in development
+// - Auto-updater initialization in production
+function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<SharedWindowState> }) {
+	attachMainWindowListeners(windowManager.createWindow(options));
+}
+
 /**
- * Restore the saved multi-window layout on startup.
- *
- * Reads the persisted `MultiWindowState`, drops any owned agents that no longer
- * exist, then recreates each saved window with its bounds and agent assignments
- * through the window manager - the primary via {@link createWindow} (which
- * anchors `mainWindow`) and the rest as secondary windows. Off-screen bounds are
- * already guarded inside the window manager's `createBrowserWindow`.
- *
- * When there is no saved layout (a fresh install seeds an empty
- * `MultiWindowState`, and a pre-migration store has none at all) it falls back
- * to a single primary window using the legacy single-window bounds - identical
- * to the previous startup behavior.
+ * Phase 1 of window-shell-first startup: plan the saved layout and immediately
+ * create/show the primary dark BrowserWindow shell without calling `loadURL()`.
+ * Secondary windows and `loadWindow()` run in {@link loadRestoredWindows} right
+ * after critical IPC handlers are registered.
  */
-function restoreWindows() {
+function openPrimaryWindowShell(): {
+	primaryShell: WindowShellHandle;
+	specs: ReturnType<typeof planWindowRestore>;
+} {
 	// The set of agents that still exist, so a window never tries to restore a
 	// tab strip for an agent the user has since deleted.
 	const existingAgentIds = new Set<string>();
@@ -1268,28 +1013,37 @@ function restoreWindows() {
 	}
 
 	const specs = planWindowRestore(windowStateStore.get('multiWindow'), existingAgentIds);
+	const primarySpec = specs.find((spec) => spec.isPrimary);
+	const primaryShell = windowManager.createWindowShell(
+		primarySpec ? { sessionIds: primarySpec.sessionIds, bounds: primarySpec.bounds } : undefined
+	);
+	attachMainWindowListeners(primaryShell.browserWindow);
+	return { primaryShell, specs };
+}
+
+/**
+ * Phase 2 of window-shell-first startup: load the renderer into the already-visible
+ * primary shell, recreate any saved secondary windows, and focus whichever window
+ * owns the globally-active agent.
+ */
+function loadRestoredWindows(
+	primaryShell: WindowShellHandle,
+	specs: ReturnType<typeof planWindowRestore>
+): void {
 	if (specs.length === 0) {
-		// No saved multi-window layout - single primary window (backward compatible).
-		createWindow();
+		windowManager.loadWindow(primaryShell);
 		return;
 	}
 
 	logger.info(`Restoring ${specs.length} window(s) from saved layout`, 'Startup');
 
-	// The globally-active agent (Left Bar highlight) should be the window the user
-	// lands on. Windows are created primary-first, so without this the last-created
-	// secondary keeps OS focus and startup opens onto a window that isn't showing
-	// the active agent. Focus the window that owns the active agent (default the
-	// primary) once all windows exist, in creation order so `created[i]` maps to
-	// `specs[i]`.
 	const activeSessionId = sessionsStore.get('activeSessionId') as string | undefined;
 	const focusSpec = pickFocusWindowSpec(specs, activeSessionId);
 	const created: BrowserWindow[] = [];
 	for (const spec of specs) {
 		if (spec.isPrimary) {
-			createWindow({ sessionIds: spec.sessionIds, bounds: spec.bounds });
-			// createWindow anchors the primary on the module-level mainWindow.
-			if (mainWindow) created.push(mainWindow);
+			windowManager.loadWindow(primaryShell);
+			created.push(primaryShell.browserWindow);
 		} else {
 			created.push(windowManager.createSecondaryWindow(spec.sessionIds, spec.bounds));
 		}
@@ -1312,28 +1066,38 @@ if (!gotSingleInstanceLock) {
 }
 
 if (recordMainRuntime) {
+	const { startMainRuntimeDiagnostics } =
+		require('./utils/main-runtime-diagnostics') as typeof import('./utils/main-runtime-diagnostics');
 	void startMainRuntimeDiagnostics(app.getPath('userData'), app.getVersion(), () => {
 		return powerManager.getStatus().reasons;
 	})
 		.then((stop) => app.once('will-quit', () => void stop()))
-		.catch((error: unknown) =>
+		.catch((error: unknown) => {
+			const { serializeError } =
+				require('../shared/serializeError') as typeof import('../shared/serializeError');
 			logger.warn(
 				'Could not start local main runtime diagnostics',
 				'Startup',
 				serializeError(error)
-			)
-		);
+			);
+		});
 }
 
 app
 	.whenReady()
 	.then(async () => {
-		registerBrowserRelayHandlers({ getMainWindow: () => mainWindow, getWindowForSession });
+		// ================================================================
+		// Phase 1: Essential custom protocols + immediate dark window shell
+		// ================================================================
 
 		// Serve agent-authored Concerto mockups as real documents with their own
 		// CSP. A srcdoc frame would inherit Maestro's renderer CSP and block the
 		// inline scripts that make mockups interactive.
-		protocol.handle(CONCERTO_HTML_SCHEME, (request) => createConcertoHtmlResponse(request.url));
+		protocol.handle(CONCERTO_HTML_SCHEME, (request) => {
+			const { createConcertoHtmlResponse } =
+				require('./concerto-html') as typeof import('./concerto-html');
+			return createConcertoHtmlResponse(request.url);
+		});
 
 		// Serve pasted conversation images relocated out of the sessions JSON by
 		// the session image store. `<img src="maestro-image://store/<sha>.<ext>">`
@@ -1351,6 +1115,8 @@ app
 			const thumb = parseThumbnailRequest(request.url);
 			if (thumb) {
 				try {
+					const { getOrCreateThumbnail } =
+						require('./storage/session-image-thumbnails') as typeof import('./storage/session-image-thumbnails');
 					filePath =
 						(await getOrCreateThumbnail(sourcePath, thumb.maxWidth, thumb.maxHeight)) ?? sourcePath;
 				} catch (err) {
@@ -1362,7 +1128,6 @@ app
 				}
 			}
 			try {
-				const data = await readFile(filePath);
 				// Thumbnails are always re-encoded as PNG, so the content type comes
 				// from whatever we actually read, not from the ref's extension.
 				const ext = path.extname(filePath).toLowerCase();
@@ -1374,10 +1139,11 @@ app
 							: ext === '.png'
 								? 'image/png'
 								: `image/${ext.slice(1)}`;
-				return new Response(new Uint8Array(data), {
-					status: 200,
-					headers: { 'content-type': contentType, 'cache-control': 'max-age=31536000, immutable' },
-				});
+				return await createFileProtocolResponse(
+					filePath,
+					{ 'content-type': contentType, 'cache-control': 'max-age=31536000, immutable' },
+					request.signal
+				);
 			} catch (err) {
 				if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
 					return new Response('not found', { status: 404 });
@@ -1390,12 +1156,16 @@ app
 		// element with HTTP range support, so scrubbing a large recording does not
 		// pull it through IPC or into the renderer heap. Registered on the default
 		// session only, so browser tab webviews (own partitions) cannot reach it.
-		protocol.handle(MEDIA_SCHEME, handleMediaStreamRequest);
+		protocol.handle(MEDIA_SCHEME, (request) => {
+			const { handleMediaStreamRequest } =
+				require('./media/media-stream') as typeof import('./media/media-stream');
+			return handleMediaStreamRequest(request);
+		});
 
 		// Serve the production renderer over `app://` so static and dynamic ES
 		// module imports succeed on Electron 41 (Chromium 138 blocks both under
 		// file://). `net.fetch` cannot read file:// URLs in Electron 41 either, so
-		// we read assets directly via fs and return a Response.
+		// we serve assets directly via fs (streaming > 256 KB, zero-copy view <= 256 KB).
 		if (!isDevelopment) {
 			const rendererRoot = path.resolve(__dirname, '../renderer');
 			const mimeByExt: Record<string, string> = {
@@ -1432,20 +1202,20 @@ app
 					return new Response('forbidden', { status: 403 });
 				}
 				try {
-					const data = await readFile(resolved);
 					const ext = path.extname(resolved).toLowerCase();
 					const contentType = mimeByExt[ext] ?? 'application/octet-stream';
 					const normalizedRel = rel.replace(/\\/g, '/');
 					const cacheControl = normalizedRel.startsWith('assets/')
 						? 'public, max-age=31536000, immutable'
 						: 'no-cache';
-					return new Response(new Uint8Array(data), {
-						status: 200,
-						headers: {
+					return await createFileProtocolResponse(
+						resolved,
+						{
 							'content-type': contentType,
 							'cache-control': cacheControl,
 						},
-					});
+						request.signal
+					);
 				} catch (err) {
 					// Only swallow "file not found" - surface every other fs error
 					// (EACCES, EISDIR, etc.) so Sentry / the renderer can react
@@ -1464,6 +1234,8 @@ app
 		// Load logger settings first
 		const logLevel = store.get('logLevel', 'info');
 		logger.setLogLevel(logLevel);
+		const { MAX_ENTRIES_PER_SESSION } =
+			require('../shared/history') as typeof import('../shared/history');
 		// Same fallback as the history cap. The renderer reads this value back
 		// through `logger:getMaxLogBuffer` and shows it as the setting, so a
 		// different fallback here made a fresh install display one limit
@@ -1477,16 +1249,305 @@ app
 			logLevel,
 		});
 
-		// Check for WSL + Windows mount issues early
-		checkWslEnvironment(process.cwd());
+		// Create and show the primary dark BrowserWindow shell immediately so the
+		// user sees visual feedback while main loads core services and critical IPC
+		// handlers before calling `loadURL()`.
+		const { primaryShell, specs: restoredWindowSpecs } = openPrimaryWindowShell();
+
+		// Yield one event-loop turn so Chromium/OS presents the dark window shell
+		// before synchronous core-service and IPC handler module loads run.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		// ================================================================
+		// Phase 2: Quit handler, core services, and boot-critical IPC
+		// ================================================================
+		const { createQuitHandler } =
+			require('./app-lifecycle/quit-handler') as typeof import('./app-lifecycle/quit-handler');
+		const { tunnelManager } = require('./tunnel-manager') as typeof import('./tunnel-manager');
+		quitHandler = createQuitHandler({
+			stopPluginToolAuthority: () => {
+				pluginsShuttingDown = true;
+				pluginStartupToken = {};
+				// Only tear down plugin authority if the plugin subsystem was actually initialized.
+				pluginRuntime?.stopToolAuthority();
+			},
+			getMainWindow: () => mainWindow,
+			getProcessManager: () => processManager,
+			getWebServer: () => webServer,
+			getHistoryManager: () =>
+				(require('./history-manager') as typeof import('./history-manager')).getHistoryManager(),
+			tunnelManager,
+			closeStatsDB: () => {
+				getLoadedMainModule<typeof import('./stats/singleton')>(
+					'./stats/singleton'
+				)?.closeStatsDB();
+			},
+			// Both only when this session loaded them: a model server that never ran
+			// and an index never opened have nothing to stop.
+			stopModelServer: () => {
+				getLoadedMainModule<typeof import('./local-models/server/supervisor')>(
+					'./local-models/server/supervisor'
+				)?.stopModelServerNow();
+			},
+			// The indexer first, so no batch is mid-write when the file is released.
+			closeEmbeddingStore: () => {
+				getLoadedMainModule<typeof import('./local-models/semantic-indexer')>(
+					'./local-models/semantic-indexer'
+				)?.stopSemanticIndexer();
+				getLoadedMainModule<typeof import('./local-models/embedding-store')>(
+					'./local-models/embedding-store'
+				)?.closeEmbeddingStore();
+			},
+			flushPendingRemoteWrites: () =>
+				getLoadedMainModule<typeof import('./ipc/handlers/filesystem')>(
+					'./ipc/handlers/filesystem'
+				)?.flushRemoteCopyWriteBack() ?? Promise.resolve(),
+			listPendingRemoteWrites: () =>
+				getLoadedMainModule<typeof import('./ipc/handlers/filesystem')>(
+					'./ipc/handlers/filesystem'
+				)?.pendingRemoteCopyWrites() ?? [],
+			stopCliWatcher: () => {
+				// Cancel deferred startup timers before tearing down services so a fast quit
+				// during the boot grace window cannot spin Cue/CLI/provider probes back up.
+				cancelDeferredStartup?.();
+				if (deferredProbeTimer) {
+					clearTimeout(deferredProbeTimer);
+					deferredProbeTimer = null;
+				}
+				cliWatcher?.stop();
+				// Tear down the discovery-file watchdog so it doesn't try to rewrite
+				// the file after the quit handler has just deleted it.
+				getLoadedMainModule<typeof import('./ipc/handlers/web')>(
+					'./ipc/handlers/web'
+				)?.stopCliDiscoveryWatchdog();
+				// Stop Cue engine on app quit
+				if (cueEngine?.isEnabled()) {
+					cueEngine.stop();
+				}
+				// Kill all Pianola supervised children (watchers/orchestrations) and tear
+				// down the store-file watcher so nothing is orphaned on quit. Idempotent.
+				pianolaSupervisor?.stopAll();
+				// Stop the Pianola re-learn cadence.
+				pianolaRelearnScheduler?.stop();
+				void pianolaMemoryHost?.stop().catch((error) => {
+					logger.error(`Pianola memory drain failed: ${String(error)}`, '[Pianola]');
+				});
+				// Stop the Computer History helper (it also exits on stdin EOF) and close
+				// the open segment. If quit outruns the close, the next start indexes it.
+				void getLoadedComputerHistoryService()
+					?.stop()
+					.catch((error) => {
+						void captureException(error, { operation: 'shutdown:computerHistory' });
+					});
+				// Stop polling for the MaestroRun grant (only if loaded on macOS).
+				getLoadedMaestroRunService()?.dispose();
+				// Tear down plugin hot-reload watching, sandboxes, supervision, and
+				// scheduler ONLY if the lazy plugin subsystem was actually initialized.
+				pluginsShuttingDown = true;
+				pluginStartupToken = {};
+				pluginRuntime?.shutdown();
+				// Stop the coworking bridge socket so the file/pipe doesn't outlive the app.
+				// Best-effort on quit, but capture unexpected failures so a stale socket on the
+				// next launch is at least observable in Sentry.
+				const coworkingBridge = getLoadedMainModule<typeof import('./coworking/coworking-bridge')>(
+					'./coworking/coworking-bridge'
+				);
+				if (coworkingBridge) {
+					void coworkingBridge.stopCoworkingBridge().catch((error) => {
+						void captureException(error instanceof Error ? error : new Error(String(error)), {
+							operation: 'shutdown:coworkingBridge',
+						});
+						logger.warn(`Failed to stop coworking bridge: ${String(error)}`, 'Shutdown');
+					});
+				}
+				// Tear down the background quota refresh timers.
+				usageRefreshScheduler?.stop();
+				claudeTuiCanary?.stop();
+				harnessRulesService?.stop();
+			},
+			stopSettingsWatcher: () => {
+				settingsWatcher?.stop();
+				timeZoneWatcher?.stop();
+			},
+			releaseDataDirLock,
+			powerManager,
+			stopSessionCleanup: () => {
+				getLoadedMainModule<typeof import('./group-chat/group-chat-moderator')>(
+					'./group-chat/group-chat-moderator'
+				)?.stopSessionCleanup();
+			},
+			getPersistedSessions: () =>
+				sessionsStore.get('sessions', []) as Array<Record<string, unknown>>,
+			// Multi-window persistence: snapshot every window's layout to the window-state
+			// store on quit so the next launch can restore it (see window-state-persistence).
+			windowStateStore,
+			getWindowRegistry: () => windowRegistry,
+		});
+		quitHandler.setup();
+
+		if (quitHandler.isQuitConfirmed()) return;
+
+		// Agent lifecycle deltas go to app windows only: feature windows and offscreen
+		// browser pages never mount the listener, and every send clones the payload.
+		const { setSessionLifecycleRecipientFilter } =
+			require('./ipc/handlers/persistence') as typeof import('./ipc/handlers/persistence');
+		setSessionLifecycleRecipientFilter(
+			(window) => !isHostBrowserPageWindow(window) && !windowRegistry.isFeatureWindow(window)
+		);
+
+		const { nativeCurrentTurns } =
+			require('./pianola/current-turn') as typeof import('./pianola/current-turn');
+		nativeCurrentTurns.setEnabled(isEncoreFeatureEnabled(readOnlyStore, 'pianola'));
+
+		// Hydrate capability snapshots from disk and wire IPC broadcaster so the
+		// renderer status pills update live as detection / spawn-error events fire.
+		const { capabilitySnapshots, createSnapshotBroadcaster } =
+			require('./agents/capability-snapshot') as typeof import('./agents/capability-snapshot');
+		capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeSend));
+
+		// A forced model discovery pushes the fresh list to every open model picker.
+		const { setModelsRefreshedBroadcaster } =
+			require('./agents/model-discovery') as typeof import('./agents/model-discovery');
+		setModelsRefreshedBroadcaster(safeSend);
+
+		// One dialog per unreachable SSH remote, in every window and web client, fed by
+		// every path that runs ssh (agent turns, remote-fs, remote git, shell commands).
+		const { configureSshReachability } =
+			require('./ssh-reachability') as typeof import('./ssh-reachability');
+		const { sshRemoteManager } =
+			require('./ssh-remote-manager') as typeof import('./ssh-remote-manager');
+		configureSshReachability({
+			resolveRemote: getSshRemoteById,
+			probe: (remote) => sshRemoteManager.probeReachability(remote),
+			emit: (event) => safeSend('ssh-remote:reachability', event),
+			hasLiveTransport: (remoteId) =>
+				federationModule?.getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
+			// A hosted agent's host that stops answering is an outage of its remote, told through the
+			// same dialog. Only a host one of this machine's agents runs on counts.
+			hostsAgents: hostsAgentsOn,
+			reconnectHost: async (remoteId) => {
+				const result = await federationModule?.getPeerMirrorService()?.reconnectRemote(remoteId);
+				return result?.ok ?? false;
+			},
+		});
+
+		// See src/main/cadenza-bridge/ and src/main/plugin-host-view-bridge/ for what
+		// each of these does (Phase 5 refactoring).
+		const { createCadenzaDelivery, registerCadenzaIpcHandlers } =
+			require('./cadenza-bridge') as typeof import('./cadenza-bridge');
+		const { createPluginHostViewBridge } =
+			require('./plugin-host-view-bridge') as typeof import('./plugin-host-view-bridge');
+		const { deliverCadenza } = createCadenzaDelivery({
+			getMainWindow: () => mainWindow,
+			sessionsStore,
+			settingsStore: store,
+			cadenzaHudDeps,
+		});
+		deliverCadenzaFn = deliverCadenza;
+		const { arePluginHostViewsEnabled, pluginHostViews } = createPluginHostViewBridge({
+			getMainWindow: () => mainWindow,
+			getPluginManager: () => pluginManager,
+			settingsStore: store,
+			deliverCadenza,
+		});
+		pluginHostViewBridge = { arePluginHostViewsEnabled, pluginHostViews };
+		registerCadenzaIpcHandlers({ getMainWindow: () => mainWindow, settingsStore: store });
+
+		const { registerBrowserRelayHandlers } =
+			require('./browser/browser-relay') as typeof import('./browser/browser-relay');
+		registerBrowserRelayHandlers({ getMainWindow: () => mainWindow, getWindowForSession });
+
+		// Disabling either side of the bridge purges any live views immediately. If both
+		// are enabled after a flag change, re-sync static data without asking a renderer
+		// read path to refresh plugin discovery.
+		store.onDidChange('encoreFeatures', (encoreFeatures) => {
+			const resolvedEncore = resolveEncoreFeatures(encoreFeatures);
+			nativeCurrentTurns.setEnabled(resolvedEncore.pianola);
+			if (resolvedEncore.pianola) {
+				ensurePianolaLifecycle?.();
+			}
+			pianolaMemoryHost?.reconcile();
+			if (!resolvedEncore.concerto) closeCadenzaHudWindowIfLoaded();
+			// Switching A Cappella off releases the microphone immediately rather than at
+			// quit: a hidden window holding an open capture device is exactly the thing a
+			// user turning the feature off is asking to be rid of. Only modules a voice
+			// session already loaded are touched; a feature never used loads nothing here.
+			if (resolvedEncore.aCappella) {
+				getLoadedMainModule<typeof import('./acappella')>('./acappella')
+					?.getACappellaTransport()
+					?.syncFeatureEnabled();
+			} else {
+				floatingWidgetControllers?.['acappella-voice'].close();
+				// The full stand-down: session, audio bridge, inference pipeline, Bonjour
+				// advert, and every connected device. Awaited only for its own ordering -
+				// the window is closed after it, because the bridge stops capture through
+				// the window it is about to lose, and closing first would leave the pipeline
+				// counting frames from a device nobody owns any more.
+				const closeAudioHost = () =>
+					getLoadedMainModule<typeof import('./acappella/audio-host-window')>(
+						'./acappella/audio-host-window'
+					)?.closeAcappellaAudioHostWindow();
+				const voiceHandlers = getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+					'./ipc/handlers/acappella'
+				);
+				if (voiceHandlers) void voiceHandlers.shutdownACappellaForDisable().finally(closeAudioHost);
+				else closeAudioHost();
+			}
+			// A switched-off Throughput Gauge leaves no widget window behind.
+			if (!resolvedEncore.throughputGauge) {
+				floatingWidgetControllers?.['throughput-gauge'].close();
+			}
+			// Feature changes also invalidate cached settings guests, including changes
+			// made outside this renderer. Reads remain pure; do not refresh discovery.
+			try {
+				mainWindow?.webContents.send(
+					'plugins:changed',
+					undefined,
+					pluginManager?.getContributions().panels.map((panel) => panel.id) ?? []
+				);
+			} catch {
+				// Renderer may be gone during shutdown.
+			}
+			if (!arePluginHostViewsEnabled()) {
+				pluginHostViews.purgeAll();
+				return;
+			}
+			pluginHostViews.sync();
+		});
+
+		// Every Encore Feature's background services follow its flag through ONE path.
+		const { createEncoreFeatureLifecycle } =
+			require('./encore-feature-lifecycle') as typeof import('./encore-feature-lifecycle');
+		const encoreLifecycle = createEncoreFeatureLifecycle({
+			onError: (flag, phase, error) => {
+				void captureException(error, { operation: `encore:${flag}:${phase}` });
+				logger.error(`Encore feature "${flag}" failed to ${phase}: ${String(error)}`, 'Encore');
+			},
+		});
+		store.onDidChange('encoreFeatures', (value) => encoreLifecycle.apply(value));
+
+		// Initialize WakaTime and Maestro CLI managers lazily (their disk/CLI
+		// startup tasks run after `loadRestoredWindows()`).
+		const { WakaTimeManager } =
+			require('./wakatime-manager') as typeof import('./wakatime-manager');
+		const { setWakaTimeManager } =
+			require('./wakatime-instance') as typeof import('./wakatime-instance');
+		const { MaestroCliManager } =
+			require('./maestro-cli-manager') as typeof import('./maestro-cli-manager');
+		wakatimeManager = new WakaTimeManager(store, app.getVersion());
+		setWakaTimeManager(wakatimeManager);
+		maestroCliManager = new MaestroCliManager();
 
 		// Initialize core services
 		logger.info('Initializing core services', 'Startup');
+		const { ProcessManager: ProcessManagerCtor } =
+			require('./process-manager') as typeof import('./process-manager');
+		const { AgentDetector: AgentDetectorCtor } = require('./agents') as typeof import('./agents');
 		// Gate the OpenCode SDK-serve path behind the default-off
 		// `encoreFeatures.opencodeServer` plugin, and the coworking env vars behind
 		// `encoreFeatures.coworking`. Read live on every spawn so a toggle (UI or
 		// `maestro-cli encore`) takes effect without an app restart.
-		processManager = new ProcessManager(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
+		processManager = new ProcessManagerCtor(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
 		});
@@ -1496,38 +1557,30 @@ app
 		// keeps the turn and this machine keeps its record.
 		processManager.restoreRecordedDurableTurns();
 		// Note: webServer is created on-demand when user enables web interface (see setupWebServerCallbacks)
-		agentDetector = new AgentDetector();
-
-		// Warm the login-shell PATH cache early so the first agent spawn picks up
-		// the user's custom PATH (e.g. node installs outside our hardcoded
-		// version-manager paths). Fire-and-forget; the spawn flow tolerates a
-		// missing cache.
-		void (async () => {
-			try {
-				const { refreshShellPath } = await import('./runtime/getShellPath');
-				await refreshShellPath();
-				logger.debug('Shell PATH cache warmed at startup', 'Startup');
-			} catch (err) {
-				// Probe failures are non-fatal; spawn falls back to hardcoded paths.
-				logger.debug('Shell PATH cache warm-up skipped', 'Startup', {
-					reason: err instanceof Error ? err.message : String(err),
-				});
-			}
-		})();
+		agentDetector = new AgentDetectorCtor();
 
 		// Reactive limit replay controller: armed when a Claude tab spawns in
 		// interactive mode, fires the API-mode replay flow on exit code 2.
 		// Decoupled from the process handler so its dependencies (sampleUsage,
 		// snapshot store write, mode-resolved emit, processManager.spawn) live
 		// in one place instead of being threaded through registerProcessHandlers.
+		const { createInteractiveReplayController } =
+			require('./agents/claude-interactive-replay') as typeof import('./agents/claude-interactive-replay');
 		interactiveReplayController = createInteractiveReplayController<ProcessSpawnConfig>({
 			emitter: processManager,
 			sampleUsage: async (configDirKey) => {
 				// Re-run sampleUsage for the relevant config dir so the renderer's
 				// dashboard reflects the post-fallback quota state.
-				const [{ getMaestroPBinPath }, { sampleUsage: sampleClaudeUsage }] = await Promise.all([
+				const [
+					{ getMaestroPBinPath },
+					{ sampleUsage: sampleClaudeUsage },
+					{ getStoredExplicitConfigDir, setSnapshot: setClaudeUsageSnapshot },
+					{ rememberQuotaAccounts },
+				] = await Promise.all([
 					import('./agents/claude-usage-startup'),
 					import('./agents/claude-usage-sampler'),
+					import('./stores/claudeUsageStore'),
+					import('./stores/quotaAccountsStore'),
 				]);
 				const binPath = getMaestroPBinPath();
 				if (!binPath) return;
@@ -1579,10 +1632,8 @@ app
 			},
 		});
 
-		// Bring up the CLI server and publish the discovery file as early as
-		// possible. Done here (before initializePrompts / Cue / history / etc.)
-		// Deferred until after restoreWindows() so Fastify/WebServer startup never
-		// blocks opening the main window.
+		// Bring up the CLI server and publish the discovery file after renderer
+		// load so Fastify/WebServer startup never blocks opening the main window.
 		const cliServerDeps = {
 			getWebServer: () => webServer,
 			setWebServer: (server: WebServer | null) => {
@@ -1597,6 +1648,10 @@ app
 		// delivered as a real turn in the caller's tab via the renderer's
 		// execution queue (or in a new tab when it has none), not as a fresh
 		// headless process.
+		const { initDispatchCallbacks, selectDispatchTargetOutput } =
+			require('./dispatch-callbacks') as typeof import('./dispatch-callbacks');
+		const { AUTORUN_DELEGATION_CHANNEL } =
+			require('../shared/autoRunDelegation') as typeof import('../shared/autoRunDelegation');
 		initDispatchCallbacks({
 			// Every window and the web-desktop bridge hear it; only the client whose
 			// run loop owns `autoRunId` acts on it (broadcast + filter, see safeSend).
@@ -1636,6 +1691,8 @@ app
 				// Best-effort: the newest history entry the dispatched TAB wrote after
 				// the dispatch was armed. History is per agent, so an unscoped pick
 				// returned another tab's turn (#2220).
+				const { getHistoryManager } =
+					require('./history-manager') as typeof import('./history-manager');
 				const entries = await getHistoryManager().getEntries(agentId);
 				return selectDispatchTargetOutput(entries, since, scope);
 			},
@@ -1647,12 +1704,9 @@ app
 
 		// Initialize core prompts (and run the one-time legacy standing-instructions
 		// migration) under ONE readiness promise so disk reads overlap with IPC setup
-		// and `restoreWindows()` while prompt and group-chat handlers await combined
-		// readiness via `waitForPromptsReady()`.
-		// A customizations file that is not valid JSON never reaches the catch below: the prompt
-		// manager moves it aside and starts from the bundled prompts. What does reach it is a
-		// missing BUNDLED prompt (a broken install, which a reinstall fixes) or a customizations
-		// file that cannot be read at all (permissions, disk).
+		// and `loadRestoredWindows()` while prompt and group-chat handlers await
+		// combined readiness via `waitForPromptsReady()`.
+		const { initializePrompts } = require('./prompt-manager') as typeof import('./prompt-manager');
 		const promptsReadyPromise = initializePrompts(
 			async ({ getPrompt: readPrompt, savePrompt: writePrompt }) => {
 				// One-time migration: bake standing instructions into moderator prompt customization
@@ -1714,6 +1768,8 @@ app
 			});
 
 		// Load custom agent paths from settings
+		const { customPathsFromAgentConfigs } =
+			require('./agents/agent-config-lookup') as typeof import('./agents/agent-config-lookup');
 		const customPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
 		if (Object.keys(customPaths).length > 0) {
 			agentDetector.setCustomPaths(customPaths);
@@ -1762,6 +1818,8 @@ app
 			}
 			return harnessRulesService;
 		};
+		const { setHarnessRulesServiceFactory } =
+			require('./ipc/handlers/harnessRules') as typeof import('./ipc/handlers/harnessRules');
 		setHarnessRulesServiceFactory(ensureHarnessRulesService);
 
 		const ensureClaudeTuiCanary = (): ClaudeTuiCanary => {
@@ -1836,9 +1894,6 @@ app
 		const cueGateToastAt = new Map<string, number>();
 		const cueScreenToastAt = new Map<string, number>();
 		const cueBlockToastAt = new Map<string, number>();
-		const CUE_HEALTH_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
-		const CUE_GATE_NOTICE_INTERVAL_MS = 30 * DURATION_MS.minute;
-		const CUE_BLOCK_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
 		/**
 		 * Whether a coalesced Cue notice for `key` is due. Every event is still
 		 * logged; this only keeps one stuck subscription from stacking a sticky
@@ -1854,6 +1909,28 @@ app
 		};
 
 		ensureCueEngineFactory = () => {
+			const { DURATION_MS } = require('../shared/duration') as typeof import('../shared/duration');
+			const CUE_HEALTH_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
+			const CUE_GATE_NOTICE_INTERVAL_MS = 30 * DURATION_MS.minute;
+			const CUE_BLOCK_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
+			// The Local Models hooks Cue is handed (tier defaults, Auto turns, the
+			// gate, the injection screen). Loaded with the engine, never at startup.
+			const { parseHarnessTierDefaults } =
+				require('../shared/modelTiers') as typeof import('../shared/modelTiers');
+			const { resolveAgentAutoTurn } =
+				require('./local-models/auto-turn') as typeof import('./local-models/auto-turn');
+			const { evaluateCueGate } =
+				require('./local-models/cue-gate') as typeof import('./local-models/cue-gate');
+			const { scoreCueInjectionText } =
+				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
+			const { hostVisibleProjectRoot } =
+				require('../shared/hostVisibleProjectRoot') as typeof import('../shared/hostVisibleProjectRoot');
+			const { DEFAULT_CUE_HISTORY_RETENTION_DAYS } =
+				require('../shared/cue/retention') as typeof import('../shared/cue/retention');
+			const { createSshRemoteStoreAdapter } =
+				require('./utils/ssh-remote-resolver') as typeof import('./utils/ssh-remote-resolver');
+			const { discoverAgentModels } =
+				require('./agents/model-discovery') as typeof import('./agents/model-discovery');
 			const { CueEngine: CueEngineCtor } =
 				require('./cue/cue-engine') as typeof import('./cue/cue-engine');
 			const { createCueEngineLease } =
@@ -2221,6 +2298,8 @@ app
 				getWindowForSession,
 			});
 		};
+		const { setComputerHistoryServiceFactory } =
+			require('./ipc/handlers/computerHistory') as typeof import('./ipc/handlers/computerHistory');
 		setComputerHistoryServiceFactory(ensureComputerHistoryService);
 
 		// MaestroRun: macOS only; skip loading completely on non-darwin platforms.
@@ -2238,7 +2317,349 @@ app
 				safeSend,
 			});
 		};
+		const { setMaestroRunServiceFactory } =
+			require('./ipc/handlers/maestroRun') as typeof import('./ipc/handlers/maestroRun');
 		setMaestroRunServiceFactory(ensureMaestroRunService);
+
+		// Maestro Crew (`com.maestro.crew`): lazy-loaded on first enable via
+		// `configureCrewBootstrap` + `createLazyCrewSupervisorHooks`. While
+		// `encoreFeatures.crew` is `false`, ZERO Crew modules and ZERO Crew
+		// `better-sqlite3` handles are loaded during startup or runtime.
+		configureCrewBootstrap((crewMod) => {
+			const isRemoteOrSshSession = (rawSessionId: string): boolean => {
+				const proc = processManager?.get(rawSessionId);
+				if (proc && (proc.sshRemoteId || proc.sshRemoteHost || proc.durableSshTurn)) {
+					return true;
+				}
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					id?: string;
+					liftedTo?: unknown;
+					sessionSshRemoteConfig?: { enabled?: boolean };
+					sshRemoteConfig?: { enabled?: boolean };
+				}>;
+				const baseId = rawSessionId.includes('-ai-') ? rawSessionId.split('-ai-')[0] : rawSessionId;
+				const match = sessions.find((s) => s.id === rawSessionId || s.id === baseId);
+				if (
+					match &&
+					(match.liftedTo ||
+						match.sessionSshRemoteConfig?.enabled ||
+						match.sshRemoteConfig?.enabled)
+				) {
+					return true;
+				}
+				return false;
+			};
+			const resolveLocalSessionCwd = (sessionId: string): string | null => {
+				if (isRemoteOrSshSession(sessionId)) return null;
+				const proc = processManager?.get(sessionId);
+				if (proc && typeof proc.cwd === 'string' && proc.cwd.length > 0) {
+					return proc.cwd;
+				}
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					id?: string;
+					cwd?: string;
+					liftedTo?: unknown;
+					sessionSshRemoteConfig?: { enabled?: boolean };
+					sshRemoteConfig?: { enabled?: boolean };
+				}>;
+				const baseId = sessionId.includes('-ai-') ? sessionId.split('-ai-')[0] : sessionId;
+				const match = sessions.find((s) => s.id === sessionId || s.id === baseId);
+				if (
+					!match ||
+					match.liftedTo ||
+					match.sessionSshRemoteConfig?.enabled ||
+					match.sshRemoteConfig?.enabled
+				) {
+					return null;
+				}
+				return typeof match.cwd === 'string' && match.cwd.length > 0 ? match.cwd : null;
+			};
+			const splitProcessSessionId = (
+				rawSessionId: string
+			): { sessionId: string; tabId: string | null } => {
+				if (!rawSessionId.includes('-ai-')) {
+					return { sessionId: rawSessionId, tabId: null };
+				}
+				const idx = rawSessionId.indexOf('-ai-');
+				const baseSessionId = rawSessionId.slice(0, idx);
+				const rest = rawSessionId.slice(idx + 4);
+				const fpIdx = rest.indexOf('-fp-');
+				const tabId = fpIdx >= 0 ? rest.slice(0, fpIdx) : rest;
+				return { sessionId: baseSessionId || rawSessionId, tabId: tabId || null };
+			};
+			const crewTapCallbacks: MaestroTapCallbacks = {
+				subscribeProcessChunk: (listener) => {
+					const pm = processManager;
+					if (!pm) return () => {};
+					const onData = (rawSessionId: string, chunk: unknown) => {
+						if (typeof chunk !== 'string' || chunk.length === 0) return;
+						if (isRemoteOrSshSession(rawSessionId)) return;
+						const parsed = splitProcessSessionId(rawSessionId);
+						listener({
+							sessionId: parsed.sessionId,
+							tabId: parsed.tabId,
+							projectPath: resolveLocalSessionCwd(rawSessionId),
+							chunk,
+							timestampMs: Date.now(),
+						});
+					};
+					pm.on('data', onData);
+					return () => {
+						pm.off('data', onData);
+					};
+				},
+				subscribeToolExecution: (listener) => {
+					const pm = processManager;
+					if (!pm) return () => {};
+					const onTool = (rawSessionId: string, toolEvent: unknown) => {
+						if (!toolEvent || typeof toolEvent !== 'object') return;
+						if (isRemoteOrSshSession(rawSessionId)) return;
+						const ev = toolEvent as { toolName?: unknown; name?: unknown; input?: unknown };
+						const toolName =
+							typeof ev.toolName === 'string'
+								? ev.toolName
+								: typeof ev.name === 'string'
+									? ev.name
+									: '';
+						if (!toolName) return;
+						const inputText =
+							typeof ev.input === 'string'
+								? ev.input
+								: ev.input !== undefined
+									? JSON.stringify(ev.input).slice(0, 1024)
+									: undefined;
+						const parsed = splitProcessSessionId(rawSessionId);
+						listener({
+							sessionId: parsed.sessionId,
+							tabId: parsed.tabId,
+							projectPath: resolveLocalSessionCwd(rawSessionId),
+							toolName,
+							inputText,
+							timestampMs: Date.now(),
+						});
+					};
+					pm.on('tool-execution', onTool);
+					return () => {
+						pm.off('tool-execution', onTool);
+					};
+				},
+				subscribeUsage: (listener) => {
+					const pm = processManager;
+					if (!pm) return () => {};
+					const onUsage = (rawSessionId: string, usage: unknown) => {
+						if (!usage || typeof usage !== 'object') return;
+						if (isRemoteOrSshSession(rawSessionId)) return;
+						const u = usage as Record<string, unknown>;
+						const parsed = splitProcessSessionId(rawSessionId);
+						const proc = pm.get(rawSessionId);
+						const costIsCumulative =
+							proc?.usageIsCumulative === true
+								? true
+								: proc?.usageIsCumulative === false
+									? false
+									: undefined;
+						listener({
+							sessionId: parsed.sessionId,
+							tabId: parsed.tabId,
+							projectPath: resolveLocalSessionCwd(rawSessionId),
+							inputTokens: typeof u.inputTokens === 'number' ? u.inputTokens : null,
+							outputTokens: typeof u.outputTokens === 'number' ? u.outputTokens : null,
+							cacheReadTokens:
+								typeof u.cacheReadInputTokens === 'number'
+									? u.cacheReadInputTokens
+									: typeof u.cacheReadTokens === 'number'
+										? u.cacheReadTokens
+										: null,
+							cacheCreationTokens:
+								typeof u.cacheCreationInputTokens === 'number'
+									? u.cacheCreationInputTokens
+									: typeof u.cacheCreationTokens === 'number'
+										? u.cacheCreationTokens
+										: null,
+							costUsd:
+								typeof u.totalCostUsd === 'number'
+									? u.totalCostUsd
+									: typeof u.costUsd === 'number'
+										? u.costUsd
+										: null,
+							costIsCumulative,
+							timestampMs: Date.now(),
+						});
+					};
+					pm.on('usage', onUsage);
+					return () => {
+						pm.off('usage', onUsage);
+					};
+				},
+				subscribeHistoryAdded: (listener) =>
+					getHistoryManager().onEntryAdded((sessionId, entry) => {
+						if (isRemoteOrSshSession(sessionId)) return;
+						listener({
+							entryId: entry.id,
+							sessionId,
+							tabId: entry.tabId ?? null,
+							projectPath: entry.projectPath ?? resolveLocalSessionCwd(sessionId),
+							summary: entry.summary,
+							fullResponse: entry.fullResponse,
+							inputTokens: entry.usageStats?.inputTokens ?? null,
+							outputTokens: entry.usageStats?.outputTokens ?? null,
+							cacheReadTokens: entry.usageStats?.cacheReadInputTokens ?? null,
+							cacheCreationTokens: entry.usageStats?.cacheCreationInputTokens ?? null,
+							costUsd: entry.usageStats?.totalCostUsd ?? null,
+							durationMs: entry.elapsedTimeMs,
+							timestampMs: entry.timestamp,
+						});
+					}),
+				subscribeSessionExit: (listener) => {
+					const pm = processManager;
+					if (!pm) return () => {};
+					const onExit = (rawSessionId: string, code: unknown) => {
+						if (isRemoteOrSshSession(rawSessionId)) return;
+						const parsed = splitProcessSessionId(rawSessionId);
+						listener({
+							sessionId: parsed.sessionId,
+							tabId: parsed.tabId,
+							exitCode: typeof code === 'number' ? code : null,
+							timestampMs: Date.now(),
+						});
+					};
+					pm.on('exit', onExit);
+					return () => {
+						pm.off('exit', onExit);
+					};
+				},
+			};
+			const crewAiAdapters = crewMod.createCrewSynthesizer({
+				getSettings: () => {
+					try {
+						return crewMod.getCrewService()?.getSettings() ?? crewMod.DEFAULT_CREW_SETTINGS;
+					} catch {
+						return crewMod.DEFAULT_CREW_SETTINGS;
+					}
+				},
+				getProcessManager: () => processManager,
+				getAgentDetector: () => agentDetector,
+			});
+			return crewMod.initCrewService({
+				settingsStore: store as unknown as {
+					get: (key: string) => unknown;
+					set: (key: string, value: unknown) => void;
+				},
+				cacheDbPath: path.join(app.getPath('userData'), 'crew-cache.sqlite'),
+				statsDbPath: path.join(app.getPath('userData'), 'stats.db'),
+				encodeRasterArtwork: (buffer, mime) => {
+					try {
+						// Electron nativeImage only decodes PNG/JPEG (returns empty for WebP).
+						// crew-registry-reader already enforces containment, size cap, and RIFF/WEBP magic bytes.
+						if (mime === 'image/webp') {
+							return `data:image/webp;base64,${buffer.toString('base64')}`;
+						}
+						const img = nativeImage.createFromBuffer(buffer);
+						if (img.isEmpty()) return null;
+						const { width, height } = img.getSize();
+						const resized =
+							width > 160 || height > 160
+								? img.resize(
+										width >= height
+											? { width: 160, quality: 'good' }
+											: { height: 160, quality: 'good' }
+									)
+								: img;
+						const dataUrl = resized.toDataURL();
+						return dataUrl.startsWith('data:image/png;base64,') ? dataUrl : null;
+					} catch {
+						return null;
+					}
+				},
+				synthesizer: crewAiAdapters.synthesizer,
+				standupAiPolishDeps: crewAiAdapters.standupAiPolishDeps,
+				getActiveWorkspaces: () => {
+					const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+						id?: string;
+						cwd?: string;
+						liftedTo?: unknown;
+						sessionSshRemoteConfig?: { enabled?: boolean };
+						sshRemoteConfig?: { enabled?: boolean };
+					}>;
+					const seen = new Set<string>();
+					const targets: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+					for (const s of sessions) {
+						if (s.liftedTo) continue;
+						if (s.sessionSshRemoteConfig?.enabled || s.sshRemoteConfig?.enabled) continue;
+						if (typeof s.id !== 'string' || typeof s.cwd !== 'string' || !s.cwd.trim()) continue;
+						const resolved = path.resolve(s.cwd);
+						if (seen.has(resolved)) continue;
+						seen.add(resolved);
+						targets.push({ workspaceId: s.id, workspaceRoot: resolved });
+					}
+					return targets;
+				},
+				getDetectedProviders: () => {
+					const detected = new Set<string>(agentDetector?.getCachedAvailableAgentIds() ?? []);
+					const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+						toolType?: unknown;
+					}>;
+					for (const s of sessions) {
+						if (typeof s.toolType === 'string' && s.toolType.trim().length > 0) {
+							detected.add(s.toolType.trim());
+						}
+					}
+					return Array.from(detected);
+				},
+				tapCallbacks: crewTapCallbacks,
+				pushNotification: appendNotificationHistoryRecord,
+				getRegisteredPersonaPacks: () => {
+					const { isPluginsFeatureEnabled: isPluginsOn, getActivePluginManager: getPm } =
+						require('./plugins/plugin-manager-singleton') as typeof import('./plugins/plugin-manager-singleton');
+					if (!isPluginsOn()) return [];
+					const pm = getPm();
+					if (!pm) return [];
+					const { collectContributions: collectPluginContributions } =
+						require('../shared/plugins/contributions') as typeof import('../shared/plugins/contributions');
+					const sources: Array<{
+						pack: ReturnType<
+							typeof import('../shared/plugins/contributions').collectContributions
+						>['crewPersonaPacks'][number];
+						pluginName: string;
+						trustStatus: 'trusted' | 'unsigned' | 'untrusted' | 'invalid';
+						pluginEnabled: boolean;
+					}> = [];
+					for (const record of pm.getRegistry().records) {
+						if (record.loadStatus !== 'ok' || !record.manifest) continue;
+						const trustStatus = record.signature?.status ?? 'unsigned';
+						if (trustStatus === 'invalid') continue;
+						const collected = collectPluginContributions(record.manifest);
+						for (const pack of collected.crewPersonaPacks) {
+							sources.push({
+								pack,
+								pluginName: record.manifest.name,
+								trustStatus,
+								pluginEnabled: record.enabled,
+							});
+						}
+					}
+					return sources;
+				},
+				getFederationPeerClients: () =>
+					federationModule?.getPeerMirrorService()?.getConnectedPeerClients() ?? [],
+			});
+		});
+
+		// Floor #7: Register read-only CrewMirrorProvider so federated remote peers can fetch
+		// bounded (<= 256 KB), DLP-scrubbed, commercial-only Crew snapshots over SSH-forwarded WS.
+		setMaestroLibCrewMirrorProvider((opts) => {
+			if (!isEncoreFeatureEnabled(store, 'crew')) {
+				return { supported: false, error: 'Crew is disabled on this host.' };
+			}
+			const svc = ensureCrewLoaded();
+			if (!svc) {
+				return { supported: false, error: 'CrewService is not initialized.' };
+			}
+			return {
+				supported: true,
+				snapshot: svc.buildLocalMirrorEgressSnapshot(opts),
+			};
+		});
 
 		// First-party and community-plugin Encore feature lifecycle hooks.
 		// Community plugins and the sealed authorization ledger are lazy-loaded:
@@ -2387,6 +2808,16 @@ app
 					stopAll: () => hooks?.stopAll(),
 				};
 			})(),
+			// Maestro Crew: lazy-loaded supervised workspace/WAL watchers, live Maestro taps,
+			// read-only SQLite handles, and setup install AbortController. While off, ZERO
+			// Crew modules or better-sqlite3 bindings are loaded; enable runs only the
+			// read-only readiness probe and disable tears everything down synchronously.
+			crew: createLazyCrewSupervisorHooks({
+				onError: (operation, err) => {
+					void captureException(err, { operation: `crew:${operation}` });
+					logger.error(`Crew supervisor ${operation} failed: ${err}`, 'Crew');
+				},
+			}),
 			// MaestroRun: bounded poll watching for Full Disk Access grant (macOS only).
 			maestroRun: {
 				reconcile: () => {
@@ -2399,13 +2830,25 @@ app
 			},
 			// Coworking: bundled MCP-server script and bridge socket.
 			coworking: {
-				reconcile: () => void startCoworkingService(() => processManager),
-				stopAll: () => void stopCoworkingService(),
+				reconcile: () => {
+					const { startCoworkingService } =
+						require('./coworking/coworking-lifecycle') as typeof import('./coworking/coworking-lifecycle');
+					void startCoworkingService(() => processManager);
+				},
+				stopAll: () => {
+					const { stopCoworkingService } =
+						require('./coworking/coworking-lifecycle') as typeof import('./coworking/coworking-lifecycle');
+					void stopCoworkingService();
+				},
 			},
 			// OpenCode serve: shared server spawns lazily on first OpenCode turn.
 			opencodeServer: {
 				reconcile: () => {},
-				stopAll: () => opencodeServerManager.shutdown(),
+				stopAll: () => {
+					getLoadedMainModule<typeof import('./opencode-server/OpencodeServerManager')>(
+						'./opencode-server/OpencodeServerManager'
+					)?.opencodeServerManager.shutdown();
+				},
 			},
 			// Community plugins: dynamically loads `./plugins/bootstrap-plugins` on
 			// first enable; off, neither loads modules nor tears down uninitialized state.
@@ -2560,6 +3003,8 @@ app
 				});
 			}
 
+			const { withIpcErrorLogging, createHandlerOpts } =
+				require('./utils/ipcHandler') as typeof import('./utils/ipcHandler');
 			const wrappedFirstPartySetEnabled = withIpcErrorLogging(
 				createHandlerOpts('[Plugins]')('firstPartySetEnabled'),
 				async (flag: unknown, enabled: unknown) => {
@@ -2636,26 +3081,28 @@ app
 
 		logger.info('Core services initialized', 'Startup');
 
-		// Initialize StatsDB and start HistoryManager initialization BEFORE wiring
-		// IPC handlers and creating windows so early stats:* and history:* IPCs
-		// never race ahead of initialization. HistoryManager.initialize() sets
-		// this.initPromise synchronously before its first await, so early IPCs
-		// wait cleanly without blocking BrowserWindow creation.
-		logger.info('Initializing stats database', 'Startup');
-		try {
-			initializeStatsDB();
-			logger.info('Stats database initialized', 'Startup');
-		} catch (error) {
+		// Arm StatsDB for deferred initialization BEFORE registering stats IPC
+		// handlers and loading the renderer: `stats.db` is NOT opened on the hot
+		// path to `loadURL()`, yet any early `stats:*` IPC or telemetry event
+		// transparently triggers synchronous on-demand init so nothing ever sees
+		// an uninitialized database.
+		const { getStatsDB } = require('./stats/singleton') as typeof import('./stats/singleton');
+		const statsDb = getStatsDB();
+		const handleStatsInitError = (error: unknown) => {
 			void captureException(error);
 			logger.error(`Failed to initialize stats database: ${error}`, 'Startup');
 			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
-		}
+		};
+		statsDb.armDeferredInitialize(handleStatsInitError);
 
 		// Move model and runtime installs out of the legacy A Cappella roots before
 		// any IPC handler can read the stores. Runs whether or not voice is enabled:
 		// the stores belong to the core Local Models service. A failure leaves the
-		// installs where they were (nothing is deleted), so startup continues.
+		// installs where they were (nothing is deleted), so startup continues. Both
+		// steps are a few stats and one small file read.
 		try {
+			const { migrateLegacyLocalModelStorage } =
+				require('./local-models/storage-migration') as typeof import('./local-models/storage-migration');
 			await migrateLegacyLocalModelStorage();
 		} catch (error) {
 			void captureException(error);
@@ -2666,26 +3113,18 @@ app
 		// any handler lists, serves or loads one: every catalog lookup is
 		// synchronous. A file that cannot be read leaves the curated catalog alone.
 		try {
+			const { hydrateUserLocalModels } =
+				require('./local-models/user-models') as typeof import('./local-models/user-models');
 			hydrateUserLocalModels();
 		} catch (error) {
 			void captureException(error);
 			logger.error(`Could not read the user's added models: ${error}`, 'Startup');
 		}
 
-		logger.info('Initializing history manager', 'Startup');
-		const historyManager = getHistoryManager();
-		// Before initialize(): every writer that passes no explicit cap - and the
-		// legacy-format migration, which never does - must trim to the user's
-		// maxLogBuffer. A writer using the lower built-in fallback silently
-		// truncates history the user raised the cap to keep.
-		historyManager.setMaxEntriesResolver(() => store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION));
-		const historyInitPromise = historyManager.initialize();
-
-		// Set up IPC handlers and application menu, then restore the BrowserWindow(s)
-		// BEFORE background engines so the renderer process spawns and loads HTML/JS
-		// in parallel with remaining main-process boot.
-		logger.debug('Setting up IPC handlers', 'Startup');
-		setupIpcHandlers({
+		// Register boot-critical IPC handlers BEFORE `loadWindow()` calls `loadURL()`
+		// so the renderer's very first IPC calls never fail with "No handler registered".
+		logger.debug('Setting up critical IPC handlers', 'Startup');
+		const ipcBootstrapDeps = {
 			debugPackageDeps,
 			getMainWindow: () => mainWindow,
 			ensureMainWindow: () => {
@@ -2693,7 +3132,7 @@ app
 			},
 			getProcessManager: () => processManager,
 			getWebServer: () => webServer,
-			setWebServer: (server) => {
+			setWebServer: (server: WebServer | null) => {
 				webServer = server;
 			},
 			getAgentDetector: () => agentDetector,
@@ -2705,13 +3144,13 @@ app
 			getPluginAuthStore: () => pluginAuthStore,
 			getPluginEventBus: () => pluginEventBus,
 			getInteractiveReplayController: () => interactiveReplayController,
-			setReleaseQueueItem: (fn) => {
+			setReleaseQueueItem: (fn: ReleaseQueueItem) => {
 				releaseQueueItemInPersistence = fn;
 			},
-			setConfirmQueueItem: (fn) => {
+			setConfirmQueueItem: (fn: ConfirmQueueItem) => {
 				confirmQueueItemInPersistence = fn;
 			},
-			setNoteSessionActivated: (fn) => {
+			setNoteSessionActivated: (fn: (sessionId: string) => void) => {
 				noteSessionActivatedInPersistence = fn;
 			},
 			app,
@@ -2732,20 +3171,60 @@ app
 			maestroCliManager,
 			getAgentConfigForAgent,
 			getCustomEnvVarsForAgent,
-		});
+		};
+		const { setupCriticalIpcHandlers, setupDeferredIpcHandlers } =
+			require('./ipc/bootstrap') as typeof import('./ipc/bootstrap');
+		setupCriticalIpcHandlers(ipcBootstrapDeps);
 
-		// Register lightweight lazy plugin IPC handlers before creating windows:
+		// Register lightweight lazy plugin IPC handlers before loading windows:
 		// when `encoreFeatures.plugins` is off, community channels throw
 		// `PluginsDisabled` without loading the plugin host; when on (or toggled on
 		// at runtime), calls transparently await `ensurePluginsBootstrapped()`.
 		registerLazyPluginIpcHandlers();
 
+		// ================================================================
+		// Phase 3: Load renderer into visible shell + restore secondaries
+		// ================================================================
+		logger.info('Loading restored window layout', 'Startup');
+		loadRestoredWindows(primaryShell, restoredWindowSpecs);
+
+		// Start HistoryManager initialization synchronously after loadURL() is
+		// kicked off (sets `this.initPromise` before its first await so early
+		// `history:*` IPCs wait cleanly without blocking window load).
+		const { getHistoryManager } =
+			require('./history-manager') as typeof import('./history-manager');
+		const historyManager = getHistoryManager();
+		// Before initialize(): every writer that passes no explicit cap - and the
+		// legacy-format migration, which never does - must trim to the user's
+		// maxLogBuffer. A writer using the lower built-in fallback silently
+		// truncates history the user raised the cap to keep.
+		historyManager.setMaxEntriesResolver(() => store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION));
+		const historyInitPromise = historyManager.initialize();
+
+		// Yield one turn so Chromium immediately fetches index.html + JS bundles
+		// while main runs deferred IPC registration, StatsDB, menus, and watchers.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		if (quitHandler.isQuitConfirmed()) return;
+
+		// ================================================================
+		// Phase 4: Deferred IPC, StatsDB, application menu, and watchers
+		// ================================================================
+		setupDeferredIpcHandlers(ipcBootstrapDeps);
+
 		// Install the application menu (File / Edit / View / Window on macOS,
 		// removed entirely on Windows/Linux).
+		const { installApplicationMenu, setMenuEncoreFeatures, setMenuWindowCycler } =
+			require('./app-menu') as typeof import('./app-menu');
+		const { attachWindowCycleShortcut, cycleWindows } =
+			require('./window-cycle') as typeof import('./window-cycle');
 		setMenuEncoreFeatures(store.get('encoreFeatures'));
 		const cycle = (direction: WindowCycleDirection) => cycleWindows(windowRegistry, direction);
 		setMenuWindowCycler(cycle);
 		if (isMacOS()) {
+			for (const win of BrowserWindow.getAllWindows()) {
+				attachWindowCycleShortcut(win.webContents, cycle);
+			}
 			app.on('browser-window-created', (_event, win) =>
 				attachWindowCycleShortcut(win.webContents, cycle)
 			);
@@ -2755,12 +3234,48 @@ app
 			setMenuEncoreFeatures(value);
 		});
 
-		logger.info('Restoring window layout', 'Startup');
-		restoreWindows();
+		// Initialize StatsDB asynchronously off the critical window-load path.
+		// If an early `stats:*` IPC already triggered on-demand init, this is a no-op.
+		logger.info('Initializing stats database', 'Startup');
+		void statsDb.ensureStatsInitialized().then((ready) => {
+			if (ready) {
+				logger.info('Stats database initialized', 'Startup');
+			}
+		});
 
-		// Yield one turn so Chromium starts loading the renderer immediately while
-		// main finishes HistoryManager watchers and background services.
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		// Check for WSL + Windows mount issues off the critical window path
+		const { checkWslEnvironment } =
+			require('./utils/wslDetector') as typeof import('./utils/wslDetector');
+		checkWslEnvironment(process.cwd());
+
+		// Warm the login-shell PATH cache early so the first agent spawn picks up
+		// the user's custom PATH (e.g. node installs outside our hardcoded
+		// version-manager paths). Fire-and-forget; the spawn flow tolerates a
+		// missing cache.
+		void (async () => {
+			try {
+				const { refreshShellPath } = await import('./runtime/getShellPath');
+				await refreshShellPath();
+				logger.debug('Shell PATH cache warmed at startup', 'Startup');
+			} catch (err) {
+				// Probe failures are non-fatal; spawn falls back to hardcoded paths.
+				logger.debug('Shell PATH cache warm-up skipped', 'Startup', {
+					reason: err instanceof Error ? err.message : String(err),
+				});
+			}
+		})();
+
+		// Repair an AppImage-installed shim and ensure WakaTime CLI (when enabled)
+		// after the window is already loading so disk/spawn work stays off boot.
+		void maestroCliManager.healAppImageShim();
+		if (store.get('wakatimeEnabled', false)) {
+			wakatimeManager.ensureCliInstalled();
+		}
+		store.onDidChange('wakatimeEnabled', (newValue) => {
+			if (newValue === true) {
+				wakatimeManager?.ensureCliInstalled();
+			}
+		});
 
 		void historyInitPromise
 			.then(() => {
@@ -2780,6 +3295,8 @@ app
 					});
 				});
 				// Restore Claude tab names the origins store lost; history is the source.
+				const { migrateClaudeSessionNamesFromHistory } =
+					require('./stores/migrations/claude-session-names-backfill') as typeof import('./stores/migrations/claude-session-names-backfill');
 				migrateClaudeSessionNamesFromHistory(
 					store,
 					claudeSessionOriginsStore,
@@ -2797,6 +3314,8 @@ app
 
 		// Set up process event listeners
 		logger.debug('Setting up process event listeners', 'Startup');
+		const { wireProcessListeners } =
+			require('./process-listeners-wiring') as typeof import('./process-listeners-wiring');
 		wireProcessListeners({
 			getProcessManager: () => processManager,
 			getWebServer: () => webServer,
@@ -2812,6 +3331,16 @@ app
 		// per D1: minimal metadata capture is observability, not an opt-in feature.
 		if (processManager) {
 			try {
+				const { setupAgentRunCapture } =
+					require('./agent-run/setup-capture-listener') as typeof import('./agent-run/setup-capture-listener');
+				const { setAgentRunSink } =
+					require('./agent-run/broadcast') as typeof import('./agent-run/broadcast');
+				const { startAgentRunStoreWatcher } =
+					require('./agent-run/store-watcher') as typeof import('./agent-run/store-watcher');
+				const { setupAgentRunRecovery } =
+					require('./agent-run/setup-recovery') as typeof import('./agent-run/setup-recovery');
+				const { recordCommandLineRuns } =
+					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
 				// F3 live push: forward every ledger write to the renderer + web clients.
 				setAgentRunSink({
@@ -2964,6 +3493,7 @@ app
 			const currentEncoreFeatures = readOnlyStore.get('encoreFeatures');
 			encoreLifecycle.startIfEnabled('pianola', currentEncoreFeatures);
 			encoreLifecycle.startIfEnabled('plugins', currentEncoreFeatures);
+			encoreLifecycle.startIfEnabled('crew', currentEncoreFeatures);
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
@@ -2975,6 +3505,10 @@ app
 				...cliServerDeps,
 				isShuttingDown: () => Boolean(quitHandler?.isQuitConfirmed()),
 			};
+			const { ensureCliServer, startCliDiscoveryWatchdog } =
+				require('./ipc/handlers/web') as typeof import('./ipc/handlers/web');
+			const { getLiveModeController } =
+				require('./web-server/live-mode') as typeof import('./web-server/live-mode');
 			void ensureCliServer(cliServerDepsWithQuit)
 				.then(async () => {
 					if (quitHandler?.isQuitConfirmed()) return;
@@ -3000,6 +3534,8 @@ app
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
 		// a host. Off (the default), the federation module is not even loaded until enabled.
+		const { hostingSettingOf, settleHostingAfterExternalChange } =
+			require('./federation/hosting-gate') as typeof import('./federation/hosting-gate');
 		const hostingSetting = hostingSettingOf(store);
 		let stopFederation: (() => void) | null = null;
 		const ensureFederationStarted = (): void => {
@@ -3034,6 +3570,8 @@ app
 		// Wire the global "summon Maestro" hotkey. Register the saved binding (if
 		// any) and re-register live when the setting changes from any source
 		// (settings UI, CLI, external file edit).
+		const { disposeAllGlobalHotkeys, getGlobalHotkeyRegistry, initGlobalHotkey, setGlobalShowHotkey } =
+			require('./global-hotkey-manager') as typeof import('./global-hotkey-manager');
 		initGlobalHotkey(() => mainWindow);
 		// One failure path for every id, so a voice hotkey the OS refused reports
 		// itself the same way the "show Maestro" one always has.
@@ -3050,21 +3588,130 @@ app
 		store.onDidChange('globalShowHotkey', (value) => {
 			setGlobalShowHotkey(Array.isArray(value) ? (value as string[]) : []);
 		});
+
+		// Lazy-construct Quick Chat and Floating Widgets off the critical path.
+		const { createQuickChatController } = require('./quick-chat') as typeof import('./quick-chat');
+		const { createFloatingWidgetWindow } =
+			require('./floating-widgets/floating-widget-window') as typeof import('./floating-widgets/floating-widget-window');
+		const { createFloatingWidgetRelay } =
+			require('./floating-widgets/floating-widget-relay') as typeof import('./floating-widgets/floating-widget-relay');
+		const { restoreMediaWindowAtLaunch } =
+			require('./floating-widgets/media-window-launch') as typeof import('./floating-widgets/media-window-launch');
+		const { FLOATING_WIDGET_IDS, FLOATING_WIDGET_SPECS } =
+			require('../shared/floatingWidgets') as typeof import('../shared/floatingWidgets');
+
+		quickChatController = createQuickChatController({
+			settingsStore: store,
+			windowDeps: {
+				isDevelopment,
+				preloadPath,
+				rendererProductionUrl,
+				devServerUrl,
+				windowRegistry,
+				// Per-device, like every other window's bounds.
+				boundsStore: {
+					get: () => windowStateStore.get('quickChat'),
+					set: (bounds) => windowStateStore.set('quickChat', bounds),
+				},
+				// A voice session bound to Quick Chat has this window as its only surface,
+				// so putting the window away ends it. No voice module loaded, no session.
+				onHidden: (windowId) =>
+					void getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+						'./ipc/handlers/acappella'
+					)?.stopVoiceSessionForWindow(windowId, 'hidden'),
+			},
+			getMainWindow: () => mainWindow,
+			getWindowForSession,
+		});
+		floatingWidgetControllers = Object.fromEntries(
+			FLOATING_WIDGET_IDS.map((id) => [
+				id,
+				createFloatingWidgetWindow(FLOATING_WIDGET_SPECS[id], {
+					isDevelopment,
+					preloadPath,
+					rendererProductionUrl,
+					devServerUrl,
+					windowRegistry,
+					// Per-device, like every other window's bounds.
+					boundsStore: {
+						get: () => windowStateStore.get('floatingWidgets')?.[id],
+						set: (bounds) =>
+							windowStateStore.set('floatingWidgets', {
+								...windowStateStore.get('floatingWidgets'),
+								[id]: bounds,
+							}),
+					},
+					// The gauge is an Encore Feature: while it is off, its window never exists.
+					isEnabled:
+						id === 'throughput-gauge'
+							? () => isEncoreFeatureEnabled(store, 'throughputGauge')
+							: id === 'acappella-voice'
+								? () => isEncoreFeatureEnabled(store, 'aCappella')
+								: undefined,
+				}),
+			])
+		) as Record<FloatingWidgetId, FloatingWidgetController>;
+		const widgetControllers = floatingWidgetControllers;
+		const relayAuthority = (id: FloatingWidgetId): BrowserWindow | null => {
+			if (id === 'acappella-voice') {
+				// The protocol lives in main; HUD preferences and focus belong to the
+				// originating app window. Retain that owner after the service goes idle.
+				const published = relay.getState(id) as VoiceWidgetState | null;
+				const ownerId =
+					getLoadedMainModule<typeof import('./acappella')>('./acappella')
+						?.getVoiceSessionService()
+						?.getSnapshot().windowId ?? published?.session.windowId;
+				return (
+					(ownerId ? windowRegistry.get(ownerId)?.browserWindow : null) ??
+					windowRegistry.getPrimary()?.browserWindow ??
+					mainWindow
+				);
+			}
+			// The gauge's rate engine runs in the primary app window; the media player
+			// owns its media element in its own window.
+			return id === 'throughput-gauge'
+				? (windowRegistry.getPrimary()?.browserWindow ?? mainWindow)
+				: widgetControllers[id].getWindow();
+		};
+		const relay: FloatingWidgetRelay = createFloatingWidgetRelay({
+			controllers: widgetControllers,
+			getAuthorityWindow: relayAuthority,
+			canPublishState: (id, senderId) =>
+				id !== 'acappella-voice' || relayAuthority(id)?.webContents.id === senderId,
+			canControlVisibility: (id, senderId) => {
+				if (id !== 'acappella-voice') return true;
+				const published = relay.getState(id) as VoiceWidgetState | null;
+				const ownerId = published?.session.windowId;
+				const owner = (ownerId ? windowRegistry.get(ownerId) : null) ?? windowRegistry.getPrimary();
+				return owner?.browserWindow.webContents.id === senderId;
+			},
+			getAllWindows: () => BrowserWindow.getAllWindows(),
+		});
+		floatingWidgetRelay = relay;
+		// Closing the originating app window also retires its HUD. The existing
+		// registry bootstrap stops the voice session and releases its microphone.
+		windowRegistry.onChange((change) => {
+			if (change.type !== 'removed') return;
+			const published = relay.getState('acappella-voice') as VoiceWidgetState | null;
+			if (published?.session.windowId === change.windowId) {
+				widgetControllers['acappella-voice'].close();
+			}
+		});
+
 		// Quick Chat registers its own hotkey through the same manager.
 		quickChatController.init();
 		floatingWidgetRelay.init();
 		// The media window owns the saved play queue: create it (hidden) now when
 		// there is one, or no window would show it until the next open-file.
-		restoreMediaWindowAtLaunch(
-			store.get('mediaPlayerQueue'),
-			floatingWidgetControllers['media-player']
-		);
+		restoreMediaWindowAtLaunch(store.get('mediaPlayerQueue'), widgetControllers['media-player']);
 		// Electron auto-unregisters globalShortcuts on quit, but be explicit so the
 		// behavior survives any future change to that policy.
 		app.on('will-quit', disposeAllGlobalHotkeys);
 		app.on('will-quit', () => {
 			try {
-				hostCallerRuns.stop();
+				getLoadedMainModule<typeof import('./agent-run/caller-identity')>(
+					'./agent-run/caller-identity'
+				)?.hostCallerRuns.stop();
 			} catch (error) {
 				captureException(error, { context: 'caller run shutdown' });
 			}
@@ -3072,16 +3719,6 @@ app
 		// Release parquet file descriptors and read-only SQLite viewer connections
 		// synchronously on quit ONLY if their lazy modules were actually loaded
 		// during this session (never load unused heavy modules during shutdown).
-		const getLoadedMainModule = <T>(modulePath: string): T | null => {
-			if (typeof require === 'undefined' || !require.cache) return null;
-			try {
-				const resolved = require.resolve(modulePath);
-				const cached = require.cache[resolved];
-				return cached ? (cached.exports as T) : null;
-			} catch {
-				return null;
-			}
-		};
 		app.on('will-quit', () => {
 			const parquetMod =
 				getLoadedMainModule<typeof import('./parquet/parquet-file')>('./parquet/parquet-file');
@@ -3097,37 +3734,122 @@ app
 		// Flush any deep link URL that arrived before the window was ready (cold start)
 		flushPendingDeepLink(() => mainWindow);
 
-		// Note: History file watching is handled by HistoryManager.startWatching() above
-		// which uses the new per-session file format in the history/ directory
+		// Construct and start background watchers off the critical window-load path
+		const { createCliWatcher } =
+			require('./app-lifecycle/cli-watcher') as typeof import('./app-lifecycle/cli-watcher');
+		const { createSettingsWatcher } =
+			require('./app-lifecycle/settings-watcher') as typeof import('./app-lifecycle/settings-watcher');
+		const { createTimeZoneWatcher } =
+			require('./utils/timezone-watcher') as typeof import('./utils/timezone-watcher');
 
-		// Start CLI activity watcher (Phase 4 refactoring)
+		cliWatcher = createCliWatcher({
+			getMainWindow: () => mainWindow,
+			getUserDataPath: () => app.getPath('userData'),
+		});
+		settingsWatcher = createSettingsWatcher({
+			// Broadcast to EVERY open window so a settings change (from maestro-cli or
+			// another Maestro window) reloads in all of them - not just the main window.
+			getBroadcastWindows: () => BrowserWindow.getAllWindows(),
+			getSettingsPath: () => syncPath,
+			getAgentConfigsPath: () => productionDataPath,
+			onSettingsChangedExternally: () => {
+				const enabled = store.get('preventSleepEnabled') === true;
+				if (enabled !== powerManager.isEnabled()) {
+					powerManager.setEnabled(enabled);
+				}
+				const keepDisplayAwake = store.get('preventDisplaySleepEnabled') === true;
+				if (keepDisplayAwake !== powerManager.isKeepingDisplayAwake()) {
+					powerManager.setKeepDisplayAwake(keepDisplayAwake);
+				}
+				const { clearGhCache } =
+					require('./utils/cliDetection') as typeof import('./utils/cliDetection');
+				clearGhCache();
+				// `maestro-cli models assign semantic-search ...` and `settings set
+				// semanticIndexCue ...` edit the file directly. A no-op unless one of
+				// those two actually moved. Only if the indexer was started this run.
+				getLoadedMainModule<typeof import('./local-models/semantic-indexer')>(
+					'./local-models/semantic-indexer'
+				)?.refreshSemanticIndexer();
+				// `maestro-cli models assign model-routing ...` moves the embedding router
+				// to another model, or off. A no-op unless that assignment moved.
+				getLoadedMainModule<typeof import('./local-models/route-turn')>(
+					'./local-models/route-turn'
+				)?.refreshModelRouting();
+				// `maestro-cli settings set acappella...` and `voice wake-phrase` edit the
+				// A Cappella blob in the file. The always-on wake word and the voice
+				// hotkeys follow the store's change event, which an outside write never
+				// fires, so they are re-read here.
+				getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+					'./ipc/handlers/acappella'
+				)?.syncACappellaAfterExternalSettingsChange();
+				settleHostingAfterExternalChange();
+			},
+			onAgentConfigsChangedExternally: () => {
+				const { canonicalJson } =
+					require('../shared/canonicalJson') as typeof import('../shared/canonicalJson');
+				const nextCustomPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
+				if (
+					agentDetector &&
+					canonicalJson(agentDetector.getCustomPaths()) !== canonicalJson(nextCustomPaths)
+				) {
+					agentDetector.setCustomPaths(nextCustomPaths);
+					logger.info('Reloaded custom agent paths after an outside change', 'SettingsWatcher');
+				}
+			},
+		});
+		timeZoneWatcher = createTimeZoneWatcher({
+			onChange: ({ previousZone, zone }) => {
+				if (!cueEngine?.isEnabled()) return;
+				try {
+					cueEngine.handleTimeZoneChange(previousZone, zone);
+				} catch (err) {
+					logger.error(`Cue handleTimeZoneChange failed: ${err}`, 'TimeZone');
+					void captureException(err, { operation: 'cue.handleTimeZoneChange' });
+				}
+			},
+			onLog: (level, message) => {
+				if (level === 'warn') logger.warn(message, 'TimeZone');
+				else logger.info(message, 'TimeZone');
+			},
+		});
+
 		cliWatcher.start();
-
-		// Start settings file watcher for external changes (e.g., maestro-cli settings set)
 		settingsWatcher.start();
+		timeZoneWatcher.start();
+
+		// Local Models wiring. Each step below reads at most one small file and
+		// starts nothing a user did not choose, so it runs here, after the window
+		// is loading, rather than on the path to it.
+		const liveSessionRecords = () =>
+			(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
+				(record) => typeof record === 'object' && record !== null
+			);
 
 		// The semantic index's background indexer. Free to start: it arms its
 		// first pass for a minute from now, and only when Semantic search is
 		// assigned a source.
+		const { startSemanticIndex } =
+			require('./local-models/semantic-index-startup') as typeof import('./local-models/semantic-index-startup');
 		startSemanticIndex({
 			settingsStore: store,
 			sessionsStore,
-			historyManager: getHistoryManager(),
+			historyManager: historyManager,
 		});
 
 		// Model routing notes which router is assigned and follows the setting.
 		// It loads nothing here: the embedding router is warmed on a change of
 		// assignment, never at a start.
+		const { startModelRouting } =
+			require('./local-models/route-turn') as typeof import('./local-models/route-turn');
 		startModelRouting(store);
 
 		// Tab cleanup suggestions read the tabs from the sessions store and ask
 		// the process manager which of them are running a turn. Wiring it reads
 		// nothing: the task is off until it is assigned a source.
+		const { configureTabCleanup } =
+			require('./local-models/tab-cleanup') as typeof import('./local-models/tab-cleanup');
 		configureTabCleanup({
-			sessions: () =>
-				(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
-					(record) => typeof record === 'object' && record !== null
-				),
+			sessions: liveSessionRecords,
 			processManager: () => processManager,
 		});
 
@@ -3135,70 +3857,71 @@ app
 		// it. Wiring it reads one small file at most, and nothing at all for a
 		// user who has never asked for the proxy's address. After this first
 		// pass it is kept in step by every write of the sessions store.
-		configureTokenProxy({
-			sessions: () =>
-				(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
-					(record) => typeof record === 'object' && record !== null
-				),
-			safeSend,
-		});
+		const { configureTokenProxy, syncTokenProxy } =
+			require('./local-models/proxy/service') as typeof import('./local-models/proxy/service');
+		configureTokenProxy({ sessions: liveSessionRecords, safeSend });
 		void syncTokenProxy();
 
 		// The model server starts only because the user chose it: Start, a feature
 		// they turned on that needs it, or having left it on when Maestro last ran
 		// (Start records that, Stop clears it). App quit stops it.
+		const { configureModelServer, resumeModelServerAtLaunch } =
+			require('./local-models/server/supervisor') as typeof import('./local-models/server/supervisor');
 		configureModelServer({ safeSend });
 		void resumeModelServerAtLaunch();
 
 		// System One is off until the user chooses an engine. Wiring it reads no
 		// key and sends nothing: only a task assigned to it, or Test, asks.
+		const { configureSystemOne } =
+			require('./local-models/system-one/service') as typeof import('./local-models/system-one/service');
 		configureSystemOne({ safeSend });
 
 		// An agent's own System One requests (`maestro-cli s1`) read one thing
 		// from the stores: whether that agent is switched off in its settings.
 		// Wiring it asks nothing; a request is answered only when one arrives.
-		configureAgentSystemOne({
-			sessions: () =>
-				(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
-					(record) => typeof record === 'object' && record !== null
-				),
-		});
+		const { configureAgentSystemOne } =
+			require('./local-models/system-one/agent-service') as typeof import('./local-models/system-one/agent-service');
+		configureAgentSystemOne({ sessions: liveSessionRecords });
 
 		// An agent's Run on target is resolved at each launch from these stores.
 		// Wiring it reads nothing and starts nothing: the model server starts
 		// only for a launch whose agent the user pointed at it.
+		const { configureAgentRunOn } =
+			require('./local-models/run-on') as typeof import('./local-models/run-on');
+		const { getConfiguredLocalModelEndpoints } =
+			require('./local-models/endpoint-service') as typeof import('./local-models/endpoint-service');
+		const { modelServerForHarness } =
+			require('./local-models/server/server-endpoint') as typeof import('./local-models/server/server-endpoint');
 		configureAgentRunOn({
-			sessions: () =>
-				(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
-					(record) => typeof record === 'object' && record !== null
-				),
+			sessions: liveSessionRecords,
 			endpoints: getConfiguredLocalModelEndpoints,
 			shellEnvVars: () => store.get('shellEnvVars', {}) as Record<string, string>,
 			modelServer: modelServerForHarness,
 		});
 		// The Run on Test button and `maestro-cli agent test-run-on`. Wiring it
 		// spawns nothing: a test runs only when a person asks for one.
+		const { configureRunOnTest } =
+			require('./local-models/run-on-test') as typeof import('./local-models/run-on-test');
+		const { createSshRemoteStoreAdapter: sshStoreAdapter } =
+			require('./utils/ssh-remote-resolver') as typeof import('./utils/ssh-remote-resolver');
 		configureRunOnTest({
 			agentConfig: getAgentConfigForAgent,
 			detectedAgentPath: async (toolType) => {
 				const detected = await agentDetector?.getAgent(toolType);
 				return detected?.available ? detected.path : undefined;
 			},
-			sshStore: () => createSshRemoteStoreAdapter(store),
+			sshStore: () => sshStoreAdapter(store),
 			shellEnvVars: () => store.get('shellEnvVars', {}) as Record<string, string>,
 		});
 		// The Tier defaults table and `maestro-cli models tiers`. Wiring it asks
 		// no harness and no source: a listing runs only when one of them asks.
+		const { configureHarnessTierOptions } =
+			require('./local-models/tier-options') as typeof import('./local-models/tier-options');
 		configureHarnessTierOptions({
 			installed: async (harness) => (await agentDetector?.getAgent(harness))?.available === true,
 			catalog: async (harness, forceRefresh) =>
 				(await agentDetector?.discoverModelCatalog(harness, forceRefresh)) ?? [],
 		});
-
-		// Start timezone watcher unconditionally so main-process V8 date caches
-		// (stats bucketing, timestamps, and Cue schedules) track OS timezone changes;
-		// only cueEngine.handleTimeZoneChange() is gated on Cue being enabled.
-		timeZoneWatcher.start();
 
 		app.on('activate', () => {
 			// A floating widget left on screen is not an app window: the dock click
@@ -3215,6 +3938,8 @@ app
 		// renderer keeps working (macOS 27 + Electron 41, reproduced 2026-10-14).
 		// Probe the window after each wake and restart the GPU process if it is
 		// showing nothing. Renderer state survives; no reload is involved.
+		const { createGpuWakeRecovery } =
+			require('./app-lifecycle/gpu-wake-recovery') as typeof import('./app-lifecycle/gpu-wake-recovery');
 		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
 
 		// The display can sleep and wake on its own while the system stays up
@@ -3234,6 +3959,10 @@ app
 		// Turns that were waiting on their provider across a sleep can come back
 		// holding a dead connection and never finish. The guard watches them after
 		// wake and fails the silent ones so Agent Resilience resends them.
+		const { createWakeStallGuard } =
+			require('./process-manager/wake-stall-guard') as typeof import('./process-manager/wake-stall-guard');
+		const { noteSystemSuspend, noteSystemResume } =
+			require('./utils/sleep-tracker') as typeof import('./utils/sleep-tracker');
 		const wakeStallGuard = processManager ? createWakeStallGuard({ processManager, logger }) : null;
 
 		// The main process is the only place that can measure a sleep gap: the
@@ -3283,7 +4012,7 @@ app
 			// Apply any timezone change BEFORE reconciling: a laptop that flew
 			// across zones while asleep must measure the sleep gap and its missed
 			// local-time slots in the zone it woke up in, not the one it left.
-			timeZoneWatcher.check();
+			timeZoneWatcher?.check();
 			// Replay missed time-based Cue triggers and kick GitHub pollers so a
 			// laptop that's been asleep doesn't sit on stale subscriptions until
 			// the next scheduled tick. Idempotent against multiple resume events
@@ -3327,92 +4056,3 @@ app.on('window-all-closed', () => {
 		processManager?.killAll();
 	}
 });
-
-// Create and setup quit handler with dependency injection (Phase 4 refactoring)
-quitHandler = createQuitHandler({
-	stopPluginToolAuthority: () => {
-		pluginsShuttingDown = true;
-		pluginStartupToken = {};
-		// Only tear down plugin authority if the plugin subsystem was actually initialized.
-		pluginRuntime?.stopToolAuthority();
-	},
-	getMainWindow: () => mainWindow,
-	getProcessManager: () => processManager,
-	getWebServer: () => webServer,
-	getHistoryManager,
-	tunnelManager,
-	closeStatsDB,
-	stopModelServer: stopModelServerNow,
-	// The indexer first, so no batch is mid-write when the file is released.
-	closeEmbeddingStore: () => {
-		stopSemanticIndexer();
-		closeEmbeddingStore();
-	},
-	flushPendingRemoteWrites: flushRemoteCopyWriteBack,
-	listPendingRemoteWrites: pendingRemoteCopyWrites,
-	stopCliWatcher: () => {
-		// Cancel deferred startup timers before tearing down services so a fast quit
-		// during the boot grace window cannot spin Cue/CLI/provider probes back up.
-		cancelDeferredStartup?.();
-		if (deferredProbeTimer) {
-			clearTimeout(deferredProbeTimer);
-			deferredProbeTimer = null;
-		}
-		cliWatcher.stop();
-		// Tear down the discovery-file watchdog so it doesn't try to rewrite
-		// the file after the quit handler has just deleted it.
-		stopCliDiscoveryWatchdog();
-		// Stop Cue engine on app quit
-		if (cueEngine?.isEnabled()) {
-			cueEngine.stop();
-		}
-		// Kill all Pianola supervised children (watchers/orchestrations) and tear
-		// down the store-file watcher so nothing is orphaned on quit. Idempotent.
-		pianolaSupervisor?.stopAll();
-		// Stop the Pianola re-learn cadence.
-		pianolaRelearnScheduler?.stop();
-		void pianolaMemoryHost?.stop().catch((error) => {
-			logger.error(`Pianola memory drain failed: ${String(error)}`, '[Pianola]');
-		});
-		// Stop the Computer History helper (it also exits on stdin EOF) and close
-		// the open segment. If quit outruns the close, the next start indexes it.
-		void getLoadedComputerHistoryService()
-			?.stop()
-			.catch((error) => {
-				void captureException(error, { operation: 'shutdown:computerHistory' });
-			});
-		// Stop polling for the MaestroRun grant (only if loaded on macOS).
-		getLoadedMaestroRunService()?.dispose();
-		// Tear down plugin hot-reload watching, sandboxes, supervision, and
-		// scheduler ONLY if the lazy plugin subsystem was actually initialized.
-		pluginsShuttingDown = true;
-		pluginStartupToken = {};
-		pluginRuntime?.shutdown();
-		// Stop the coworking bridge socket so the file/pipe doesn't outlive the app.
-		// Best-effort on quit, but capture unexpected failures so a stale socket on the
-		// next launch is at least observable in Sentry.
-		void stopCoworkingBridge().catch((error) => {
-			void captureException(error instanceof Error ? error : new Error(String(error)), {
-				operation: 'shutdown:coworkingBridge',
-			});
-			logger.warn(`Failed to stop coworking bridge: ${String(error)}`, 'Shutdown');
-		});
-		// Tear down the background quota refresh timers.
-		usageRefreshScheduler?.stop();
-		claudeTuiCanary?.stop();
-		harnessRulesService?.stop();
-	},
-	stopSettingsWatcher: () => {
-		settingsWatcher.stop();
-		timeZoneWatcher.stop();
-	},
-	releaseDataDirLock,
-	powerManager,
-	stopSessionCleanup,
-	getPersistedSessions: () => sessionsStore.get('sessions', []) as Array<Record<string, unknown>>,
-	// Multi-window persistence: snapshot every window's layout to the window-state
-	// store on quit so the next launch can restore it (see window-state-persistence).
-	windowStateStore,
-	getWindowRegistry: () => windowRegistry,
-});
-quitHandler.setup();

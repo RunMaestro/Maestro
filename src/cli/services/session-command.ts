@@ -7,6 +7,7 @@
 
 import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
 import { MaestroNotRunningError } from './maestro-not-running';
+import { CallerRunUnavailableError } from './caller-run-unavailable';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import { errorText } from '../../shared/serializeError';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
@@ -81,6 +82,7 @@ export function failCommand(
  */
 export function failFromError(error: unknown, json?: boolean): never {
 	exitIfMaestroNotRunning(error, { json });
+	exitIfCallerRunUnavailable(error, { json });
 	return failCommand(errorText(error), json, exitCodeForError(error));
 }
 
@@ -189,17 +191,22 @@ export interface NotRunningReportOptions {
 /**
  * If `error` says the desktop app is absent, report it the ONE way every
  * app-dependent verb does - the fixed message, `code: MAESTRO_NOT_RUNNING`,
- * exit 3 - and exit. Otherwise return, so the caller's own handling runs
- * exactly as before.
+ * exit 3 - and exit. If `error` says the caller run proof is missing,
+ * malformed, or rejected by the host (close code 1008), delegate to
+ * {@link exitIfCallerRunUnavailable} so every verb calling this helper also
+ * reports `CALLER_RUN_UNAVAILABLE` with its stderr hint and exit 1. Otherwise
+ * return, so the caller's own handling runs exactly as before.
  *
  * Put it first in any catch that wraps a bridge call. The point is that a
  * catch which re-words the error (`Failed to X: ${msg}`) or flattens it to a
- * string loses the type, and then nothing downstream can map it to exit 3.
+ * string loses the type, and then nothing downstream can map it to exit 3 or
+ * `CALLER_RUN_UNAVAILABLE`.
  */
 export function exitIfMaestroNotRunning(
 	error: unknown,
 	options: NotRunningReportOptions = {}
 ): void {
+	exitIfCallerRunUnavailable(error, options);
 	if (!(error instanceof MaestroNotRunningError)) return;
 	if (options.json) {
 		const payload = JSON.stringify(
@@ -214,6 +221,39 @@ export function exitIfMaestroNotRunning(
 		console.error(error.hint);
 	}
 	exitWith(ExitCode.NotRunning);
+}
+
+/**
+ * If `error` says the caller run proof is missing, malformed, or rejected by
+ * the host (close code 1008), report it uniformly with code
+ * `CALLER_RUN_UNAVAILABLE`, an actionable stderr hint (in both JSON and text
+ * modes), and exit `ExitCode.GeneralError`. Honors `json`, `jsonExtra`,
+ * `indent`, and `stderrJson`. Never exposes the proof path, file contents, or
+ * OS error.
+ */
+export function exitIfCallerRunUnavailable(
+	error: unknown,
+	options: NotRunningReportOptions = {}
+): void {
+	if (!(error instanceof CallerRunUnavailableError)) return;
+	if (options.json && options.stderrJson) {
+		console.error(
+			JSON.stringify(
+				{ ...options.jsonExtra, success: false, error: error.message, code: error.code },
+				null,
+				options.indent
+			)
+		);
+		console.error(error.hint);
+		return exitWith(ExitCode.GeneralError);
+	}
+	return emitCodedError(error.message, error.code, {
+		json: options.json ?? false,
+		indent: options.indent,
+		extra: options.jsonExtra,
+		stderrNote: error.hint,
+		exitCode: ExitCode.GeneralError,
+	});
 }
 
 /**
@@ -451,6 +491,7 @@ export async function runDesktopCommand<
 		result = await sendSimpleCommand<T>(spec.payload, spec.responseType, spec.timeoutMs);
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: spec.json });
+		exitIfCallerRunUnavailable(error, { json: spec.json });
 		return fail(errorText(error), spec.json, exitCodeForError(error));
 	}
 	if (spec.checkSuccess !== false && !result.success) {

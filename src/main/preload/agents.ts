@@ -39,6 +39,7 @@ import type {
 } from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
+import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import type {
 	CarryProviderSessionRequest,
 	CarryProviderSessionResult,
@@ -69,17 +70,7 @@ export type { CodexUsageSnapshot } from '../stores/codexUsageStore';
  */
 export interface AgentRefreshResult {
 	agents: AgentConfig[];
-	debugInfo: {
-		agentId: string;
-		available: boolean;
-		path: string | null;
-		binaryName: string;
-		envPath: string;
-		homeDir: string;
-		platform: string;
-		whichCommand: string;
-		error: string | null;
-	} | null;
+	debugInfo: ProviderRefreshDebugInfo | null;
 }
 
 /**

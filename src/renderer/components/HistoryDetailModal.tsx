@@ -18,6 +18,7 @@ import {
 	Check,
 } from 'lucide-react';
 import type { Theme, HistoryEntry, ToolType } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import type { FileNode } from '../types/fileTree';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
@@ -337,7 +338,10 @@ export function HistoryDetailModal({
 								>
 									{entry.success ? (
 										entry.validated ? (
-											<DoubleCheck className="w-4 h-4" style={{ color: '#ffffff' }} />
+											<DoubleCheck
+												className="w-4 h-4"
+												style={{ color: getStatusForeground(theme.colors, 'success') }}
+											/>
 										) : (
 											<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
 										)
@@ -633,7 +637,14 @@ export function HistoryDetailModal({
 
 							{/* Cost */}
 							{entry.usageStats && entry.usageStats.totalCostUsd > 0 && (
-								<span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border border-green-500/30 text-green-500 bg-green-500/10">
+								<span
+									className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border"
+									style={{
+										color: theme.colors.success,
+										borderColor: `color-mix(in srgb, ${theme.colors.success} 30%, transparent)`,
+										backgroundColor: `color-mix(in srgb, ${theme.colors.success} 10%, transparent)`,
+									}}
+								>
 									${entry.usageStats.totalCostUsd.toFixed(2)}
 								</span>
 							)}

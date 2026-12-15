@@ -1498,6 +1498,166 @@ describe('Tab Naming IPC Handlers', () => {
 		});
 	});
 
+	describe('model on a provider with no cheap tier', () => {
+		const CODEX_AGENT = { ...BASE_CLAUDE_AGENT, id: 'codex', name: 'Codex', command: 'codex' };
+		const namingModel = () =>
+			(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomModel as string | undefined;
+
+		async function nameWith(request: Partial<TabNamingRequest>) {
+			const turn = await h.startTurn(request);
+			const model = namingModel();
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+			return model;
+		}
+
+		it('runs a Codex naming turn on the model its chat turns use', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				'gpt-5.5-mini'
+			);
+		});
+
+		it.each([undefined, '  '])(
+			'leaves the model to the provider when the chat has none (%j)',
+			async (sessionCustomModel) => {
+				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+				expect(await nameWith({ agentType: 'codex', sessionCustomModel })).toBeUndefined();
+			}
+		);
+
+		it('keeps the cheap model on a provider that has one', async () => {
+			expect(await nameWith({ sessionCustomModel: 'opus' })).toBe('haiku');
+		});
+
+		it('never hands the chat model to a utility agent of another provider', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({ ...CODEX_AGENT, id: 'opencode' });
+			h.setSettings({ utilityAgentId: 'opencode' });
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				undefined
+			);
+		});
+
+		it("takes the chat's own arguments with the chat's model", async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			const turn = await h.startTurn({
+				agentType: 'codex',
+				sessionCustomModel: 'gpt-5.5-mini',
+				sessionCustomArgs: '-c foo=1',
+			});
+			expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).toMatchObject({
+				sessionCustomModel: 'gpt-5.5-mini',
+				sessionCustomArgs: '-c foo=1',
+			});
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
+		it.each([
+			['the cheap tier decides the model', { sessionCustomModel: 'opus' }],
+			['the chat has no model', { agentType: 'codex', sessionCustomModel: undefined }],
+		])("keeps the provider's arguments when %s", async (_label, request) => {
+			if (request.agentType === 'codex')
+				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			const turn = await h.startTurn({ ...request, sessionCustomArgs: '-c foo=1' });
+			expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).not.toHaveProperty(
+				'sessionCustomArgs'
+			);
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
+		it("names a Grok tab when the provider's arguments pick another model", async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				...getAgentDefinition('grok')!,
+				path: path.resolve('synthetic-bin/grok'),
+				capabilities: getAgentCapabilities('grok'),
+			});
+			h.mockAgentConfigsStore.get.mockReturnValue({ grok: { customArgs: '-m grok-a' } });
+
+			const turn = await h.startTurn({
+				agentType: 'grok',
+				sessionCustomModel: 'grok-b',
+				sessionCustomArgs: '',
+			});
+			const args = h.mockProcessManager.spawn.mock.calls[0][0].args as string[];
+			expect(args).toEqual(expect.arrayContaining(['-m', 'grok-b']));
+			expect(args).not.toContain('grok-a');
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
+		describe('permission bypass in the forwarded arguments', () => {
+			async function spawnedArgs(
+				agentId: 'codex' | 'gemini-cli',
+				request: Partial<TabNamingRequest>,
+				providerArgs?: string
+			): Promise<string[]> {
+				// The real builders, so the read-only flags and the overrides are the ones a turn gets.
+				const actual = await vi.importActual<
+					typeof import('../../../../shared/maestro-lib/launch/agent-args')
+				>('../../../../shared/maestro-lib/launch/agent-args');
+				vi.mocked(buildAgentArgs).mockImplementationOnce(actual.buildAgentArgs);
+				vi.mocked(applyAgentConfigOverrides).mockImplementationOnce(
+					actual.applyAgentConfigOverrides
+				);
+				h.mockAgentDetector.getAgent.mockResolvedValue({
+					...getAgentDefinition(agentId)!,
+					path: path.resolve(`synthetic-bin/${agentId}`),
+					capabilities: getAgentCapabilities(agentId),
+				});
+				if (providerArgs) {
+					h.mockAgentConfigsStore.get.mockReturnValue({ [agentId]: { customArgs: providerArgs } });
+				}
+				const turn = await h.startTurn({ agentType: agentId, ...request });
+				const args = h.mockProcessManager.spawn.mock.calls[0][0].args as string[];
+				turn.finish('Login Form', 0);
+				await turn.resultPromise;
+				return args;
+			}
+
+			it("drops a bypass in the chat's arguments and keeps Codex sandboxed", async () => {
+				const args = await spawnedArgs('codex', {
+					sessionCustomModel: 'gpt-5.5-mini',
+					sessionCustomArgs: '--dangerously-bypass-approvals-and-sandbox',
+				});
+				expect(args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+				expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+			});
+
+			it("drops a bypass in the provider's arguments too", async () => {
+				const args = await spawnedArgs(
+					'codex',
+					{ sessionCustomModel: undefined },
+					'--dangerously-bypass-approvals-and-sandbox'
+				);
+				expect(args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+				expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+			});
+
+			it("keeps an agent's own read-only flag that the bypass list also names", async () => {
+				// Gemini CLI's read-only flag is `-y`; without it the turn waits for input.
+				const args = await spawnedArgs('gemini-cli', {});
+				expect(args).toContain('-y');
+			});
+		});
+
+		it('leaves a chosen utility model in charge', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+
+			expect(
+				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
+			).toBeUndefined();
+			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+		});
+	});
+
 	describe('Grok owned prompt-file naming', () => {
 		const grok = {
 			...getAgentDefinition('grok')!,

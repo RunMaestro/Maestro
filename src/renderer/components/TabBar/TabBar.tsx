@@ -10,9 +10,11 @@ import React, {
 import { Bell, Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 import type { AITab, UnifiedTab, UnifiedTabRef } from '../../types';
 import {
+	aiTabPassesUnreadFilter,
 	getTabDisplayName,
 	hasDraft,
 	hasUnreadVisibleTab,
+	nonAiTabPassesUnreadFilter,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
 import { getBrowserTabLabel } from '../../utils/browserTabPersistence';
@@ -311,15 +313,15 @@ function TabBarInner({
 		// path drops them in buildUnifiedTabs; this legacy path has to drop them itself.
 		const visible = visibleAiTabs(tabs);
 		return showUnreadOnly
-			? visible.filter(
-					(t) =>
-						t.hasUnread ||
-						t.state === 'busy' ||
-						stuckTabIds.has(t.id) ||
-						(inputMode === 'ai' && t.id === activeTabId) ||
-						hasDraft(t) ||
-						(showStarredInUnreadFilter && t.starred) ||
-						(queuedTabIds?.has(t.id) ?? false)
+			? visible.filter((t) =>
+					aiTabPassesUnreadFilter(
+						t,
+						inputMode,
+						activeTabId,
+						showStarredInUnreadFilter,
+						queuedTabIds,
+						stuckTabIds
+					)
 				)
 			: visible;
 	}, [
@@ -338,27 +340,16 @@ function TabBarInner({
 		// Window doesn't own this agent: render an empty tab strip (scoped window).
 		if (!ownsActiveAgent) return [];
 		if (!showUnreadOnly) return unifiedTabs;
-		// In filter mode: AI tabs filtered by unread/busy/active/draft. File,
-		// terminal and browser tabs have no unread state, so each kind is hidden
-		// unless its opt-in setting is on - the currently active tab of that kind
-		// always stays visible so the user never loses sight of what's on screen.
 		return unifiedTabs.filter((ut) => {
 			if (ut.type === 'ai') {
-				return (
-					ut.data.hasUnread ||
-					ut.data.state === 'busy' ||
-					stuckTabIds.has(ut.id) ||
-					(inputMode === 'ai' && ut.id === activeTabId) ||
-					hasDraft(ut.data) ||
-					(showStarredInUnreadFilter && ut.data.starred) ||
-					(queuedTabIds?.has(ut.id) ?? false)
+				return aiTabPassesUnreadFilter(
+					ut.data,
+					inputMode,
+					activeTabId,
+					showStarredInUnreadFilter,
+					queuedTabIds,
+					stuckTabIds
 				);
-			}
-			// File preview tabs: hidden by default in unread filter, shown if setting
-			// enabled - but the currently active file tab is always visible so the user
-			// never loses sight of what they're looking at.
-			if (ut.type === 'file') {
-				return showFilePreviewsInUnreadFilter || ut.id === activeFileTabId;
 			}
 			// A tiled group is shown iff any of its collapsed members is unread. The set
 			// is precomputed from the full session (see computeUnreadGroupIds). When it's
@@ -366,11 +357,16 @@ function TabBarInner({
 			if (ut.type === 'group') {
 				return unreadGroupIds ? unreadGroupIds.has(ut.id) : true;
 			}
-			if (ut.type === 'browser') {
-				return showBrowserTabsInUnreadFilter || ut.id === activeBrowserTabId;
-			}
-			// Terminal tabs
-			return showTerminalTabsInUnreadFilter || ut.id === activeTerminalTabId;
+			return nonAiTabPassesUnreadFilter(
+				ut.type,
+				ut.id,
+				{ activeFileTabId, activeBrowserTabId, activeTerminalTabId },
+				{
+					showFilePreviewsInUnreadFilter,
+					showBrowserTabsInUnreadFilter,
+					showTerminalTabsInUnreadFilter,
+				}
+			);
 		});
 	}, [
 		unifiedTabs,

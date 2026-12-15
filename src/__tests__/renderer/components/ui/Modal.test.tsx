@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { Modal, ModalFooter } from '../../../../renderer/components/ui/Modal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -57,6 +58,59 @@ describe('Modal', () => {
 		const card = screen.getByText('Modal body').closest('[role="dialog"] > div');
 		expect(card).toHaveStyle({ maxHeight: '70vh' });
 		expect((card as HTMLElement).style.width).toContain('450px');
+	});
+
+	describe('fitContentHeight', () => {
+		const cardOf = () =>
+			document.querySelector('[data-modal-resize-key="shared-modal-test"]') as HTMLElement;
+
+		it('lets the content set the height and holds the default height as the cap', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('400px');
+			expect(card.style.width).toBe('500px');
+		});
+
+		it('treats a saved height as the cap, never as a fixed height', () => {
+			useSettingsStore.setState({
+				modalSizes: { 'shared-modal-test': { width: 520, height: 450 } },
+			});
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('450px');
+		});
+
+		it('drags the cap from the height on screen and saves it', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 600 } });
+			const card = cardOf();
+			// The content is shorter than the cap.
+			Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 380 });
+
+			fireEvent.mouseDown(screen.getByTestId('modal-resize-handle-s'), { clientX: 0, clientY: 0 });
+			// A centered card moves both edges: 20px of pointer is 40px of height.
+			fireEvent.mouseMove(document, { clientX: 0, clientY: -20 });
+
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('340px');
+
+			fireEvent.mouseUp(document);
+			// The click a browser synthesizes after the drag, which the drag swallows.
+			fireEvent.click(document.body);
+			expect(useSettingsStore.getState().modalSizes['shared-modal-test']).toEqual({
+				width: 500,
+				height: 340,
+			});
+		});
+
+		it('keeps a fixed height without it', () => {
+			renderModal({ defaultSize: { width: 500, height: 400 } });
+
+			expect(cardOf().style.height).toBe('400px');
+		});
 	});
 
 	it('keeps close button behavior unchanged', () => {
@@ -391,7 +445,10 @@ describe('Modal', () => {
 			const button = screen.getByRole('button', { name: 'Remove' });
 
 			expect(button.className).toContain('text-sm');
-			expect(button).toHaveStyle({ backgroundColor: mockTheme.colors.error });
+			expect(button).toHaveStyle({
+				backgroundColor: mockTheme.colors.error,
+				color: getStatusForeground(mockTheme.colors, 'error'),
+			});
 		});
 
 		it('tightens the vertical padding to match', () => {

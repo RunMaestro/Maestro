@@ -830,6 +830,66 @@ describe('WsRoute', () => {
 			expect(autoRunMsgs).toHaveLength(2); // Only running sessions
 			expect(autoRunMsgs.map((m: any) => m.sessionId)).toEqual(['session-1', 'session-2']);
 		});
+
+		it('strips heavy fields from legacy initial sessions_list and trims >32 KiB autorun_state payloads (UF-5)', () => {
+			(callbacks.getSessions as any).mockReturnValue([
+				{
+					id: 'session-heavy',
+					name: 'Heavy Session',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai',
+					cwd: '/test/project',
+					groupId: null,
+					aiLogs: [{ text: 'huge'.repeat(1000) }],
+					shellLogs: [{ text: 'shell'.repeat(1000) }],
+					snoozedTabs: [{ id: 'snoozed' }],
+					autoRunState: { huge: true },
+					aiTabs: [{ id: 'tab-1', name: 'Tab 1', logs: [{ text: 'tab-log' }] }],
+				},
+			]);
+			(callbacks.getAutoRunStates as any).mockReturnValue(
+				new Map([
+					[
+						'session-heavy',
+						{
+							isRunning: true,
+							totalTasks: 10,
+							completedTasks: 4,
+							currentTaskIndex: 4,
+							documents: Array.from({ length: 1500 }, (_, i) => `doc-${i}-${'x'.repeat(25)}.md`),
+						},
+					],
+				])
+			);
+
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`)!;
+			const connection = createMockConnection();
+			route.handler(connection, createMockRequest());
+
+			const sentMessages = (connection.send as any).mock.calls.map((call: any[]) =>
+				JSON.parse(call[0])
+			);
+			const sessionsMsg = sentMessages.find((m: any) => m.type === 'sessions_list');
+			expect(sessionsMsg.sessions[0].aiLogs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].shellLogs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].snoozedTabs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].autoRunState).toBeUndefined();
+			expect(sessionsMsg.sessions[0].aiTabs[0].logs).toBeUndefined();
+
+			const autoRunRaw = (connection.send as any).mock.calls.find(
+				(call: any[]) => JSON.parse(call[0]).type === 'autorun_state'
+			)[0];
+			expect(Buffer.byteLength(autoRunRaw)).toBeLessThan(32 * 1024);
+			const autoRunMsg = JSON.parse(autoRunRaw);
+			expect(autoRunMsg.state).toMatchObject({
+				isRunning: true,
+				totalTasks: 10,
+				completedTasks: 4,
+				currentTaskIndex: 4,
+			});
+			expect(autoRunMsg.state.documents).toBeUndefined();
+		});
 	});
 });
 

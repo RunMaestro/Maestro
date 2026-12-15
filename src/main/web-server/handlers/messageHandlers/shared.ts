@@ -176,6 +176,8 @@ export interface DomainCommandSpec<
 	logLine: (request: TReq) => string;
 	/** Optional session ID to verify exists via `getSessionDetail` before forwarding. */
 	getSessionId?: (request: TReq) => string | undefined;
+	/** A machine-readable `code` on the unknown-session reply, for a caller that branches on it. */
+	sessionNotFoundCode?: string;
 	/** Optional handler name to report unexpected rejections to Sentry. */
 	captureHandler?: string;
 }
@@ -205,7 +207,11 @@ export function createDomainCommandHandler<
 
 		const sessionId = spec.getSessionId?.(request);
 		if (sessionId && !getSessionMetadata(ctx, sessionId)) {
-			sendResult({ success: false, error: `Session not found: ${sessionId}` });
+			sendResult({
+				success: false,
+				error: `Session not found: ${sessionId}`,
+				...(spec.sessionNotFoundCode ? { code: spec.sessionNotFoundCode } : {}),
+			});
 			return;
 		}
 

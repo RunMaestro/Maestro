@@ -108,6 +108,7 @@ import {
 } from '../utils/executionQueue';
 import { logger } from '../utils/logger';
 import { queuedItemNamingText, requestTabAutoNameForMessage } from '../services/tabAutoNaming';
+import { broadcastUserInput } from '../services/userInputBroadcast';
 import { admitGrokNativeCommand, getGrokSlashCommandRefusal } from '../slashCommands';
 import type { GrokAcpNativeCommandIntent } from '../../shared/maestro-lib/grok/acp-turn';
 import {
@@ -944,11 +945,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						};
 					});
 				}
-				const transcriptBoundaryId = getSession(sessionId)
+				const boundaryEntry = getSession(sessionId)
 					?.aiTabs.find((tab) => tab.id === targetTab.id)
 					?.logs.slice()
 					.reverse()
-					.find((log) => log.source === 'user' && log.queuedItemId === item.id)?.id;
+					.find((log) => log.source === 'user' && log.queuedItemId === item.id);
+				const transcriptBoundaryId = boundaryEntry?.id;
 				if (managedQueue) {
 					await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 					if (!item.crossAgentMention) {
@@ -956,6 +958,19 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						await flushSessionTranscriptNow(sessionId, targetTab.id, transcriptBoundaryId);
 					}
 					if (deps.isCancelled?.()) return false;
+				}
+				// The message starts its turn now: this host's other windows and its Federation clients
+				// draw it at once, as a composer send is announced, not when the answer comes back.
+				if (boundaryEntry) {
+					broadcastUserInput(
+						{
+							sessionId,
+							tabId: targetTab.id,
+							inputMode: 'ai',
+							entry: { ...boundaryEntry, source: 'user' },
+						},
+						'[processQueuedItem] Failed to broadcast user input:'
+					);
 				}
 				const spawnResult = await window.maestro.process.spawn({
 					transcriptBoundaryId,

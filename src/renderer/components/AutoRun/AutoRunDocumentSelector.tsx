@@ -16,6 +16,7 @@ import {
 	Search,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
 import { getExplorerFileIcon } from '../../utils/theme';
 import { fuzzyMatchWithScore } from '../../utils/search';
@@ -324,7 +325,8 @@ export const AutoRunDocumentSelector = forwardRef<
 			className={`shrink-0 inline-grid justify-items-center tabular-nums text-xs px-1.5 py-0.5 rounded ${extraClass}`.trim()}
 			style={{
 				backgroundColor: stats.pct === 100 ? theme.colors.success : theme.colors.accentDim,
-				color: stats.pct === 100 ? '#000' : theme.colors.textDim,
+				color:
+					stats.pct === 100 ? getStatusForeground(theme.colors, 'success') : theme.colors.textDim,
 			}}
 		>
 			<span className="col-start-1 row-start-1">{formatTaskBadgeLabel(stats)}</span>

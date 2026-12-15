@@ -175,6 +175,9 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
 	},
+	// Unbound by default: no chord was asked for, and every free one near the
+	// queue shortcuts is taken. Bind it in Settings -> Shortcuts.
+	sendAllDrafts: { id: 'sendAllDrafts', label: 'Send All Draft Messages', keys: [] },
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
 		label: 'Edit Last Queued Message',
@@ -226,18 +229,28 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Maestro Cue',
 		keys: ['Alt', 'q'],
 	},
-	// S for Safety. Opt+Cmd+Shift+S avoids bare Opt+letter text entry on macOS
-	// and avoids Cmd+Shift+S (Toggle Tab Star) and Opt+Cmd+S (Snooze Tab).
-	openCueSafety: {
-		id: 'openCueSafety',
-		label: 'Maestro Cue Safety & Overrides',
-		keys: ['Alt', 'Meta', 'Shift', 's'],
-	},
 	// Ctrl+Cmd, not Opt+Cmd: Opt+Cmd+H is the macOS "Hide Others" chord.
 	computerHistory: {
 		id: 'computerHistory',
 		label: 'Computer History',
 		keys: ['Control', 'Meta', 'h'],
+	},
+	// Ctrl+Cmd+C for Crew HQ (Alt+Meta+C belongs to Concerto). Matched strictly
+	// via isPaneShortcut so plain Cmd+C / Ctrl+C copy is never intercepted.
+	openCrew: {
+		id: 'openCrew',
+		label: 'Crew: Open Crew HQ',
+		keys: ['Control', 'Meta', 'c'],
+	},
+	openCrewDossiers: {
+		id: 'openCrewDossiers',
+		label: 'Crew: Open Team Dossiers',
+		keys: [],
+	},
+	toggleCrewFloating: {
+		id: 'toggleCrewFloating',
+		label: 'Crew: Dock / Float Live Stage',
+		keys: [],
 	},
 	// Opt+Cmd, not a bare Opt: on macOS a plain Opt+letter is a TEXT-ENTRY combo
 	// (Opt+C types "ç", Opt+U starts a dead-key umlaut), so it lands as a

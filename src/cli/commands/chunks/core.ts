@@ -15,6 +15,7 @@ export { listPlaybooks } from '../list-playbooks';
 export { listSessions } from '../list-sessions';
 export { listSshRemotes } from '../list-ssh-remotes';
 export { listModels } from '../list-models';
+export { listProviders } from '../list-providers';
 export { listTerminals } from '../list-terminals';
 export { openFile } from '../open-file';
 export { openVisualization } from '../open-visualization';

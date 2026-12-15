@@ -115,6 +115,7 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'throughputGauge',
 			'dataview',
 			'promptLinks',
+			'crew',
 			'recall',
 			'studio',
 			'ompWorkbench',

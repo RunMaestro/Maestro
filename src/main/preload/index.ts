@@ -24,6 +24,7 @@ import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
 import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
+import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
 import { createCurtainsApi } from './curtains';
 import {
@@ -161,6 +162,9 @@ export function createMaestroApi() {
 
 		// Dataview API (DQL queries, index status and rebuild, change push)
 		dataview: createDataviewApi(),
+
+		// Maestro Crew API (first-party Encore plugin: live UML, dossiers, highlights, banter, setup)
+		crew: createCrewApi(),
 
 		// Prompt Links API (maestro://run/<token> - desktop-only)
 		promptLinks: createPromptLinksApi(),
@@ -386,6 +390,8 @@ export {
 	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
+	// Maestro Crew
+	createCrewApi,
 	// Prompt Links
 	createPromptLinksApi,
 	// Curtains
@@ -830,6 +836,10 @@ export type {
 	// From codexVisualization
 	CodexVisualizationApi,
 } from './codexVisualization';
+export type {
+	// From crew
+	CrewApi,
+} from './crew';
 export type {
 	// From terminalScrollback
 	TerminalScrollbackApi,

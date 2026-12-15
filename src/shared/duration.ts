@@ -202,6 +202,24 @@ export function formatDurationHuman(ms: number): string {
 }
 
 /**
+ * Format cumulative time for display: "45s", "5m 30s", "2h 15m", "3d 2h 15m",
+ * "1y 35d".
+ *
+ * Weeks and months are left off the ladder on purpose - a day count is the unit
+ * badge thresholds are expressed in, so the number here should stay comparable
+ * to the next milestone. Once a full day is on the clock the minutes still show,
+ * because watching them climb is the point of the badge.
+ */
+export function formatCumulativeTime(timeMs: number): string {
+	const withinDayRange = timeMs >= DURATION_MS.day && timeMs < DURATION_MS.year;
+	return humanizeDuration(timeMs, {
+		units: ['year', 'day', 'hour', 'minute', 'second'],
+		maxUnits: withinDayRange ? 3 : 2,
+		keepZeroUnits: true,
+	});
+}
+
+/**
  * Like `formatDurationHuman` but drops the seconds segment once the span
  * reaches a minute: `"45s"`, `"5m"`, `"2h 15m"`. For summary lines where
  * second-level precision is noise.

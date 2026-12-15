@@ -339,6 +339,17 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('sends the Control Mode the caller chose', async () => {
+			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
+			await client.agents.create({
+				name: 'A',
+				provider: 'hermes',
+				cwd: '/x',
+				harnessControlMode: 'native',
+			});
+			expect(bridge.sent('create_session')[0]).toMatchObject({ harnessControlMode: 'native' });
+		});
+
 		it('omits provenance and empty env when there is nothing to describe', async () => {
 			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
 			await client.agents.create({ name: 'A', provider: 'claude-code', cwd: '/x', env: { B: '' } });
@@ -2160,6 +2171,57 @@ describe('createWsMaestroClient', () => {
 				await vi.waitFor(() => expect(types()).toContain('tab.updated'));
 				let tabs = await client.tabs.list(A1);
 				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+				bridge.pushBridgeEvent('process:exit', PID, 0, null);
+				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+			});
+
+			// #2358: a desktop host stores every tab idle, and pushes those stored records mid-turn
+			// (a usage or name write). The turn still running here keeps its tab busy until it ends.
+			it('keeps a running turn busy through the stored records a desktop host pushes mid-turn', async () => {
+				bridge.pushBridgeEvent('process:data', PID, 'x');
+				await vi.waitFor(() => expect(types()).toContain('tab.updated'));
+
+				const stored = agentRecord(A1, { name: 'Renamed mid-turn' });
+				bridge.pushBridgeEvent('sessions:lifecycleSync', {
+					added: [],
+					updated: [stored],
+					removedIds: [],
+				});
+				await vi.waitFor(() =>
+					expect(events).toContainEqual(
+						expect.objectContaining({
+							type: 'agent.updated',
+							agent: expect.objectContaining({ name: 'Renamed mid-turn' }),
+						})
+					)
+				);
+				let tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
+				// A full read (here, for an agent the host just announced) folds the same stored records.
+				agents = [stored, agentRecord('a2'), agentRecord('a3')];
+				bridge.push({ type: 'session_added', session: { id: 'a3', name: 'Agent a3' } });
+				await vi.waitFor(() => expect(types()).toContain('agent.added'));
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
+				// `agents.get()` (and the reconcile poll) folds a `get_sessions` projection whose tab
+				// states come from the same stored records, so it reads the running tab idle too.
+				bridge.typed.set('get_sessions', () => ({
+					type: 'sessions_list',
+					sessions: [
+						{ id: A1, state: 'busy', aiTabs: [{ id: A1_TAB, state: 'idle' }] },
+						{ id: 'a2', state: 'idle' },
+						{ id: 'a3', state: 'idle' },
+					],
+				}));
+				const got = await client.agents.get(A1);
+				expect(got.ok && got.value.aiTabs?.[0].state).toBe('busy');
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
 				bridge.pushBridgeEvent('process:exit', PID, 0, null);
 				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
 				tabs = await client.tabs.list(A1);

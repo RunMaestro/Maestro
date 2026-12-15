@@ -151,6 +151,7 @@ import {
 	consumeDocumentChatPanelRequest,
 } from '../../services/documentChatPanel';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { DEFAULT_LINES_PER_PAGE } from './textFast/pagination';
 import { ContextMenu, ContextMenuItem } from '../ui/ContextMenu';
 
 /**
@@ -160,6 +161,32 @@ import { ContextMenu, ContextMenuItem } from '../ui/ContextMenu';
  * clamped to whatever the height is at that instant. This is the hard stop, so
  * a file that never reaches its saved offset cannot leave an observer running.
  */
+/**
+ * Map a vertical offset within a `TextPreviewFast` page element to a 1-based
+ * source line number. Every virtual page is given the full `linesPerPage`
+ * height even on a short final page, so per-line height is derived from
+ * `pageHeightPx / linesPerPage` rather than `pageHeightPx / lineSpan`, then
+ * clamped to `[pageStartLine, pageEndLine]`.
+ */
+export function resolveTextFastGutterLine(
+	pageStartLine: number,
+	pageEndLine: number,
+	offsetY: number,
+	pageHeightPx: number,
+	linesPerPage: number = DEFAULT_LINES_PER_PAGE
+): number {
+	const lineSpan =
+		Number.isInteger(pageEndLine) && pageEndLine >= pageStartLine
+			? pageEndLine - pageStartLine + 1
+			: 1;
+	if (pageHeightPx <= 0 || linesPerPage <= 0 || lineSpan <= 1) {
+		return pageStartLine;
+	}
+	const lineHeightPx = pageHeightPx / linesPerPage;
+	const lineIdx = Math.max(0, Math.min(lineSpan - 1, Math.floor(offsetY / lineHeightPx)));
+	return pageStartLine + lineIdx;
+}
+
 const SCROLL_RESTORE_SETTLE_MS = 2000;
 
 // Lazy-loaded large-file markdown renderer. Keeping it out of the main bundle
@@ -780,8 +807,11 @@ export const FilePreview = React.memo(
 			if (!file?.content || isImage || isBinary) return 'rich' as const;
 			const bytes = file.content.length;
 			const { lines, maxLineLength } = scanLineStats(file.content);
-			return pickPreviewTier(bytes, lines, maxLineLength, isMarkdown);
-		}, [file?.path, file?.content, isImage, isBinary, isMarkdown]);
+			return pickPreviewTier(bytes, lines, maxLineLength, {
+				isMarkdown,
+				isCode: !isMarkdown && !isDataViewer && !isReadableText,
+			});
+		}, [file?.path, file?.content, isImage, isBinary, isMarkdown, isDataViewer, isReadableText]);
 
 		// Effective tier respects the user's per-tab override, falling back to
 		// the auto-picked tier. The PreviewTierChip in the header lets the user
@@ -1535,7 +1565,7 @@ export const FilePreview = React.memo(
 			// Rich markdown renders into markdownContainerRef inside contentRef;
 			// rehypeSourceLine tags each block so we can map render ⇄ source line.
 			if (isMarkdown) return 'markdown-dom';
-			if (isReadableText && previewTier === 'fast') return 'text-fast';
+			if (previewTier === 'fast' && !isImage && !isBinary) return 'text-fast';
 			if (isReadableText) return 'text-dom';
 			return null;
 		};
@@ -1610,6 +1640,57 @@ export const FilePreview = React.memo(
 					where = { source: 'tagged', container: markdownContainerRef.current };
 				} else if (sync === 'text-dom') {
 					where = { source: 'text', container: markdownContainerRef.current };
+				} else if (sync === 'text-fast') {
+					const pageEl = (
+						target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement
+					)?.closest<HTMLElement>('[data-source-line]');
+					if (pageEl) {
+						const pageStartLine = Number(pageEl.getAttribute('data-source-line'));
+						const pageEndLine = Number(pageEl.getAttribute('data-source-line-end'));
+						if (Number.isInteger(pageStartLine) && pageStartLine >= 1) {
+							const pageContent = pageEl.querySelector<HTMLElement>('.text-fast-content');
+							const relativeSpan =
+								pageContent && pageContent.contains(target)
+									? previewLinesAtPoint('text', pageContent, target, e.clientX, e.clientY)
+									: null;
+							if (relativeSpan) {
+								const startLine = pageStartLine + relativeSpan.startLine - 1;
+								const endLine = pageStartLine + relativeSpan.endLine - 1;
+								e.preventDefault();
+								setLineCtxMenu({
+									lineNumber: startLine,
+									endLine:
+										Number.isInteger(pageEndLine) && pageEndLine >= startLine
+											? Math.min(endLine, pageEndLine)
+											: endLine,
+									x: e.clientX,
+									y: e.clientY,
+								});
+								return;
+							}
+							const rect = pageEl.getBoundingClientRect();
+							const parsedLinesPerPage = Number(pageEl.getAttribute('data-lines-per-page'));
+							const linesPerPage =
+								Number.isInteger(parsedLinesPerPage) && parsedLinesPerPage > 0
+									? parsedLinesPerPage
+									: DEFAULT_LINES_PER_PAGE;
+							const lineNumber = resolveTextFastGutterLine(
+								pageStartLine,
+								pageEndLine,
+								e.clientY - rect.top,
+								rect.height,
+								linesPerPage
+							);
+							e.preventDefault();
+							setLineCtxMenu({
+								lineNumber,
+								endLine: lineNumber,
+								x: e.clientX,
+								y: e.clientY,
+							});
+							return;
+						}
+					}
 				}
 			}
 			if (!where) return;

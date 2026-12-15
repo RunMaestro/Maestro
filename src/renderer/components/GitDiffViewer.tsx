@@ -1,9 +1,18 @@
-import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback, memo, lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import { Diff, Hunk, getChangeKey } from 'react-diff-view';
 import type { EventMap, RenderGutter } from 'react-diff-view';
-import { Plus, Minus, ImageIcon, Columns2, AlignJustify, MessageSquarePlus } from 'lucide-react';
+import {
+	Plus,
+	Minus,
+	ImageIcon,
+	Columns2,
+	AlignJustify,
+	MessageSquarePlus,
+	Compass,
+} from 'lucide-react';
 import type { Theme } from '../types';
+import type { CrewDiffAttributionMap } from '../../shared/crew/types';
 import { parseGitDiff, getFileName, getDiffStats } from '../utils/gitDiffParser';
 import { getBasename } from '../../shared/formatters';
 import { revealActiveProps, useRevealActiveItem } from '../hooks/ui/useRevealActiveItem';
@@ -44,6 +53,17 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import 'react-diff-view/style/index.css';
 
 export type GitDiffViewType = 'unified' | 'split';
+
+const LazyCrewDiffAttributionPill = lazy(() =>
+	import('./Crew/CrewDiffAttributionPill').then((m) => ({
+		default: m.CrewDiffAttributionPill,
+	}))
+);
+const LazyCrewDiffAttributionLoader = lazy(() =>
+	import('./Crew/CrewDiffAttributionPill').then((m) => ({
+		default: m.CrewDiffAttributionLoader,
+	}))
+);
 
 const VIEW_TYPE_STORAGE_KEY = 'maestro.gitDiffViewer.viewType';
 
@@ -141,6 +161,12 @@ interface GitDiffViewerProps {
 	 * modal so it captures Escape and focus correctly.
 	 */
 	priority?: number;
+	/** Optional preloaded Crew diff attribution map (used in tests or pre-fetched views). */
+	crewAttributionMap?: CrewDiffAttributionMap | null;
+	/** Optional override callback when jumping from an attribution pill to a persona Dossier. */
+	onOpenCrewDossier?: (personaId: string) => void;
+	/** Optional override callback when jumping from an attribution pill to a FlashMob board post. */
+	onJumpToCrewBoardPost?: (flashmobSlug: string, postNumber: number | null) => void;
 }
 
 /** The comment box currently open, if any. `id` is set when editing a saved comment. */
@@ -175,6 +201,9 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	pinnedSshRemoteId,
 	enableReview = false,
 	onOpenFile,
+	crewAttributionMap: externalAttributionMap,
+	onOpenCrewDossier,
+	onJumpToCrewBoardPost,
 	workingTree = false,
 }: GitDiffViewerProps) {
 	// Name the agent whose repo this is. Subscribe to the name alone, never the
@@ -188,6 +217,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
+	const [crewOverlayEnabled, setCrewOverlayEnabled] = useState(() =>
+		Boolean(externalAttributionMap)
+	);
+	const [fetchedAttributionState, setFetchedAttributionState] = useState<{
+		key: string;
+		map: CrewDiffAttributionMap;
+	} | null>(null);
 	// Studio stacks every changed file in one scrolling column (StudioDiffStack)
 	// instead of one file per tab.
 	const studio = useSettingsStore(selectStudioEnabled);
@@ -237,6 +274,23 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	});
 	const sshRemoteId =
 		pinnedSshRemoteId !== undefined ? (pinnedSshRemoteId ?? undefined) : sessionSshRemoteId;
+	const isSshDiff = Boolean(sshRemoteId);
+	const showCrewAttribution = crewEnabled && !isSshDiff;
+	const attributionFiles = useMemo(
+		() => (showCrewAttribution ? parsedFiles.map((f) => f.newPath).filter(Boolean) : []),
+		[showCrewAttribution, parsedFiles]
+	);
+	const attributionRequestKey = useMemo(
+		() =>
+			showCrewAttribution
+				? `${cwd}\0${sshRemoteId ?? ''}\0${liveDiffText}\0${attributionFiles.join('\0')}`
+				: '',
+		[showCrewAttribution, cwd, sshRemoteId, liveDiffText, attributionFiles]
+	);
+	const effectiveAttributionMap = showCrewAttribution
+		? (externalAttributionMap ??
+			(fetchedAttributionState?.key === attributionRequestKey ? fetchedAttributionState.map : null))
+		: null;
 	const reviewKey = diffReviewKey(cwd, sshRemoteId);
 	const comments = useDiffReviewStore(selectReviewComments(reviewKey));
 	// Comments whose lines changed since they were written: kept in the tray,
@@ -947,30 +1001,51 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			}
 			headerActions={
 				hasFiles ? (
-					/* Layout toggle hidden on narrow viewports - unified is the only
-					   practical view at small widths. */
-					<button
-						onClick={() => setViewType((v) => (v === 'unified' ? 'split' : 'unified'))}
-						className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{
-							color: theme.colors.textDim,
-							border: `1px solid ${theme.colors.border}`,
-						}}
-						aria-label={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
-						title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
-					>
-						{viewType === 'unified' ? (
-							<>
-								<Columns2 className="w-3.5 h-3.5" />
-								Side-by-side
-							</>
-						) : (
-							<>
-								<AlignJustify className="w-3.5 h-3.5" />
-								Unified
-							</>
+					<>
+						{showCrewAttribution && (
+							<button
+								type="button"
+								onClick={() => setCrewOverlayEnabled((v) => !v)}
+								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs border transition-colors cursor-pointer"
+								style={{
+									backgroundColor: crewOverlayEnabled
+										? theme.colors.accent
+										: theme.colors.bgActivity,
+									borderColor: crewOverlayEnabled ? theme.colors.accent : theme.colors.border,
+									color: crewOverlayEnabled ? theme.colors.accentForeground : theme.colors.textMain,
+								}}
+								aria-pressed={crewOverlayEnabled}
+								data-testid="git-diff-crew-attribution-toggle"
+							>
+								<Compass className="w-3.5 h-3.5" aria-hidden="true" />
+								<span className="hidden sm:inline">Crew Attribution</span>
+							</button>
 						)}
-					</button>
+						{/* Layout toggle hidden on narrow viewports - unified is the only
+						   practical view at small widths. */}
+						<button
+							onClick={() => setViewType((v) => (v === 'unified' ? 'split' : 'unified'))}
+							className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+							style={{
+								color: theme.colors.textDim,
+								border: `1px solid ${theme.colors.border}`,
+							}}
+							aria-label={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
+							title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
+						>
+							{viewType === 'unified' ? (
+								<>
+									<Columns2 className="w-3.5 h-3.5" />
+									Side-by-side
+								</>
+							) : (
+								<>
+									<AlignJustify className="w-3.5 h-3.5" />
+									Unified
+								</>
+							)}
+						</button>
+					</>
 				) : undefined
 			}
 			headerClassName={hasFiles ? 'gap-2 px-3 sm:px-6 py-3 sm:py-4' : 'px-6 py-4'}
@@ -1160,25 +1235,80 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							<div className="font-mono text-sm">
 								<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
 								{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
+								{showCrewAttribution && crewOverlayEnabled && !externalAttributionMap && (
+									<Suspense fallback={null}>
+										<LazyCrewDiffAttributionLoader
+											cwd={cwd}
+											files={attributionFiles}
+											requestKey={attributionRequestKey}
+											onAttributionStateChange={setFetchedAttributionState}
+										/>
+									</Suspense>
+								)}
 								{activeFile.parsedDiff.map((file, fileIndex) => (
 									<div key={fileIndex} data-diff-file>
-										{/* File header (click to open the file as a preview tab) */}
-										<GitFilePathHeader
-											theme={theme}
-											className="mb-4"
-											onOpen={
-												onOpenFile && !activeFile.isDeletedFile
-													? () => openFileInPreview(activeFile.newPath)
-													: undefined
-											}
-											title={
-												activeFile.isDeletedFile
-													? undefined
-													: `Open ${activeFile.newPath} in a preview tab`
-											}
-										>
-											{file.oldPath} → {file.newPath}
-										</GitFilePathHeader>
+										{showCrewAttribution ? (
+											/* File header + sibling Crew Attribution pill (no nested buttons, 0px CLS) */
+											<div
+												className="flex items-center justify-between gap-2 mb-4 rounded"
+												style={{ backgroundColor: theme.colors.bgActivity }}
+												data-testid="git-diff-file-header-bar"
+											>
+												<GitFilePathHeader
+													theme={theme}
+													className="flex-1 min-w-0"
+													onOpen={
+														onOpenFile && !activeFile.isDeletedFile
+															? () => openFileInPreview(activeFile.newPath)
+															: undefined
+													}
+													title={
+														activeFile.isDeletedFile
+															? undefined
+															: `Open ${activeFile.newPath} in a preview tab`
+													}
+												>
+													{file.oldPath} → {file.newPath}
+												</GitFilePathHeader>
+
+												{crewOverlayEnabled && (
+													<Suspense fallback={null}>
+														<LazyCrewDiffAttributionPill
+															theme={theme}
+															colorBlindMode={Boolean(colorBlindMode)}
+															attribution={
+																effectiveAttributionMap?.files[activeFile.newPath] ??
+																effectiveAttributionMap?.files[
+																	activeFile.newPath.replace(/^\.\//, '')
+																] ??
+																null
+															}
+															onOpenDossier={onOpenCrewDossier}
+															onJumpToBoardPost={onJumpToCrewBoardPost}
+															enableDefaultNavigation
+														/>
+													</Suspense>
+												)}
+											</div>
+										) : (
+											/* File header (click to open the file as a preview tab) */
+											<GitFilePathHeader
+												theme={theme}
+												className="mb-4"
+												onOpen={
+													onOpenFile && !activeFile.isDeletedFile
+														? () => openFileInPreview(activeFile.newPath)
+														: undefined
+												}
+												title={
+													activeFile.isDeletedFile
+														? undefined
+														: `Open ${activeFile.newPath} in a preview tab`
+												}
+											>
+												{file.oldPath} → {file.newPath}
+											</GitFilePathHeader>
+										)}
 
 										{/* Render each hunk */}
 										<Diff

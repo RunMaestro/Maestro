@@ -1663,3 +1663,26 @@ export function staleTierModels(
 	}
 	return stale;
 }
+
+/**
+ * The agent's chat model, as a helper turn (a summary, a tab name) may inherit it
+ * when the provider has no cheap tier. Without it such a turn falls to the
+ * provider's own default (for Codex, the model in config.toml), which the account
+ * may refuse. Inherited only when the turn runs on the agent's own provider (a
+ * mapped provider of another kind would not know the name) and the Model Map
+ * names no model for these turns (a named one always wins). Callers apply it
+ * as `cheap.model ?? helperTurnChatModel(...)`.
+ */
+export function helperTurnChatModel(options: {
+	/** The model the agent's chat turns run on: the tab's, then the agent's. */
+	chatModel: string | undefined;
+	/** The agent's own provider. */
+	agentType: string;
+	/** The provider the helper turn runs on (the Model Map's, or the agent's own). */
+	effectiveAgentType: string;
+	/** The model the Model Map names for this turn, if any. */
+	utilityModelId: string | null | undefined;
+}): string | undefined {
+	if (options.effectiveAgentType !== options.agentType || options.utilityModelId) return undefined;
+	return options.chatModel?.trim() || undefined;
+}

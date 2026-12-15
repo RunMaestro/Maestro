@@ -9,6 +9,7 @@ import { subscribeIpc } from './ipc-helpers';
 import type { GlobalHotkeyStatus } from '../../shared/global-hotkeys';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
+import type { AppDiagnostics } from '../../shared/appDiagnostics';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
 
 /**
@@ -190,6 +191,8 @@ export function createUpdatesApi() {
  */
 export function createAppApi() {
 	return {
+		/** Version, build commit, OS and architecture, for a bug report. */
+		getDiagnostics: (): Promise<AppDiagnostics> => ipcRenderer.invoke('app:getDiagnostics'),
 		onQuitConfirmationRequest: (callback: () => void) =>
 			subscribeIpc('app:requestQuitConfirmation', () => callback()),
 		confirmQuit: () => {
@@ -205,6 +208,14 @@ export function createAppApi() {
 		 */
 		quitConfirmationPending: () => {
 			ipcRenderer.send('app:quitConfirmationPending');
+		},
+		/**
+		 * Tell the main process the renderer is saving sessions before confirming quit.
+		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
+		 * while a crashed renderer still lets the app quit.
+		 */
+		quitSavePending: () => {
+			ipcRenderer.send('app:quitSavePending');
 		},
 		/**
 		 * Listen for system resume event (after sleep/suspend)

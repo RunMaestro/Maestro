@@ -1,9 +1,10 @@
 /**
  * Declarative domain-command WebSocket handlers.
  *
- * Consolidates the 9 validated single-verb command forwarders (snooze, closed tabs,
- * recall, message pins, account switching, auto-run steering, diff review, windows,
- * and throughput gauge) built on `createDomainCommandHandler`.
+ * Consolidates the validated single-verb command forwarders (snooze, closed tabs,
+ * recall, message pins, drafts, chat shell commands, account switching, auto-run
+ * steering, diff review, windows, and throughput gauge) built on
+ * `createDomainCommandHandler`.
  */
 
 import { parseAccountCommandRequest } from '../../../../shared/agentAccountCommands';
@@ -11,6 +12,8 @@ import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringC
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
+import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
+import { parseChatShellCommandRequest } from '../../../../shared/chatShellCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
 import {
 	MESSAGE_DELETE_COMMAND,
@@ -84,6 +87,33 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received delete_message: session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	// `maestro-cli drafts`. The drafts live in the renderer, so this hop only validates:
+	// a `send` that lost its tab ids must fail, never become "send all".
+	draft_command: createDomainCommandHandler({
+		resultType: 'draft_command_result',
+		parse: parseDraftCommandRequest,
+		callbackKey: 'draftCommand',
+		notConfiguredError: 'Drafts are not configured',
+		errorLabel: 'Draft',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received draft_command: action=${request.action}, session=${request.sessionId ?? 'all'}, tabs=${request.all ? 'all' : (request.tabIds?.length ?? 0)}`,
+	}),
+
+	// `maestro-cli dispatch --shell` / `shell`. Command text can carry secrets (tokens in
+	// flags, env assignments), so only its length is logged.
+	chat_shell_command: createDomainCommandHandler({
+		resultType: 'chat_shell_command_result',
+		parse: parseChatShellCommandRequest,
+		callbackKey: 'chatShellCommand',
+		notConfiguredError: 'Chat shell commands are not configured',
+		errorLabel: 'Shell',
+		getSessionId: (request) => request.sessionId,
+		sessionNotFoundCode: 'SESSION_NOT_FOUND',
+		logLine: (request) =>
+			`[Web] Received chat_shell_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId ?? 'active'}, commandLength=${request.command?.length ?? 0}`,
 	}),
 
 	account_command: createDomainCommandHandler({

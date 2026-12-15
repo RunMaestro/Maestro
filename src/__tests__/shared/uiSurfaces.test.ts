@@ -178,6 +178,13 @@ describe('resolveUiSurfaceTab', () => {
 		const about = resolveUiSurface('about')!;
 		expect(resolveUiSurfaceTab(about, 'anything')).toBeNull();
 	});
+
+	it('includes the models tab on the crew surface for `maestro-cli open crew --tab models`', () => {
+		const crew = resolveUiSurface('crew')!;
+		expect(surfaceTabIds(crew)).toContain('models');
+		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
+		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
+	});
 });
 
 describe('sub-tabs', () => {

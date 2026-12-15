@@ -69,6 +69,8 @@ export interface ConversationConfig extends Pick<
 	harnessControlMode?: HarnessControlMode;
 	/** Extra folders granted on the Directory screen ("Add Different Folder") */
 	additionalDirectories?: AdditionalDirectory[];
+	/** Whether to tailor discovery for a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -220,6 +222,7 @@ class ConversationManager {
 			agentPath: config.directoryPath,
 			existingDocs: config.existingDocs,
 			additionalDirectories,
+			crewCompatible: config.crewCompatible,
 		});
 
 		this.session = {

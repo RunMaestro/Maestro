@@ -13,6 +13,8 @@ import {
 	scanLineStats,
 	FAST_TIER_BYTES,
 	FAST_TIER_LINES,
+	CODE_FAST_TIER_BYTES,
+	CODE_FAST_TIER_LINES,
 	GIANT_TIER_BYTES,
 	GIANT_TIER_LINES,
 	LINE_LENGTH_GIANT_THRESHOLD,
@@ -420,6 +422,47 @@ describe('filePreviewUtils', () => {
 				expect(pickPreviewTier(500_000, 1, LINE_LENGTH_GIANT_THRESHOLD + 1, true)).toBe('fast');
 			});
 		});
+
+		describe('code-specific fast tier thresholds', () => {
+			it('routes a 205 KB TypeScript file to fast when isCode is true', () => {
+				expect(pickPreviewTier(205 * 1024, 5_000, 120, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(205 * 1024, 500, 120, { isCode: true })).toBe('fast');
+			});
+
+			it('keeps a 40 KB code file under 1,200 lines in rich tier', () => {
+				expect(pickPreviewTier(40 * 1024, 800, 120, { isCode: true })).toBe('rich');
+				expect(
+					pickPreviewTier(CODE_FAST_TIER_BYTES, CODE_FAST_TIER_LINES, 120, { isCode: true })
+				).toBe('rich');
+			});
+
+			it('escalates code files exceeding CODE_FAST_TIER_BYTES or CODE_FAST_TIER_LINES to fast', () => {
+				expect(pickPreviewTier(CODE_FAST_TIER_BYTES + 1, 100, 80, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(10_000, CODE_FAST_TIER_LINES + 1, 80, { isCode: true })).toBe(
+					'fast'
+				);
+			});
+
+			it('supports positional 5th argument options for backward compatibility', () => {
+				expect(pickPreviewTier(60 * 1024, 400, 80, false, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(60 * 1024, 400, 80, false, { isCode: false })).toBe('rich');
+			});
+
+			it('preserves markdown thresholds (256 KB / 5,000 lines) even when isMarkdown is true', () => {
+				expect(pickPreviewTier(205 * 1024, 2_000, 120, { isMarkdown: true })).toBe('rich');
+				expect(pickPreviewTier(205 * 1024, 2_000, 120, { isMarkdown: true, isCode: true })).toBe(
+					'rich'
+				);
+			});
+
+			it('long-line giant escalation still wins over code fast tier', () => {
+				expect(
+					pickPreviewTier(20 * 1024, 1, LINE_LENGTH_GIANT_THRESHOLD + 10_000, { isCode: true })
+				).toBe('giant');
+				expect(pickPreviewTier(GIANT_TIER_BYTES + 1, 100, 80, { isCode: true })).toBe('giant');
+				expect(pickPreviewTier(1024, GIANT_TIER_LINES + 1, 80, { isCode: true })).toBe('giant');
+			});
+		});
 	});
 
 	describe('preview tier threshold values', () => {
@@ -429,6 +472,11 @@ describe('filePreviewUtils', () => {
 
 		it('FAST_TIER_LINES is 5,000', () => {
 			expect(FAST_TIER_LINES).toBe(5_000);
+		});
+
+		it('code fast threshold is below general fast threshold', () => {
+			expect(CODE_FAST_TIER_BYTES).toBeLessThan(FAST_TIER_BYTES);
+			expect(CODE_FAST_TIER_LINES).toBeLessThan(FAST_TIER_LINES);
 		});
 
 		it('GIANT_TIER_BYTES is 8MB', () => {

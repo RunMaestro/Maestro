@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createRetryableLazy, LazyBoundary } from '../LazyBoundary';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type React from 'react';
 import type { ToolType } from '../../types';
 import type {
@@ -787,25 +788,70 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 
-	// Idle-prefetch keyboard-first utility modals after cold start settles so
-	// Cmd+P, Cmd+Shift+F, tab switcher, and model effort open immediately on
-	// first keypress without dropping muscle-memory keystrokes into the input.
+	const shouldPrefetchModals =
+		typeof window !== 'undefined' &&
+		!(typeof process !== 'undefined' && Boolean(process.env?.VITEST));
+	const quickActionsPrefetchedRef = useRef(false);
+	const modifierPrefetchTriggeredRef = useRef(false);
+	const prefetchQuickActions = useCallback(() => {
+		if (quickActionsPrefetchedRef.current) return;
+		quickActionsPrefetchedRef.current = true;
+		void import('../QuickActionsModal').catch(() => {
+			quickActionsPrefetchedRef.current = false;
+		});
+	}, []);
+
+	useEventListener(
+		'keydown',
+		(event) => {
+			if (modifierPrefetchTriggeredRef.current || quickActionsPrefetchedRef.current) return;
+			const e = event as KeyboardEvent;
+			if (e.metaKey || e.ctrlKey || e.key === 'Meta' || e.key === 'Control') {
+				modifierPrefetchTriggeredRef.current = true;
+				prefetchQuickActions();
+			}
+		},
+		{ enabled: shouldPrefetchModals, capture: true }
+	);
+
+	// Prefetch QuickActionsModal right after first paint (and on Ctrl/Meta
+	// keydown intent), then idle-prefetch the remaining keyboard-first utility
+	// modals after cold start settles so Cmd+K / Cmd+P / Cmd+Shift+F open
+	// immediately on first keypress without dynamic chunk fetch latency.
 	useEffect(() => {
-		if (
-			typeof window === 'undefined' ||
-			(typeof process !== 'undefined' && Boolean(process.env?.VITEST))
-		) {
+		if (!shouldPrefetchModals) {
 			return;
 		}
+
+		let idleHandle: number | null = null;
+		let fallbackTimer: number | null = null;
+		const rafId = window.requestAnimationFrame(() => {
+			if (typeof window.requestIdleCallback === 'function') {
+				idleHandle = window.requestIdleCallback(() => prefetchQuickActions(), { timeout: 250 });
+			} else {
+				fallbackTimer = window.setTimeout(prefetchQuickActions, 50);
+			}
+		});
+
 		const timer = window.setTimeout(() => {
-			void import('../QuickActionsModal').catch(() => {});
+			prefetchQuickActions();
 			void import('../FileSearchModal').catch(() => {});
 			void import('../TabSwitcherModal').catch(() => {});
 			void import('../CrossTabSearchModal').catch(() => {});
 			void import('../ModelEffortModal').catch(() => {});
 		}, 1500);
-		return () => window.clearTimeout(timer);
-	}, []);
+
+		return () => {
+			window.cancelAnimationFrame(rafId);
+			if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+				window.cancelIdleCallback(idleHandle);
+			}
+			if (fallbackTimer !== null) {
+				window.clearTimeout(fallbackTimer);
+			}
+			window.clearTimeout(timer);
+		};
+	}, [shouldPrefetchModals, prefetchQuickActions]);
 
 	return (
 		<>

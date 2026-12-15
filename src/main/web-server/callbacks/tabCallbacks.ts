@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
+import { ipcMain, type BrowserWindow } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
@@ -9,11 +9,21 @@ import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult
 import { createRendererBridge } from './remoteRequest';
 import { requestCloseAiTab } from './tabSurfaceRequests';
 import {
+	normalizeDraftCommandResult,
+	type DraftCommandRequest,
+	type DraftCommandResult,
+} from '../../../shared/draftCommands';
+import {
 	ACCOUNT_COMMAND_TIMEOUT_MS,
 	normalizeAccountCommandResult,
 	type AccountCommandRequest,
 	type AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
+import {
+	normalizeChatShellCommandResult,
+	type ChatShellCommandRequest,
+	type ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
 import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
@@ -67,9 +77,12 @@ const RENAME_CONFIRMATION_RELEASE_MS = 60_000;
 /** Register remote tab operations against each session's owning desktop window. */
 export function registerTabCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'getWindowForSession'>
+	deps: Pick<
+		WebServerFactoryDependencies,
+		'getMainWindow' | 'getWindowForSession' | 'sessionsStore'
+	>
 ): void {
-	const { getMainWindow, getWindowForSession } = deps;
+	const { getMainWindow, getWindowForSession, sessionsStore } = deps;
 	const resolveSessionWindow = (sessionId: string) =>
 		getWindowForSession?.(sessionId) ?? getMainWindow();
 	const sessionBridge = (sessionId?: string) =>
@@ -270,6 +283,20 @@ export function registerTabCallbacks(
 				timeoutMs: RECALL_REPLY_MS,
 			}),
 
+		// Command mode from the CLI (`dispatch --shell`, `shell`). The agent's own
+		// window answers: it holds both the transcript card and the live process.
+		chatShellCommand: (request: ChatShellCommandRequest) =>
+			sessionBridge(request.sessionId).request<ChatShellCommandResult>(
+				'chatShellCommand',
+				'remote:chatShellCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the shell request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeChatShellCommandResult,
+				}
+			),
+
 		// A message's Delete (`maestro-cli tab delete-message`, a Federation client). The renderer
 		// edits the provider transcript first, so it gets most of the caller's own deadline.
 		deleteMessage: (request: MessageDeleteRequest) =>
@@ -287,6 +314,51 @@ export function registerTabCallbacks(
 					timeoutMs: MESSAGE_DELETE_REPLY_MS - 2_000,
 				}
 			),
+
+		// Draft verbs (`maestro-cli drafts`). An unsent draft lives only in the window
+		// that owns its agent (windows do not sync composer text), so a request scoped
+		// to an agent goes to that window, and an unscoped `list` asks every owning
+		// window and keeps from each only the agents it owns. A write has to name its
+		// agent: the CLI sends one request per agent.
+		draftCommand: async (request: DraftCommandRequest): Promise<DraftCommandResult> => {
+			const askWindow = (targetWindow: BrowserWindow | null) =>
+				createRendererBridge(() => targetWindow).request<DraftCommandResult>(
+					'draftCommand',
+					'remote:draftCommand',
+					{
+						args: [request],
+						// A timeout does not cancel the request: a stalled renderer still runs
+						// it when it recovers, so a write must not be reported as not done.
+						fallback: {
+							success: false,
+							error:
+								request.action === 'list'
+									? 'Maestro did not answer the draft request'
+									: `Maestro did not confirm the draft ${request.action} in time. It may still apply: run \`maestro-cli drafts list\` before trying again.`,
+						},
+						unavailableFallback: { success: false, error: 'Maestro window is not available' },
+						parse: normalizeDraftCommandResult,
+						timeoutMs: 3000,
+					}
+				);
+
+			if (request.sessionId) return askWindow(resolveSessionWindow(request.sessionId));
+			if (request.action !== 'list') {
+				return { success: false, error: `draft ${request.action} requires a sessionId` };
+			}
+
+			const sessionIds = sessionsStore.get<{ id: string }[]>('sessions', []).map((s) => s.id);
+			const windows = [...new Set([getMainWindow(), ...sessionIds.map(resolveSessionWindow)])];
+			const results = await Promise.all(windows.map(askWindow));
+			const failure = results.find((result) => !result.success);
+			if (failure) return failure;
+			return {
+				success: true,
+				drafts: results.flatMap((result, i) =>
+					(result.drafts ?? []).filter((d) => resolveSessionWindow(d.agentId) === windows[i])
+				),
+			};
+		},
 
 		// `maestro-cli tab pins`. Answered by the agent's owning window.
 		messagePinCommand: (request: MessagePinCommandRequest) =>

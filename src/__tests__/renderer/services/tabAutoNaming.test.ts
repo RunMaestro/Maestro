@@ -191,6 +191,38 @@ describe('requestTabAutoName', () => {
 	});
 });
 
+describe('requestTabAutoName model', () => {
+	it.each([
+		{
+			label: "the tab's model over the agent's",
+			tabModel: 'gpt-5.5-mini',
+			expected: 'gpt-5.5-mini',
+		},
+		{ label: "the agent's model when the tab has none", tabModel: undefined, expected: 'gpt-5.5' },
+	])('sends the model the chat runs on: $label', async ({ tabModel, expected }) => {
+		const tab = createMockAITab({ id: 'tab-1', name: null, customModel: tabModel });
+		const session = createMockSession({
+			toolType: 'codex',
+			customModel: 'gpt-5.5',
+			customArgs: '-c foo=1',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+		});
+		seedStore(session);
+
+		requestTabAutoName({ session, tabId: tab.id, prompt: 'wire up the ingest pipeline' });
+		await flush();
+
+		expect(generateTabName).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentType: 'codex',
+				sessionCustomModel: expected,
+				sessionCustomArgs: '-c foo=1',
+			})
+		);
+	});
+});
+
 describe('requestWizardTabAutoName', () => {
 	it('replaces the placeholder with a prefixed name', async () => {
 		const tab = createMockAITab({ id: 'tab-1', name: WIZARD_TAB_PLACEHOLDER_NAME });

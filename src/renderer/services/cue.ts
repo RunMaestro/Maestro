@@ -7,6 +7,7 @@
  */
 
 import type {
+	ClearableCueSettingKey,
 	CueSaveSettingsResult,
 	CueSettings,
 	CueSessionStatus,
@@ -33,8 +34,15 @@ export const cueService = {
 	// Read methods (return default on error)
 	getSettings: (): Promise<CueSettings> =>
 		cueRead('getSettings', () => window.maestro.cue.getSettings(), {} as CueSettings),
-	saveSettings: (settings: CueSettings): Promise<CueSaveSettingsResult> =>
-		cueWrite('saveSettings', () => window.maestro.cue.saveSettings(settings)),
+	saveSettings: (
+		settings: CueSettings,
+		clearKeys?: ClearableCueSettingKey[]
+	): Promise<CueSaveSettingsResult> =>
+		cueWrite('saveSettings', () =>
+			clearKeys && clearKeys.length > 0
+				? window.maestro.cue.saveSettings(settings, clearKeys)
+				: window.maestro.cue.saveSettings(settings)
+		),
 	getStatus: (): Promise<CueSessionStatus[]> =>
 		cueRead('getStatus', () => window.maestro.cue.getStatus(), []),
 	getGraphData: (): Promise<CueGraphSession[]> =>

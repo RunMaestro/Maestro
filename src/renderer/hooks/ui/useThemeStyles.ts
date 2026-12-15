@@ -1,8 +1,24 @@
 import { useEffect } from 'react';
-import { adjustBrightness, blendColors, hexToRgb } from '../../../shared/colorContrast';
+import {
+	adjustBrightness,
+	blendColors,
+	getStatusForeground,
+	hexToRgb,
+} from '../../../shared/colorContrast';
 import type { ThemeMode } from '../../../shared/theme-types';
 import type { GlossLevel } from '../../../shared/themeGloss';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { captureException } from '../../utils/sentry';
+
+let studioCssPromise: Promise<unknown> | null = null;
+
+function loadStudioCss(): Promise<unknown> {
+	studioCssPromise ??= import('../../studio.css').catch((error) => {
+		studioCssPromise = null;
+		throw error;
+	});
+	return studioCssPromise;
+}
 
 /**
  * The light source the gloss rules mix, as an `R G B` triple for `rgb(... / a%)`.
@@ -171,6 +187,12 @@ export interface ThemeColors {
 	warning: string;
 	/** Error state color, published as `--error`. */
 	error: string;
+	/** Optional text color on success backgrounds, published as `--success-fg`. Derived when unset. */
+	successForeground?: string;
+	/** Optional text color on warning backgrounds, published as `--warning-fg`. Derived when unset. */
+	warningForeground?: string;
+	/** Optional text color on error backgrounds, published as `--error-fg`. Derived when unset. */
+	errorForeground?: string;
 	/** Optional hover surface, published as `--bg-hover`. Derived when unset. */
 	bgHover?: string;
 	/** Optional hover accent, published as `--accent-hover`. Derived when unset. */
@@ -230,6 +252,9 @@ export interface UseThemeStylesReturn {
  *   --success                = themeColors.success
  *   --warning                = themeColors.warning
  *   --error                  = themeColors.error
+ *   --success-fg             = themeColors.successForeground, or WCAG AA foreground on success
+ *   --warning-fg             = themeColors.warningForeground, or WCAG AA foreground on warning
+ *   --error-fg               = themeColors.errorForeground, or WCAG AA foreground on error
  *   --bg-hover               = themeColors.bgHover, or textMain blended into bgMain
  *   --bg-hover-wash          = the same decision as a translucent overlay
  *   --accent-hover           = themeColors.accentHover, or the accent brightened
@@ -306,6 +331,9 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 		root.setProperty('--success', themeColors.success);
 		root.setProperty('--warning', themeColors.warning);
 		root.setProperty('--error', themeColors.error);
+		root.setProperty('--success-fg', getStatusForeground(themeColors, 'success'));
+		root.setProperty('--warning-fg', getStatusForeground(themeColors, 'warning'));
+		root.setProperty('--error-fg', getStatusForeground(themeColors, 'error'));
 
 		// The three derived slots. Optional on the theme so no theme literal has
 		// to change, which means the derivation is the shipping value everywhere
@@ -349,6 +377,9 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 		themeColors.success,
 		themeColors.warning,
 		themeColors.error,
+		themeColors.successForeground,
+		themeColors.warningForeground,
+		themeColors.errorForeground,
 		themeColors.bgHover,
 		themeColors.accentHover,
 		themeColors.surfaceElevated,
@@ -356,19 +387,36 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 	]);
 
 	// Publish the theme mode, the gloss level, and the Studio switch as
-	// attributes. Kept in one effect so they are always written in the same
-	// commit: the gloss and Studio rules key off the theme mode, and updating
-	// them out of step paints a light theme with dark highlights until the
-	// second effect catches up.
+	// attributes. Theme mode and gloss stay synchronous in one commit. Studio
+	// CSS is lazy-loaded only when the Studio feature is enabled, and
+	// `data-studio` is published once the sheet resolves so Classic boots do not
+	// parse Studio CSS and Studio users avoid an unstyled frame.
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.themeMode = themeMode;
 		root.dataset.gloss = glossLevel;
-		if (studio) {
-			root.dataset.studio = '';
-		} else {
+		if (!studio) {
 			delete root.dataset.studio;
+			return;
 		}
+		let cancelled = false;
+		loadStudioCss().then(
+			() => {
+				if (!cancelled) root.dataset.studio = '';
+			},
+			(error) => {
+				if (!cancelled) {
+					root.dataset.studio = '';
+					console.error('[studio] failed to load studio.css', error);
+					captureException(error, {
+						tags: { component: 'useThemeStyles', action: 'loadStudioCss' },
+					});
+				}
+			}
+		);
+		return () => {
+			cancelled = true;
+		};
 	}, [themeMode, glossLevel, studio]);
 
 	// Add scroll listeners to highlight scrollbars during active scrolling

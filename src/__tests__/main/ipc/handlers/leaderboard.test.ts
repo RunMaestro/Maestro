@@ -53,6 +53,7 @@ describe('Leaderboard IPC Handlers', () => {
 			expect(handlers.has('leaderboard:get')).toBe(true);
 			expect(handlers.has('leaderboard:getLongestRuns')).toBe(true);
 			expect(handlers.has('leaderboard:sync')).toBe(true);
+			expect(handlers.has('leaderboard:getStanding')).toBe(true);
 		});
 	});
 
@@ -606,6 +607,23 @@ describe('Leaderboard IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toBe('Request timed out');
+		});
+	});
+
+	describe('leaderboard:getStanding', () => {
+		it('reads the stored registration and sends nothing until it is finished', async () => {
+			mockSettingsStore.get.mockReturnValueOnce({
+				email: 'test@example.com',
+				authToken: 'token',
+				emailConfirmed: false,
+			});
+
+			const handler = handlers.get('leaderboard:getStanding')!;
+			const result = await handler({});
+
+			expect(mockSettingsStore.get).toHaveBeenCalledWith('leaderboardRegistration');
+			expect(result).toMatchObject({ success: false, reason: 'not-registered' });
+			expect(mockFetch).not.toHaveBeenCalled();
 		});
 	});
 });

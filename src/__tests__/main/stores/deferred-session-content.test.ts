@@ -1,10 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import {
+	keepHostFileTabBaseline,
+	keepHostFileTabContent,
 	keepHostTabLogs,
 	mergeDeferredSessionContent,
+	projectDesktopSession,
 	projectWebSession,
+	projectWebSessionForBroadcast,
 	readDeferredContent,
+	readDeferredFileTabContent,
 } from '../../../main/stores/deferred-session-content';
+import {
+	buildSparseSessionDeltaPair,
+	mergeSessionPersistenceChanges,
+} from '../../../shared/sessionPersistenceMerge';
 import type { StoredSession } from '../../../main/stores/types';
 
 function storedAgent(overrides: Partial<StoredSession> = {}): StoredSession {
@@ -77,6 +86,482 @@ describe('projectWebSession', () => {
 	it('derives createdAt for a legacy agent from the oldest log it is about to drop', () => {
 		const projected = projectWebSession(storedAgent({ createdAt: undefined }));
 		expect(projected.createdAt).toBe(1);
+	});
+
+	it('strips clean open and snoozed file preview tab contents while preserving dirty tabs', () => {
+		const projected = projectWebSession(
+			storedAgent({
+				filePreviewTabs: [
+					{
+						id: 'f-clean',
+						path: '/p/a.md',
+						name: 'a',
+						extension: '.md',
+						content: 'A'.repeat(205_000),
+						editMode: false,
+					},
+					{
+						id: 'f-dirty',
+						path: '/p/b.md',
+						name: 'b',
+						extension: '.md',
+						content: 'original',
+						editMode: true,
+						editContent: 'unsaved draft',
+					},
+				],
+				snoozedTabs: [
+					{
+						type: 'file',
+						tab: {
+							id: 'f-snoozed',
+							path: '/p/c.md',
+							content: 'C'.repeat(50_000),
+							editMode: false,
+						},
+					},
+				],
+			})
+		);
+		expect(projected.filePreviewTabs[0]).toMatchObject({
+			id: 'f-clean',
+			path: '/p/a.md',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(projected.filePreviewTabs[1]).toMatchObject({
+			id: 'f-dirty',
+			content: 'original',
+			editMode: true,
+			editContent: 'unsaved draft',
+		});
+		expect(projected.snoozedTabs[0].tab).toMatchObject({
+			id: 'f-snoozed',
+			content: '',
+			contentEvicted: true,
+		});
+	});
+});
+
+describe('projectDesktopSession', () => {
+	it('returns the original session reference when no file preview tabs need projection', () => {
+		const session = storedAgent({
+			filePreviewTabs: [{ id: 'f-empty', path: '/p/empty.md', content: '', editMode: false }],
+		});
+		expect(projectDesktopSession(session)).toBe(session);
+	});
+
+	it('strips clean file tab contents while keeping dirty, untitled, and protocol-pointer tabs intact', () => {
+		const session = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-clean',
+					path: '/p/doc.md',
+					name: 'doc',
+					extension: '.md',
+					content: 'hello world'.repeat(10_000),
+					editMode: false,
+				},
+				{
+					id: 'f-edit-mode',
+					path: '/p/editing.md',
+					content: 'editing body',
+					editMode: true,
+				},
+				{
+					id: 'f-dirty-draft',
+					path: '/p/draft.md',
+					content: 'disk body',
+					editMode: false,
+					editContent: 'draft body',
+				},
+				{
+					id: 'f-untitled',
+					path: '',
+					content: 'scratch notes',
+					editMode: false,
+				},
+				{
+					id: 'f-media',
+					path: '/p/photo.png',
+					content: 'maestro-media://stream/tok/2f702f70686f746f2e706e67',
+					editMode: false,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'group',
+					members: [
+						{
+							type: 'file',
+							tab: {
+								id: 'f-grouped',
+								path: '/p/group.md',
+								content: 'grouped body',
+								editMode: false,
+							},
+						},
+					],
+				},
+			],
+		});
+
+		const projected = projectDesktopSession(session);
+		expect(projected.aiTabs[0].logs).toEqual(session.aiTabs[0].logs);
+		expect(projected.filePreviewTabs[0]).toMatchObject({
+			id: 'f-clean',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(projected.filePreviewTabs[1].content).toBe('editing body');
+		expect(projected.filePreviewTabs[1].contentEvicted).toBeUndefined();
+		expect(projected.filePreviewTabs[2].content).toBe('disk body');
+		expect(projected.filePreviewTabs[2].editContent).toBe('draft body');
+		expect(projected.filePreviewTabs[3].content).toBe('scratch notes');
+		expect(projected.filePreviewTabs[4].content).toBe(
+			'maestro-media://stream/tok/2f702f70686f746f2e706e67'
+		);
+		expect(projected.snoozedTabs[0].members[0].tab).toMatchObject({
+			id: 'f-grouped',
+			content: '',
+			contentEvicted: true,
+		});
+	});
+});
+
+describe('readDeferredFileTabContent', () => {
+	it('reads open and snoozed file tab content and returns null when missing', () => {
+		const session = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-open',
+					path: '/p/open.md',
+					content: 'open content',
+					lastModified: 1234,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-snoozed',
+						path: '/p/snoozed.md',
+						content: 'snoozed content',
+						editContent: 'snoozed draft',
+						lastModified: 5678,
+					},
+				},
+				{
+					type: 'group',
+					members: [
+						{
+							type: 'file',
+							tab: {
+								id: 'f-group',
+								path: '/p/group.md',
+								content: 'group content',
+								lastModified: 9999,
+							},
+						},
+					],
+				},
+			],
+		});
+
+		expect(readDeferredFileTabContent(session, 'f-open')).toEqual({
+			content: 'open content',
+			lastModified: 1234,
+			path: '/p/open.md',
+		});
+		expect(readDeferredFileTabContent(session, 'f-snoozed')).toEqual({
+			content: 'snoozed content',
+			editContent: 'snoozed draft',
+			lastModified: 5678,
+			path: '/p/snoozed.md',
+		});
+		expect(readDeferredFileTabContent(session, 'f-group')).toEqual({
+			content: 'group content',
+			lastModified: 9999,
+			path: '/p/group.md',
+		});
+		expect(readDeferredFileTabContent(session, 'missing')).toBeNull();
+		expect(readDeferredFileTabContent(undefined, 'f-open')).toBeNull();
+	});
+});
+
+describe('keepHostFileTabContent', () => {
+	it('restores host file content for projected/evicted tabs without disturbing explicit clears or path moves', () => {
+		const stored = storedAgent({
+			filePreviewTabs: [
+				{ id: 'f-projected', path: '/p/a.md', content: 'host-a', scrollTop: 0 },
+				{ id: 'f-cleared', path: '/p/b.md', content: 'host-b', scrollTop: 0 },
+				{ id: 'f-moved', path: '/p/old.md', content: 'host-old', scrollTop: 0 },
+				{ id: 'f-sparse', path: '/p/sparse.md', content: 'host-sparse', scrollTop: 0 },
+			],
+		});
+		const incoming: StoredSession = {
+			id: stored.id,
+			filePreviewTabs: [
+				{ id: 'f-projected', path: '/p/a.md', content: '', contentEvicted: true, scrollTop: 42 },
+				{ id: 'f-cleared', path: '/p/b.md', content: '', contentEvicted: false, scrollTop: 0 },
+				{ id: 'f-moved', path: '/p/new.md', content: '', contentEvicted: true, scrollTop: 0 },
+				{ id: 'f-sparse', scrollTop: 99, __sparseRow: true },
+			],
+		};
+
+		const kept = keepHostFileTabContent(incoming, stored);
+		expect(kept.filePreviewTabs[0]).toEqual({
+			id: 'f-projected',
+			path: '/p/a.md',
+			content: 'host-a',
+			scrollTop: 42,
+		});
+		expect(kept.filePreviewTabs[1]).toEqual({
+			id: 'f-cleared',
+			path: '/p/b.md',
+			content: '',
+			contentEvicted: false,
+			scrollTop: 0,
+		});
+		expect(kept.filePreviewTabs[2]).toEqual({
+			id: 'f-moved',
+			path: '/p/new.md',
+			content: '',
+			contentEvicted: true,
+			scrollTop: 0,
+		});
+		expect(kept.filePreviewTabs[3]).toEqual({
+			id: 'f-sparse',
+			scrollTop: 99,
+			__sparseRow: true,
+		});
+	});
+});
+
+describe('keepHostFileTabBaseline', () => {
+	it('prevents delayed client hydration A from overwriting newer peer body B while preserving both-projected and explicit-edit saves', () => {
+		const hostInitial = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: 'content-A',
+					lastModified: 1000,
+					scrollTop: 0,
+				},
+			],
+		});
+		const projected = projectDesktopSession(hostInitial);
+		expect(projected.filePreviewTabs[0].projectedContentHash).toEqual(expect.any(String));
+
+		// Peer saves newer content B to host store.
+		const hostUpdatedByPeer = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: 'content-B',
+					lastModified: 2000,
+					scrollTop: 0,
+				},
+			],
+		});
+
+		// 1. Delayed hydration A from projected baseline must NOT overwrite peer body B (full save).
+		const hydratedFullIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [
+				{
+					...projected.filePreviewTabs[0],
+					content: 'content-A',
+					contentEvicted: false,
+				},
+			],
+		};
+		const mergedFullRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(hydratedFullIncoming, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(projected, hostUpdatedByPeer, hydratedFullIncoming)
+		);
+		expect(mergedFullRace.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedFullRace.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 2. Sparse delta hydration A also must NOT overwrite peer body B.
+		const { projectedContentHash: _droppedHash, ...hydratedTabNoHash } =
+			projected.filePreviewTabs[0];
+		const hydratedNext: StoredSession = {
+			...projected,
+			filePreviewTabs: [{ ...hydratedTabNoHash, content: 'content-A', contentEvicted: false }],
+		};
+		const sparsePair = buildSparseSessionDeltaPair(hydratedNext, projected)!;
+		const mergedSparseRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(sparsePair.update, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(sparsePair.baseline, hostUpdatedByPeer, sparsePair.update)
+		);
+		expect(mergedSparseRace.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedSparseRace.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 3. Peer explicitly clearing the file to '' is also protected against delayed hydration A.
+		const hostClearedByPeer = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: '',
+					contentEvicted: false,
+					lastModified: 2500,
+					scrollTop: 0,
+				},
+			],
+		});
+		const mergedClearRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(hydratedFullIncoming, hostClearedByPeer),
+			hostClearedByPeer,
+			keepHostFileTabBaseline(projected, hostClearedByPeer, hydratedFullIncoming)
+		);
+		expect(mergedClearRace.filePreviewTabs[0].content).toBe('');
+		expect(mergedClearRace.filePreviewTabs[0].contentEvicted).toBe(false);
+
+		// 4. Both-projected save still preserves host B and merges non-content edits (scrollTop).
+		const stillProjectedIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [{ ...projected.filePreviewTabs[0], scrollTop: 77 }],
+		};
+		const mergedBothProjected = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(stillProjectedIncoming, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(projected, hostUpdatedByPeer, stillProjectedIncoming)
+		);
+		expect(mergedBothProjected.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedBothProjected.filePreviewTabs[0].scrollTop).toBe(77);
+		expect(mergedBothProjected.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 5. Explicit edit against an unchanged host (matching projection hash) saves cleanly.
+		const explicitEditIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [
+				{
+					...projected.filePreviewTabs[0],
+					content: 'explicit-edit-by-user',
+					contentEvicted: false,
+				},
+			],
+		};
+		const mergedExplicitEdit = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(explicitEditIncoming, hostInitial),
+			hostInitial,
+			keepHostFileTabBaseline(projected, hostInitial, explicitEditIncoming)
+		);
+		expect(mergedExplicitEdit.filePreviewTabs[0].content).toBe('explicit-edit-by-user');
+		expect(mergedExplicitEdit.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 6. Broadcast projection omits projectedContentHash so browsers never adopt a hash
+		// for newer host content they did not actually load.
+		const broadcast = projectWebSessionForBroadcast(hostUpdatedByPeer);
+		expect(broadcast.filePreviewTabs[0].content).toBe('');
+		expect(broadcast.filePreviewTabs[0].contentEvicted).toBe(true);
+		expect(broadcast.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+	});
+
+	it('includes projectedContentHash for newly broadcast file tabs while omitting it on already-existing tabs', () => {
+		const prevHost = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-existing',
+					path: '/p/existing.md',
+					content: 'existing-v1',
+					lastModified: 1000,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-was-snoozed',
+						path: '/p/snoozed.md',
+						content: 'snoozed-v1',
+						lastModified: 1000,
+					},
+				},
+			],
+		});
+		const nextHost = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-existing',
+					path: '/p/existing.md',
+					content: 'existing-v2',
+					lastModified: 2000,
+				},
+				{
+					id: 'f-was-snoozed',
+					path: '/p/snoozed.md',
+					content: 'snoozed-v2',
+					lastModified: 2000,
+				},
+				{
+					id: 'f-new',
+					path: '/p/new.md',
+					content: 'body-A',
+					lastModified: 2000,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-new-snoozed',
+						path: '/p/new-snoozed.md',
+						content: 'snoozed-A',
+						lastModified: 2000,
+					},
+				},
+			],
+		});
+
+		const broadcast = projectWebSessionForBroadcast(nextHost, prevHost);
+		expect(broadcast.filePreviewTabs[0]).toMatchObject({
+			id: 'f-existing',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(broadcast.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+		expect(broadcast.filePreviewTabs[1].projectedContentHash).toBeUndefined();
+		expect(broadcast.filePreviewTabs[2]).toMatchObject({
+			id: 'f-new',
+			content: '',
+			contentEvicted: true,
+			projectedContentHash: expect.any(String),
+		});
+		expect(broadcast.snoozedTabs[0].tab).toMatchObject({
+			id: 'f-new-snoozed',
+			content: '',
+			contentEvicted: true,
+			projectedContentHash: expect.any(String),
+		});
+
+		// Browser opens newly broadcast f-new after disk changed from A to B and saves B against unchanged host A.
+		const browserHydratedB: StoredSession = {
+			...broadcast,
+			filePreviewTabs: [
+				broadcast.filePreviewTabs[0],
+				broadcast.filePreviewTabs[1],
+				{
+					...broadcast.filePreviewTabs[2],
+					content: 'body-B',
+					contentEvicted: false,
+				},
+			],
+		};
+		const merged = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(browserHydratedB, nextHost),
+			nextHost,
+			keepHostFileTabBaseline(broadcast, nextHost, browserHydratedB)
+		);
+		expect(merged.filePreviewTabs[2].content).toBe('body-B');
+		expect(merged.filePreviewTabs[2].projectedContentHash).toBeUndefined();
+		expect(merged.filePreviewTabs[0].content).toBe('existing-v2');
 	});
 });
 

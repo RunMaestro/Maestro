@@ -381,6 +381,33 @@ describe('handleSummarizeAndContinue (Tier 3E)', () => {
 		);
 	});
 
+	it.each([
+		['the tab has one', 'gpt-tab', 'gpt-tab'],
+		['the tab has none', undefined, 'gpt-agent'],
+	])('summarizes on the model the tab chats on when %s', async (_label, tabModel, expected) => {
+		const base = createMockSession({ toolType: 'codex', customModel: 'gpt-agent' });
+		const session = {
+			...base,
+			aiTabs: [{ ...base.aiTabs[0], customModel: tabModel }],
+		};
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		seedActiveSession(session);
+		const { result } = renderHook(() => useSummarizeAndContinue());
+
+		await act(async () => {
+			result.current.handleSummarizeAndContinue();
+			await vi.waitFor(() => {
+				expect(contextSummarizationService.summarizeContext).toHaveBeenCalled();
+			});
+		});
+
+		expect(contextSummarizationService.summarizeContext).toHaveBeenCalledWith(
+			expect.objectContaining({ agentType: 'codex', customModel: expected }),
+			expect.any(Array),
+			expect.any(Function)
+		);
+	});
+
 	it('updates session on success', async () => {
 		const session = createMockSession();
 		useSessionStore.setState({

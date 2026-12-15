@@ -37,15 +37,31 @@
 	pointer-events: none;
 }
 
+/* ---- The body: the hall over the stack ---------------------------------- */
+/* The card's scrolling body. The card fits it, so the footer sits on the
+   bottom rail; past the card's cap it scrolls. useAboutLayout measures it. */
+.about-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+}
+
+.about-stack {
+	flex: none;
+}
+
 /* ---- The hero: the hall, the velvet legs, the marquee ------------------ */
-/* Tall enough for the crest, the board (its padding clears the bulb ring) and
-   the version plate under it. A phone gets a shorter hall, and a smaller sign
-   from the container rule below. */
+/* A size container, so the sign can follow the hall's height. Its floor (set
+   inline from aboutHeroMinHeight) fits the sign at its smallest, the version
+   plate, and the top half of the medallion that hangs over the hall's foot. */
 .about-hero {
 	position: relative;
-	height: clamp(196px, 46vw, 220px);
+	flex: 1 0 auto;
+	min-height: 220px;
 	overflow: hidden;
-	container-type: inline-size;
+	container-type: size;
 	background: #0c0616 url('../../assets/theatre/hall.webp') 50% 42% / cover no-repeat;
 }
 
@@ -60,14 +76,32 @@
 	);
 }
 
+/* The leg is cut in two so it can hang at any height: the folds stretch, the
+   fringe at the hem keeps its size (the lower 80px of the art, drawn at half
+   scale). The box crops the 170px curtain to the strip beside the hall. */
 .about-hero-leg {
 	position: absolute;
-	top: -6px;
+	top: -12px;
 	bottom: 0;
 	width: 104px;
-	background: url('../../assets/theatre/leg.webp') 50% 100% / 170px auto no-repeat;
+	overflow: hidden;
 	filter: drop-shadow(0 0 14px #000);
 	pointer-events: none;
+}
+
+.about-hero-leg::before {
+	content: '';
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 50%;
+	width: 170px;
+	margin-left: -85px;
+	box-sizing: border-box;
+	border-style: solid;
+	border-color: transparent;
+	border-width: 0 0 40px;
+	border-image: url('../../assets/theatre/leg.webp') 0 0 80 0 fill / 0 0 40px 0 stretch;
 }
 
 .about-hero-leg--left {
@@ -79,19 +113,31 @@
 	transform: scaleX(-1);
 }
 
-.about-hero-sign {
+/* The sign over the plate, centered in the hall above the medallion. */
+.about-hero-stage {
 	position: absolute;
-	left: 50%;
-	top: 8px;
-	transform: translateX(-50%);
-	font-size: 16px;
+	inset: 0 0 var(--about-hero-overlap, 0px) 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 8px 0 14px;
+}
+
+/* The sign is 10.6em tall. It takes the stage's height less the plate and the
+   air round it (42px), and no more width than leaves the legs clear. */
+.about-hero-sign {
+	flex: none;
+	font-size: clamp(
+		14px,
+		min(calc((100cqh - var(--about-hero-overlap, 0px) - 42px) / 10.6), 2.9cqw),
+		19px
+	);
 }
 
 .about-hero-plate {
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 10px;
+	align-self: stretch;
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: center;
@@ -110,20 +156,34 @@
 	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
 	font-size: 11px;
 	letter-spacing: 0.06em;
-	user-select: text;
-	cursor: text;
+	/* A button: a click copies the version, commit, OS and architecture. */
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	text-shadow: inherit;
+	cursor: pointer;
+}
+.about-hero-version:hover,
+.about-hero-version:focus-visible {
+	text-decoration: underline dotted;
+	text-underline-offset: 3px;
 }
 
-/* A narrow card (a phone, a small window): a smaller sign, shorter legs, and
+/* A narrow card (a phone, a small window): a smaller sign, narrower legs, and
    the version under the tag line. */
 @container (max-width: 520px) {
 	.about-hero-sign {
 		font-size: 12px;
-		top: 6px;
 	}
 	.about-hero-leg {
 		width: 70px;
-		background-size: auto 100%;
+	}
+	.about-hero-leg::before {
+		width: 120px;
+		margin-left: -60px;
+		border-width: 0 0 28px;
+		border-image-width: 0 0 28px 0;
 	}
 	.about-hero-leg--left {
 		left: -24px;
@@ -135,7 +195,6 @@
 		flex-direction: column;
 		align-items: center;
 		padding: 0 40px;
-		bottom: 8px;
 		font-size: 8.5px;
 	}
 	.about-hero-plate-dot {

@@ -60,8 +60,12 @@ const heldLocksStorage = new AsyncLocalStorage<Map<string, symbol>>();
 const activeLockTokens = new Set<symbol>();
 const yamlWriteChains = new Map<string, Promise<unknown>>();
 
-function normalizeRootKey(projectRoot: string): string {
+export function normalizeCueYamlRootKey(projectRoot: string): string {
 	return realpathThroughAncestor(path.resolve(projectRoot));
+}
+
+function normalizeRootKey(projectRoot: string): string {
+	return normalizeCueYamlRootKey(projectRoot);
 }
 
 function sleep(ms: number): Promise<void> {

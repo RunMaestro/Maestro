@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { openUiSurface } from '../../../renderer/utils/openUiSurface';
 import {
 	selectModalData,
@@ -18,6 +19,7 @@ import { createMockSession } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../renderer/stores/throughputGaugeStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useCrewStore } from '../../../renderer/stores/crewStore';
 
 describe('openUiSurface - feedback', () => {
 	beforeEach(() => {
@@ -344,4 +346,62 @@ describe('openUiSurface - discovery', () => {
 			}
 		}
 	);
+});
+
+describe('openUiSurface - crew dossier deep links', () => {
+	const initialEncore = useSettingsStore.getState().encoreFeatures;
+
+	beforeEach(() => {
+		useSettingsStore.setState({ encoreFeatures: { ...initialEncore, crew: true } });
+		useModalStore.getState().closeModal('crewHq');
+		resetStore(useCrewStore);
+	});
+
+	afterEach(() => {
+		resetStore(useCrewStore);
+		vi.restoreAllMocks();
+		useSettingsStore.setState({ encoreFeatures: initialEncore });
+		useModalStore.getState().closeModal('crewHq');
+	});
+
+	it('clears a previously open floating dossier before selecting a new roster persona', () => {
+		useCrewStore.setState({ dossierModalPersonaId: 'alice', selectedPersonaId: 'alice' });
+
+		expect(openUiSurface('crew', undefined, { persona: 'bob' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('roster');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('bob');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+	});
+
+	it('I34: opens the floating dossier over a non-roster tab with a single loadDossier fetch', () => {
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+
+		expect(openUiSurface('crew', 'stage', { persona: 'rainmaker' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('rainmaker');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBe('rainmaker');
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('rainmaker');
+	});
+
+	it('I33: clears hosted-peer mode when explicit persona is passed, and preserves it otherwise', () => {
+		useCrewStore.setState({ selectedPeerId: 'peer-studio' });
+
+		// Without persona: preserves hosted-peer selection and supports the 'models' tab
+		expect(openUiSurface('crew', 'models')).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('models');
+		expect(useCrewStore.getState().selectedPeerId).toBe('peer-studio');
+
+		// With explicit persona: clears hosted-peer mode before loading local persona dossier
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+		expect(openUiSurface('crew', 'roster', { persona: 'hipster' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().selectedPeerId).toBeNull();
+		expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('hipster');
+	});
 });

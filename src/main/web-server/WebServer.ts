@@ -77,7 +77,12 @@ import {
 	isContentHashedAsset,
 	mayCacheAssetResponse,
 } from './asset-cache-policy';
-import { registerAssetCompression } from './asset-compression';
+import {
+	clearSharedCompressedCache,
+	registerAssetCompression,
+	registerResponseCompression,
+} from './asset-compression';
+import { clearStaticRouteCaches } from './routes/staticRoutes';
 import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
@@ -92,6 +97,7 @@ import { isAllowedRequestOrigin } from './originPolicy';
 // Import shared types from canonical location
 import type {
 	Theme,
+	SessionData,
 	LiveSessionInfo,
 	RateLimitConfig,
 	AITabData,
@@ -213,6 +219,14 @@ export class WebServer {
 
 	/** Releases the Web Login revocation watcher installed in start(). */
 	private unsubscribeWebUsers: (() => void) | null = null;
+
+	// Fast revision tracking for `/api/sessions` conditional ETag short-circuiting.
+	private liveStateRevision = 0;
+	private sessionsRevisionProvider: (() => string | null) | null = null;
+	private sessionsSnapshotProvider:
+		| (() => { sessions: SessionData[]; revision: string | null })
+		| null = null;
+	private sessionsRevisionCleanup: (() => void) | null = null;
 
 	// Route instances
 	private apiRoutes: ApiRoutes;
@@ -338,6 +352,7 @@ export class WebServer {
 	 * Mark a session as live (visible in web interface)
 	 */
 	setSessionLive(sessionId: string, agentSessionId?: string): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setSessionLive(sessionId, agentSessionId);
 	}
 
@@ -345,6 +360,7 @@ export class WebServer {
 	 * Mark a session as offline (no longer visible in web interface)
 	 */
 	setSessionOffline(sessionId: string): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setSessionOffline(sessionId);
 	}
 
@@ -403,6 +419,18 @@ export class WebServer {
 	/** Bulk-register any subset of WebServer callbacks. */
 	registerCallbacks(partial: Partial<WebServerCallbacks>): void {
 		this.callbackRegistry.registerCallbacks(partial);
+	}
+
+	/** Register a fast revision provider for `/api/sessions` ETag 304 short-circuiting. */
+	setSessionsRevisionProvider(
+		provider: (() => string | null) | null,
+		cleanup?: () => void,
+		snapshotProvider?: (() => { sessions: SessionData[]; revision: string | null }) | null
+	): void {
+		this.sessionsRevisionCleanup?.();
+		this.sessionsRevisionProvider = provider;
+		this.sessionsSnapshotProvider = snapshotProvider ?? null;
+		this.sessionsRevisionCleanup = cleanup ?? null;
 	}
 
 	/** Explicit renderer action, sharing native admission with manager answers. */
@@ -588,6 +616,11 @@ export class WebServer {
 		// (which closes with its own code). See auth/web-login-hook.ts.
 		this.server.addHook('preHandler', webLoginPreHandler(this.securityToken));
 
+		// Enable dynamic Brotli/Gzip compression for GET 200 HTML/JSON responses
+		// (`/desktop/`, `/api/*`, etc.) while excluding `/auth/*` and error responses
+		// and skipping already-compressed static assets.
+		registerResponseCompression(this.server);
+
 		// Enable WebSocket support with per-message deflate for large bridge JSON payloads.
 		// Disable context takeover to prevent cross-message context leakage and bound per-socket zlib memory.
 		await this.server.register(websocket, {
@@ -748,6 +781,27 @@ export class WebServer {
 				this.callbackRegistry.call('getHistory', projectPath, sessionId),
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
+			getSessionsRevision: () => {
+				const base = this.sessionsRevisionProvider?.();
+				if (!base) return null;
+				return `${base}-l${this.liveStateRevision}`;
+			},
+			getSessionsWithRevision: () => {
+				if (this.sessionsSnapshotProvider) {
+					const snapshot = this.sessionsSnapshotProvider();
+					return {
+						sessions: snapshot.sessions,
+						revision: snapshot.revision ? `${snapshot.revision}-l${this.liveStateRevision}` : null,
+					};
+				}
+				// Without a paired snapshot provider, return revision: null so apiRoutes
+				// hashes the actual returned body instead of tagging a potentially-changed
+				// body with a pre-read revision.
+				return {
+					sessions: this.callbackRegistry.call('getSessions'),
+					revision: null,
+				};
+			},
 		});
 		this.apiRoutes.registerRoutes(this.server);
 
@@ -1087,6 +1141,7 @@ export class WebServer {
 			cliActivity?: CliActivity;
 		}
 	): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionStateChange(sessionId, state, additionalData);
 	}
 
@@ -1099,14 +1154,17 @@ export class WebServer {
 	}
 
 	broadcastSessionAdded(session: SessionBroadcastData): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionAdded(session);
 	}
 
 	broadcastSessionRemoved(sessionId: string): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionRemoved(sessionId);
 	}
 
 	broadcastActiveSessionChange(sessionId: string): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastActiveSessionChange(sessionId);
 	}
 
@@ -1120,6 +1178,7 @@ export class WebServer {
 		activeTabId: string,
 		activeTabChanged = false
 	): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastTabsChange(sessionId, aiTabs, activeTabId, activeTabChanged);
 	}
 
@@ -1158,6 +1217,7 @@ export class WebServer {
 	}
 
 	broadcastAutoRunState(sessionId: string, state: AutoRunState | null): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setAutoRunState(sessionId, state);
 	}
 
@@ -1383,11 +1443,18 @@ export class WebServer {
 		this.addressWatcher = null;
 		this.unsubscribeWebUsers?.();
 		this.unsubscribeWebUsers = null;
+		this.sessionsRevisionCleanup?.();
+		this.sessionsRevisionCleanup = null;
+		this.sessionsRevisionProvider = null;
+		this.sessionsSnapshotProvider = null;
+		clearSharedCompressedCache();
+		clearStaticRouteCaches();
 		if (!this.isRunning) {
 			return;
 		}
 
 		// Clear all session state (handles live sessions and autorun states)
+		this.liveStateRevision++;
 		this.liveSessionManager.clearAll();
 
 		// Release connected clients first so getWebClientCount() reaches 0 and
@@ -1420,6 +1487,12 @@ export class WebServer {
 		} catch (error) {
 			void captureException(error);
 			logger.error('Failed to stop server', LOG_CONTEXT, error);
+		} finally {
+			// Clear again after Fastify drains connections and bump cache generations
+			// so any request accepted between stop() entry and server.close() cannot
+			// leave behind or repopulate cached buffers.
+			clearSharedCompressedCache();
+			clearStaticRouteCaches();
 		}
 	}
 

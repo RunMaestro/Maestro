@@ -58,6 +58,7 @@ export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): b
 			!!tab &&
 			tab.content === '' &&
 			tab.editContent === undefined &&
+			!tab.contentEvicted &&
 			!tab.isLoading &&
 			!tab.loadError &&
 			!!tab.path

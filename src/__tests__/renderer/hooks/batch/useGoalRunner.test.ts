@@ -1614,5 +1614,42 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(delivered).toHaveLength(1);
 			expect(delivered[0].response).toMatchObject({ success: false });
 		});
+
+		it('safely ignores malformed non-string config.prompt without throwing or leaking power holds while preserving valid Crew preambles', async () => {
+			mockOnSpawnAgent.mockResolvedValue({
+				success: true,
+				agentSessionId: 'goal-agent-malformed',
+				response: progressResponse(100, 'done'),
+			});
+
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			const malformedConfig = {
+				...goalConfig('Ship safely', 'All tests pass', 2),
+				prompt: 123 as unknown as string,
+			};
+
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, malformedConfig, '/test/folder');
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnSpawnAgent.mock.calls[0][1]).not.toContain('[CREW-DRAFT');
+			expect(window.maestro.power.removeReason).toHaveBeenCalledWith(`autorun:${SESSION_ID}`);
+
+			// Valid Crew preamble is preserved
+			mockOnSpawnAgent.mockClear();
+			const validCrewPrompt =
+				'[CREW-DRAFT preset=core-build personas=propellerhead,neckbeard]\nUse Crew skills lazily.';
+			const validCrewConfig = {
+				...goalConfig('Ship with crew', 'All tests pass', 2),
+				prompt: validCrewPrompt,
+			};
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, validCrewConfig, '/test/folder');
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnSpawnAgent.mock.calls[0][1]).toContain(validCrewPrompt);
+		});
 	});
 });

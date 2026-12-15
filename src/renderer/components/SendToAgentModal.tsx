@@ -122,8 +122,6 @@ function getSessionDisplayName(session: Session): string {
 	return session.name || session.projectRoot.split('/').pop() || 'Unnamed Session';
 }
 
-const estimateTokens = estimateTokensFromLogs;
-
 /**
  * SendToAgentModal Component
  */
@@ -166,7 +164,7 @@ export function SendToAgentModal({
 
 	const sourceTokens = useMemo(() => {
 		if (!sourceTab) return 0;
-		return estimateTokens(sourceTab.logs);
+		return estimateTokensFromLogs(sourceTab.logs);
 	}, [sourceTab]);
 
 	// Build list of sessions with status (excluding terminal-only sessions). The

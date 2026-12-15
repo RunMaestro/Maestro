@@ -76,7 +76,6 @@ import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
-import { collectHiddenGroupIds, countHiddenGroups } from '../../utils/sidebarMembership';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
@@ -154,11 +153,18 @@ import {
 	sidebarNavKey,
 	sidebarWorktreeChildren,
 	sidebarWorktreesExpanded,
+	withFoldedWorktreeChildren,
 	type SidebarRowVariant,
 	type SidebarNavigationSection,
 	type SidebarNavGroup,
 	type SidebarSessionSection,
 } from '../../utils/sidebarRowOrder';
+import {
+	collectHiddenGroupIds,
+	countHiddenGroups,
+	passesUnreadFilter,
+	starredSectionPassesUnreadFilter,
+} from '../../utils/sidebarMembership';
 
 /**
  * Sidebar widths at which the header's two pills can afford their text labels.
@@ -400,6 +406,7 @@ function SessionListInner(props: SessionListProps) {
 	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
 	const starredSectionCollapsed = useSettingsStore((s) => s.starredSessionsCollapsed);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
+	const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
@@ -1195,7 +1202,7 @@ function SessionListInner(props: SessionListProps) {
 	const pianolaRowDrawn = !!(pianolaEnabled && pianolaSession);
 	const starredSectionDrawn =
 		showStarredSessionsSection &&
-		!showUnreadAgentsOnly &&
+		starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter }) &&
 		!isSecondaryWindow &&
 		starredItems.length > 0;
 	const bookmarksSectionDrawn =
@@ -1293,19 +1300,32 @@ function SessionListInner(props: SessionListProps) {
 		showUnreadAgentsOnly,
 		worktreeChildrenFor,
 	]);
-	const visibleRailSessions = useMemo(
-		() =>
-			leftSidebarOpen
-				? []
-				: railSessions.filter(
-						(s) =>
-							!isArchivedConversation(s) &&
-							(!showUnreadAgentsOnly ||
-								s.id === activeSessionId ||
-								sessionNeedsAttention(s, attentionCtx))
-					),
-		[leftSidebarOpen, railSessions, showUnreadAgentsOnly, activeSessionId, attentionCtx]
-	);
+	const visibleRailSessions = useMemo(() => {
+		if (leftSidebarOpen) return [];
+		if (!showUnreadAgentsOnly) return railSessions.filter((s) => !isArchivedConversation(s));
+		// The unread filter unfolds every parent, so the rail has to see the children
+		// `railSessions` leaves out of a folded parent, and it asks the same shared
+		// predicate as the expanded list (a parent stays while a child needs attention).
+		return withFoldedWorktreeChildren(railSessions, sortedWorktreeChildrenByParentId).filter(
+			(s) =>
+				!isArchivedConversation(s) &&
+				passesUnreadFilter(s, {
+					showUnreadAgentsOnly,
+					activeSessionId,
+					worktreeChildren: sortedWorktreeChildrenByParentId.get(s.id),
+					headlessCounts: attentionCtx.headlessCounts,
+					batchSessionIds: attentionCtx.batchSessionIds,
+					stuckOutageIds: attentionCtx.stuckOutageIds,
+				})
+		);
+	}, [
+		leftSidebarOpen,
+		railSessions,
+		showUnreadAgentsOnly,
+		activeSessionId,
+		attentionCtx,
+		sortedWorktreeChildrenByParentId,
+	]);
 
 	const groupSectionLayouts = useMemo(
 		() =>
@@ -2368,7 +2388,8 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
-					{/* STARRED SESSIONS SECTION - hidden when filtering by unread agents.
+					{/* STARRED SESSIONS SECTION - under the unread filter, drawn only when
+					    "Show starred tabs when filtering by unread" is on.
 					    Lists every starred AI tab (open) plus every starred closed session
 					    aggregated from agentSessions.getAllNamedSessions, across all agents.
 					    Click switches to the owning agent and either jumps to the open tab
@@ -3064,6 +3085,7 @@ function SessionListInner(props: SessionListProps) {
 					handleContextMenu={handleContextMenu}
 					visibleSessions={visibleRailSessions}
 					showInitials={showLeftPanelCollapsedInitials}
+					worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
 				/>
 			)}
 

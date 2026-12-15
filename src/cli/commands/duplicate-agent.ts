@@ -101,6 +101,8 @@ export async function duplicateAgent(
 		retryOnTokenExhaustion: input.retryOnTokenExhaustion,
 		codexAutoResetOnExhaustion: input.codexAutoResetOnExhaustion,
 		codexTransport: input.codexTransport,
+		// Duplicate in the New Agent dialog keeps the source's Control Mode.
+		harnessControlMode: input.harnessControlMode,
 	};
 
 	// Only the bridge call sits inside the try, so a failCommand exit below is

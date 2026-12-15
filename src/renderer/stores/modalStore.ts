@@ -532,6 +532,7 @@ export type ModalId =
 	// Batch & Auto Run
 	| 'memoryViewer'
 	| 'queueBrowser'
+	| 'draftMessages'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'
@@ -599,7 +600,9 @@ export type ModalId =
 	// Delegation Graph (the fleet's peer relationships, drawn)
 	| 'delegationGraph'
 	// Concerto (agent-composed views)
-	| 'concertoStage';
+	| 'concertoStage'
+	// Maestro Crew HQ (live stage, dossiers & watercooler)
+	| 'crewHq';
 
 // ============================================================================
 // Destination surfaces (mutually exclusive)
