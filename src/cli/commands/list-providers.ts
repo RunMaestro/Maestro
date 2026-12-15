@@ -9,6 +9,8 @@
 
 import { failCommand, failFromError, sendSimpleCommand } from '../services/session-command';
 import { formatDetectedProviders } from '../output/formatter';
+import { resolveSshRemoteId } from '../services/storage';
+import { errorText } from '../../shared/serializeError';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 
 interface ListProvidersOptions {
@@ -36,6 +38,16 @@ export async function listProviders(
 	provider: string | undefined,
 	options: ListProvidersOptions
 ): Promise<void> {
+	// A name or an ID prefix resolves to the remote's real ID, as `create-agent
+	// --ssh-remote` takes it; the desktop only knows remotes by full ID.
+	let sshRemoteId: string | undefined;
+	if (options.sshRemote) {
+		try {
+			sshRemoteId = resolveSshRemoteId(options.sshRemote);
+		} catch (error) {
+			failCommand(errorText(error), options.json);
+		}
+	}
 	let result: ListProvidersResult;
 	try {
 		result = await sendSimpleCommand<ListProvidersResult>(
@@ -43,7 +55,7 @@ export async function listProviders(
 				type: 'list_providers',
 				...(provider ? { agentId: provider } : {}),
 				recheck: options.recheck === true,
-				...(options.sshRemote ? { sshRemoteId: options.sshRemote } : {}),
+				...(sshRemoteId ? { sshRemoteId } : {}),
 			},
 			'list_providers_result',
 			LIST_PROVIDERS_TIMEOUT_MS

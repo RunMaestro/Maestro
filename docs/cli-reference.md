@@ -361,11 +361,11 @@ List the models a provider offers (e.g. opencode, claude-code), as the model pic
 
 List the provider CLIs Maestro detects (e.g. claude-code, codex), as New Agent lists them
 
-| Option              | Description                                                                                                                                                           | Default |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--recheck`         | Detect again past the cache, like the refresh beside a provider in New Agent (finds a CLI installed after Maestro started, and says why a named one is still missing) | -       |
-| `--ssh-remote <id>` | Detect on this SSH remote instead of this machine                                                                                                                     | -       |
-| `--json`            | Output as JSON (for scripting)                                                                                                                                        | -       |
+| Option                      | Description                                                                                                                                                           | Default |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--recheck`                 | Detect again past the cache, like the refresh beside a provider in New Agent (finds a CLI installed after Maestro started, and says why a named one is still missing) | -       |
+| `--ssh-remote <id-or-name>` | Detect on this SSH remote (ID or name) instead of this machine                                                                                                        | -       |
+| `--json`                    | Output as JSON (for scripting)                                                                                                                                        | -       |
 
 ## `maestro-cli list terminals`
 

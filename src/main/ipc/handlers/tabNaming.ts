@@ -30,7 +30,7 @@ import {
 	type ClaudeSpawnDecision,
 } from '../../agents/resolveClaudeSpawnMode';
 import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { AgentError, ToolType } from '../../../shared/types';
 import {
 	parseAgentErrorEffortRejection,
@@ -252,10 +252,12 @@ export async function generateTabName(
 		const ownRemoteBinary = sshRemote ? sessionCustomPath : undefined;
 		// The model the agent's chat turns use, by the same rule as its binary, and
 		// never over a utility model the user chose for these turns.
-		const sessionCustomModel =
-			effectiveAgentType === config.agentType && !utilityModelId
-				? config.sessionCustomModel?.trim() || undefined
-				: undefined;
+		const sessionCustomModel = helperTurnChatModel({
+			chatModel: config.sessionCustomModel,
+			agentType: config.agentType,
+			effectiveAgentType,
+			utilityModelId,
+		});
 
 		// Build the prompt: combine the tab naming prompt with the user's message.
 		// The message is fenced as data and the instruction is restated AFTER it:

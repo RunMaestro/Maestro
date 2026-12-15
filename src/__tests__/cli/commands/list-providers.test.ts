@@ -11,6 +11,14 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
 	withMaestroClient: vi.fn(),
 }));
+// `--ssh-remote` resolves a name or an ID prefix as create-agent does; the
+// desktop only knows a remote by its full ID.
+vi.mock('../../../cli/services/storage', () => ({
+	resolveSshRemoteId: vi.fn((ref: string) => {
+		if (ref === 'remote-1' || ref === 'durable') return 'remote-1';
+		throw new Error(`SSH remote not found: ${ref}`);
+	}),
+}));
 vi.mock('../../../cli/output/formatter', async () =>
 	(await import('../helpers/cliCommandHarness')).createMockCliFormatter({
 		formatDetectedProviders: vi.fn(() => 'PROVIDERS TABLE'),
@@ -107,6 +115,34 @@ describe('list providers command', () => {
 			providers: [CODEX_ROW],
 			debugInfo: DEBUG_INFO,
 		});
+	});
+
+	it('resolves an SSH remote named on the command line to its ID', async () => {
+		const sent = mockSend({ success: true, sshRemoteId: 'remote-1', providers: [CODEX_ROW] });
+
+		await listProviders(undefined, { sshRemote: 'durable' });
+
+		expect(sent().payload).toEqual({
+			type: 'list_providers',
+			recheck: false,
+			sshRemoteId: 'remote-1',
+		});
+		expect(formatDetectedProviders).toHaveBeenCalledWith([CODEX_ROW], null, { onSshRemote: true });
+	});
+
+	it('refuses an unknown SSH remote before asking the desktop', async () => {
+		vi.mocked(withMaestroClient).mockClear();
+
+		await expect(listProviders(undefined, { sshRemote: 'nowhere', json: true })).rejects.toThrow(
+			'__exit__'
+		);
+
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: 'SSH remote not found: nowhere',
+		});
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('exits non-zero with the desktop error', async () => {

@@ -288,7 +288,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	});
 	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR, or
 	// agy's config), so discovery runs with them, on this machine or on the remote.
-	const activeCodexEnv = useSessionStore((s) => {
+	const activeDiscoveryEnv = useSessionStore((s) => {
 		const session = selectActiveSession(s);
 		return session && discoversWithAgentEnv(session.toolType) ? session.customEnvVars : undefined;
 	});
@@ -415,7 +415,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		env: Record<string, string>;
 	} | null>(null);
 	const providerEnvTool =
-		activeToolType && discoversWithAgentEnv(activeToolType) && activeCodexEnv === undefined
+		activeToolType && discoversWithAgentEnv(activeToolType) && activeDiscoveryEnv === undefined
 			? activeToolType
 			: undefined;
 	useEffect(() => {
@@ -721,7 +721,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		activeCwd,
 		activeCustomPath,
 		activeAgentCommands,
-		activeCodexEnv,
+		activeDiscoveryEnv,
 		discoveryShellEnv,
 		providerEnv,
 		activeSshRemoteId,

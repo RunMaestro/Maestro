@@ -26,7 +26,7 @@ import type { AgentDetector } from '../../agents';
 import type Store from 'electron-store';
 import type { AgentConfigsData, MaestroSettings } from '../../stores/types';
 import { captureException } from '../../utils/sentry';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { ToolType } from '../../../shared/types';
 import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
 import type { SessionSshRemoteConfig } from '../../../shared/processConfigTypes';
@@ -192,10 +192,12 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				const cheapTurn = options?.cheapTurn ? cheapTurnSettings(agentType as ToolType) : undefined;
 				// The model the agent's chat turns use, by the same rule as its binary
 				// and arguments above, and never over a utility model the user chose.
-				const chatModel =
-					usingUtilityAgent || (utilityAgentId && utilityModelId)
-						? undefined
-						: options?.customModel?.trim() || undefined;
+				const chatModel = helperTurnChatModel({
+					chatModel: options?.customModel,
+					agentType,
+					effectiveAgentType,
+					utilityModelId: utilityAgentId ? utilityModelId : null,
+				});
 
 				// Use the shared groomContext utility
 				const result = await groomContext(

@@ -1182,7 +1182,7 @@ maestro-cli list providers --recheck
 maestro-cli list providers codex --recheck
 
 # On an SSH remote instead of this machine
-maestro-cli list providers --ssh-remote <remote-id>
+maestro-cli list providers --ssh-remote <remote-id-or-name>
 
 # For scripts: one JSON object with a row per provider
 maestro-cli list providers codex --recheck --json
