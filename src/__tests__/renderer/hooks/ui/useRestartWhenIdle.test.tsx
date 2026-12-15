@@ -49,6 +49,7 @@ function taskRun(
 const updates = {
 	install: vi.fn(),
 };
+const canRelaunch = vi.fn();
 const relaunch = vi.fn();
 
 beforeEach(() => {
@@ -72,10 +73,11 @@ beforeEach(() => {
 	});
 	useNotificationStore.setState({ toasts: [] });
 	updates.install.mockReset().mockResolvedValue(undefined);
+	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
 	Object.assign(window.maestro, {
 		updates,
-		app: { ...window.maestro.app, relaunch, quitSavePending: vi.fn() },
+		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending: vi.fn() },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 });

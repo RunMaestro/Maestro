@@ -1110,9 +1110,20 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					? () => {
 							if (useRestartPendingStore.getState().mode) {
 								cancelRestart();
-							} else {
-								requestRestart('relaunch');
+								return;
 							}
+							void window.maestro.app.canRelaunch().then((check) => {
+								if (!check.success) {
+									notifyToast({
+										type: 'error',
+										title: 'Restart Unavailable',
+										message: check.error ?? 'Restarting Maestro into a new build is not available.',
+										dismissible: true,
+									});
+									return;
+								}
+								requestRestart('relaunch');
+							});
 						}
 					: undefined,
 			setDebugPackageModalOpen,

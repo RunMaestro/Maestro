@@ -52,7 +52,9 @@ const updates = {
 	getStatus: vi.fn(),
 	download: vi.fn(),
 };
+const canRelaunch = vi.fn();
 const relaunch = vi.fn();
+const quitSavePending = vi.fn();
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
@@ -79,10 +81,12 @@ beforeEach(() => {
 	updates.install.mockReset().mockResolvedValue(undefined);
 	updates.getStatus.mockReset().mockResolvedValue({ status: 'idle' });
 	updates.download.mockReset().mockResolvedValue({ success: true });
+	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
+	quitSavePending.mockReset();
 	Object.assign(window.maestro, {
 		updates,
-		app: { ...window.maestro.app, relaunch, quitSavePending: vi.fn() },
+		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
@@ -294,6 +298,28 @@ describe('performDeferredRestart (relaunch)', () => {
 			resumeSessionIds: ['agent-a'],
 		});
 		expect(result).toEqual({ ok: false, stage: 'save', error });
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('stops before saving or arming quitSavePending when canRelaunch refuses', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		canRelaunch.mockResolvedValue({
+			success: false,
+			error: 'Only available in packaged builds.',
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({
+			ok: false,
+			stage: 'relaunch',
+			message: 'Only available in packaged builds.',
+		});
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		expect(quitSavePending).not.toHaveBeenCalled();
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 

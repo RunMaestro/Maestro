@@ -33,7 +33,6 @@ import {
 	Layers,
 	Ticket,
 	PencilLine,
-	RotateCcw,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
@@ -43,8 +42,6 @@ import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { useRestartPendingStore } from '../../stores/restartPendingStore';
-import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
 import { openUrl } from '../../utils/openUrl';
@@ -95,10 +92,6 @@ export function HamburgerMenuContent({
 	const crewEngagedCount = useCrewStore((s) => s.status?.engagedPersonaCount ?? 0);
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const openModal = useModalStore.getState().openModal;
-	const isLifecycleOwner = useIsLifecycleOwner();
-	const restartMode = useRestartPendingStore((s) => s.mode);
-	const requestRestart = useRestartPendingStore((s) => s.requestRestart);
-	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
 	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
 	useEffect(() => {
@@ -838,31 +831,6 @@ export function HamburgerMenuContent({
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
 							Get the latest version, or go back to an earlier one
-						</div>
-					</div>
-				</button>
-			)}
-			{!isWebDesktop() && isLifecycleOwner && (
-				<button
-					onClick={() => {
-						if (restartMode) {
-							cancelRestart();
-						} else {
-							requestRestart('relaunch');
-						}
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<RotateCcw className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							{restartMode ? 'Cancel Pending Restart' : 'Restart Maestro When Idle'}
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							{restartMode
-								? 'Cancel the scheduled restart'
-								: 'Relaunch into the installed build when safe'}
 						</div>
 					</div>
 				</button>

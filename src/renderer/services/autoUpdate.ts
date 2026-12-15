@@ -152,6 +152,20 @@ export async function performDeferredRestart(
 	mode: RestartPendingMode,
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>
 ): Promise<DeferredRestartResult> {
+	// Validate relaunch BEFORE saving Auto Runs or arming app:quitSavePending,
+	// so a refused relaunch never starts the 35 s pre-quit save timer.
+	if (mode === 'relaunch') {
+		const check = await window.maestro.app.canRelaunch();
+		if (!check.success) {
+			logger.warn(`${LOG_CONTEXT} Relaunch unavailable`, undefined, { error: check.error });
+			return {
+				ok: false,
+				stage: 'relaunch',
+				message: check.error ?? 'Could not relaunch Maestro.',
+			};
+		}
+	}
+
 	if (decision.resumeSessionIds.length > 0) {
 		try {
 			await saveAutoRunsForRestart('update');
