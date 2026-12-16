@@ -35,6 +35,8 @@ import {
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
 } from '../services/autoRunRestartResume';
+import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import { hasActiveShellCommands } from '../services/shellCommand';
 import {
 	runExclusiveRestartAttempt,
 	saveActiveFeedbackDraftForRestart,
@@ -303,6 +305,23 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				});
 				return;
 			}
+			// Re-check live draft edits and activity after the async draft save so a
+			// turn, Auto Run, or edit that started during the save is not cut off.
+			if (useFeedbackDraftStore.getState().draftRevision !== draftResult.revision) {
+				notifyToast({
+					type: 'info',
+					title: 'Restart Canceled',
+					message: 'Your Feedback draft changed while preparing to restart. Try again.',
+					dismissible: true,
+				});
+				return;
+			}
+			const liveSessionBusy = selectIsAnySessionBusy(useSessionStore.getState());
+			const liveBatchRunning = selectHasAnyActiveBatch(useBatchStore.getState());
+			if (liveSessionBusy || liveBatchRunning || hasActiveShellCommands()) {
+				setShowBusyWarning(true);
+				return;
+			}
 			cancelRestart();
 			const installResult = await window.maestro.updates.install();
 			if (installResult && installResult.accepted === false) {
@@ -350,6 +369,32 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					});
 					return;
 				}
+			}
+			// Re-check draft edits and (for the resumable-only path) newly started
+			// interactive agent turns before handing off to the installer.
+			const draftChanged = useFeedbackDraftStore.getState().draftRevision !== draftResult.revision;
+			const newInteractiveTurn =
+				onlyResumableWork && selectIsAnySessionBusy(useSessionStore.getState());
+			if (draftChanged || newInteractiveTurn) {
+				setSavingAutoRuns(false);
+				if (attemptId) {
+					try {
+						await window.maestro.autorun.discardRestartResume?.(attemptId);
+					} catch {
+						// Best-effort cleanup before returning to the dialog.
+					}
+				}
+				if (draftChanged) {
+					notifyToast({
+						type: 'info',
+						title: 'Restart Canceled',
+						message: 'Your Feedback draft changed while preparing to restart. Try again.',
+						dismissible: true,
+					});
+				} else {
+					setShowBusyWarning(true);
+				}
+				return;
 			}
 			setShowBusyWarning(false);
 			const installResult = await window.maestro.updates.install();

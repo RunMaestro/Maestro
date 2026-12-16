@@ -206,10 +206,11 @@ export interface DeferredRestartOptions {
  * so the caller keeps Maestro open instead of discarding the user's draft.
  */
 export async function saveActiveFeedbackDraftForRestart(): Promise<
-	{ ok: true } | { ok: false; message: string }
+	{ ok: true; revision: number } | { ok: false; message: string }
 > {
 	const store = useFeedbackDraftStore.getState();
-	if (!store.activeDraft) return { ok: true };
+	const revision = store.draftRevision;
+	if (!store.activeDraft) return { ok: true, revision };
 	const savedId = await store.saveActiveDraft();
 	if (!savedId) {
 		return {
@@ -219,7 +220,7 @@ export async function saveActiveFeedbackDraftForRestart(): Promise<
 				'Could not save your Feedback draft before restarting.',
 		};
 	}
-	return { ok: true };
+	return { ok: true, revision };
 }
 
 async function discardAttemptCheckpoints(
@@ -372,6 +373,7 @@ async function performDeferredRestartExclusive(
 		);
 		return { ok: false, stage: 'draft', message: draftResult.message };
 	}
+	const savedDraftRevision = draftResult.revision;
 	if (options?.isCancelled?.()) {
 		return { ok: false, stage: 'cancelled' };
 	}
@@ -519,6 +521,17 @@ async function performDeferredRestartExclusive(
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
+	}
+	if (useFeedbackDraftStore.getState().draftRevision !== savedDraftRevision) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(`${LOG_CONTEXT} Feedback draft edited during preparation; returning to waiting`);
+		return {
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		};
 	}
 	const syncDecision = decideAutoUpdateRestart(
 		buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })

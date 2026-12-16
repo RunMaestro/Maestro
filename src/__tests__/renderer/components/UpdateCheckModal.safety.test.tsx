@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { UpdateCheckModal } from '../../../renderer/components/UpdateCheckModal';
 import { createMockTheme } from '../../helpers/mockTheme';
+import { createMockSession } from '../../helpers/mockSession';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useRestartPendingStore } from '../../../renderer/stores/restartPendingStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
@@ -101,6 +103,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		useRestartPendingStore.getState().clear();
 		useFeedbackDraftStore.getState().reset();
 		useNotificationStore.setState({ toasts: [] });
+		useSessionStore.setState({ sessions: [] });
 		(window.maestro as any).updates.getStatus = vi.fn().mockResolvedValue({ status: 'idle' });
 		(window.maestro as any).updates.check = vi.fn().mockResolvedValue(updateAvailableResult);
 		(window.maestro.updates.install as any).mockReset();
@@ -337,10 +340,12 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			status: 'downloaded',
 			info: { version: '1.1.0' },
 		});
-		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		const first = render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
 		await waitFor(() => {
 			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
 		});
+		// Unmount the first render so assertions below strictly test the second modal.
+		first.unmount();
 
 		// Verify a stale getStatus() response does not overwrite a newer onStatus event.
 		let resolveStatus!: (status: any) => void;
@@ -355,13 +360,86 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			statusCallback = cb;
 			return vi.fn();
 		});
-		const { unmount } = render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
-		statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
-		resolveStatus({ status: 'idle' });
-		await waitFor(() => {
-			expect(screen.getAllByText('Restart to Update').length).toBeGreaterThan(0);
+		const second = render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => expect(statusCallback).not.toBeNull());
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
 		});
-		unmount();
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+		// Now resolve the stale initial getStatus() as idle and let microtasks flush:
+		// without the receivedStatusEvent guard, this would overwrite downloaded with idle.
+		await act(async () => {
+			resolveStatus({ status: 'idle' });
+			await Promise.resolve();
+		});
+		expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		second.unmount();
+	});
+
+	it('updates a secondary window dialog out of Downloading when updates:status delivers downloaded', async () => {
+		mockIsLifecycleOwner = false;
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => expect(statusCallback).not.toBeNull());
+
+		act(() => {
+			statusCallback!({
+				status: 'downloading',
+				progress: { percent: 50, bytesPerSecond: 1000, total: 1000, transferred: 500 },
+			});
+		});
+		await waitFor(() => {
+			expect(
+				screen.getByText('Switch to the main Maestro window to monitor and install this update.')
+			).toBeInTheDocument();
+		});
+
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		});
+		await waitFor(() => {
+			expect(
+				screen.getByText('Switch to the main Maestro window to restart and install updates.')
+			).toBeInTheDocument();
+		});
+	});
+
+	it('re-checks activity after Feedback draft save in Restart to Update and shows busy warning instead of installing', async () => {
+		let resolveDraft!: (id: string | null) => void;
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'draft' } as never,
+			draftRevision: 1,
+			saveActiveDraft: vi.fn(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveDraft = resolve;
+					})
+			),
+			saveError: null,
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
+
+		// An agent becomes busy while the Feedback draft save is in flight.
+		act(() => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'a', state: 'busy' })],
+			});
+			resolveDraft('d1');
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
 
 	it('shows the waiting message until restartCommitted is true even when isAppActive is false', async () => {

@@ -916,6 +916,32 @@ describe('performDeferredRestart (relaunch)', () => {
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 
+	it('returns busy and discards checkpoints when Feedback draft is edited during preparation', async () => {
+		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'draft-1', summary: 'v1' } as never,
+			draftRevision: 1,
+			saveActiveDraft,
+			saveError: null,
+		});
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		registerSessionPersistenceFlush(async () => {
+			// User edits the Feedback draft while session flush is in flight.
+			useFeedbackDraftStore.getState().setActiveDraft({ id: 'draft-1', summary: 'v2' } as never);
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
 	it('returns busy and discards attempt when commitRestartResume does not promote every saved run', async () => {
 		trackAutoRunLaunch('agent-a', docConfig, '/f');
 		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });

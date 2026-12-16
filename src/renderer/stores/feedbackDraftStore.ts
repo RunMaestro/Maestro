@@ -53,6 +53,8 @@ interface FeedbackDraftState {
 	activeDraftId: string | null;
 	/** Live in-memory snapshot of the open editor, published by FeedbackChatView */
 	activeDraft: FeedbackDraft | null;
+	/** Monotonic counter bumped on every `setActiveDraft` edit so restarts can detect mid-flight edits. */
+	draftRevision: number;
 	/** Last draft-save error, surfaced by the editor; null when the last save succeeded */
 	saveError: string | null;
 	setMinimized: (minimized: boolean) => void;
@@ -88,10 +90,12 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	resumeDraftId: null,
 	activeDraftId: null,
 	activeDraft: null,
+	draftRevision: 0,
 	saveError: null,
 	setMinimized: (minimized) => set({ isMinimized: minimized }),
 	setHasDraft: (hasDraft) => set({ hasDraft }),
-	setActiveDraft: (draft) => set({ activeDraft: draft }),
+	setActiveDraft: (draft) =>
+		set((state) => ({ activeDraft: draft, draftRevision: state.draftRevision + 1 })),
 	loadDrafts: async () => {
 		try {
 			const { drafts } = await window.maestro.feedback.drafts.list();
@@ -171,6 +175,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			isMinimized: false,
 			hasDraft: false,
 			activeDraft: null,
+			draftRevision: 0,
 			activeDraftId: null,
 			resumeDraftId: null,
 			saveError: null,
