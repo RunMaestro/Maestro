@@ -15,6 +15,8 @@
 
 import { create } from 'zustand';
 import type { UpdateDownloadKind } from '../../shared/updateRollback';
+import { notifyToast } from './notificationStore';
+import { useQuitWhenIdleStore } from './quitWhenIdleStore';
 
 export type RestartPendingMode = 'update' | 'relaunch';
 export type DownloadKind = UpdateDownloadKind;
@@ -48,17 +50,30 @@ export const useRestartPendingStore = create<RestartPendingState>((set) => ({
 	downloadKind: null,
 	committed: false,
 	requestId: 0,
-	requestRestart: (mode, options) =>
-		set((s) =>
-			s.committed
-				? s
-				: {
-						mode,
-						downloadKind: mode === 'update' ? (options?.downloadKind ?? 'update') : null,
-						committed: false,
-						requestId: s.requestId + 1,
-					}
-		),
+	requestRestart: (mode, options) => {
+		let replacedQuit = false;
+		set((s) => {
+			if (s.committed) return s;
+			if (useQuitWhenIdleStore.getState().armed) {
+				useQuitWhenIdleStore.getState().cancel();
+				replacedQuit = true;
+			}
+			return {
+				mode,
+				downloadKind: mode === 'update' ? (options?.downloadKind ?? 'update') : null,
+				committed: false,
+				requestId: s.requestId + 1,
+			};
+		});
+		if (replacedQuit) {
+			notifyToast({
+				type: 'info',
+				title: 'Quit When Idle Replaced',
+				message: 'Pending quit was replaced by Restart When Idle.',
+				dismissible: true,
+			});
+		}
+	},
 	markCommitted: () => set({ committed: true }),
 	clearCommitted: () => set({ committed: false }),
 	cancel: () =>

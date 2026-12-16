@@ -89,7 +89,9 @@ export function useAutoInstallUpdates(): void {
 					return;
 				}
 				restartingRef.current = true;
-				const restarted = await performAutoUpdateRestart(decision);
+				const restarted = await performAutoUpdateRestart(decision, {
+					expectedVersion: downloadedVersion,
+				});
 				if (!restarted) restartingRef.current = false;
 			} catch (error) {
 				restartingRef.current = false;

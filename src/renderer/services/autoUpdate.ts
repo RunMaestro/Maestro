@@ -12,6 +12,7 @@
  */
 
 import { useBatchStore } from '../stores/batchStore';
+import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { selectHasAnyRunnableQueuedWork, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -179,6 +180,7 @@ export type DeferredRestartResult =
 	| { ok: true }
 	| { ok: false; stage: 'cancelled' }
 	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision }
+	| { ok: false; stage: 'draft'; message: string }
 	| { ok: false; stage: 'save'; error: unknown }
 	| { ok: false; stage: 'flush'; error: unknown }
 	| { ok: false; stage: 'checkpoint'; error: unknown }
@@ -192,8 +194,32 @@ export interface DeferredRestartOptions {
 	onCommit?: () => void;
 	/** Whether Auto Runs may be saved and resumed across this restart. */
 	allowAutoRunResume?: boolean;
+	/** Downloaded update version approved by the watcher (for `mode === 'update'`). */
+	expectedVersion?: string;
 	/** Override for idle re-evaluation right before commit (for tests). */
 	reEvaluate?: () => Promise<AutoUpdateRestartDecision>;
+}
+
+/**
+ * Save any open Feedback draft before a restart commits. A no-op when the
+ * Feedback editor is empty. Returns `{ ok: false, message }` if the save fails
+ * so the caller keeps Maestro open instead of discarding the user's draft.
+ */
+export async function saveActiveFeedbackDraftForRestart(): Promise<
+	{ ok: true } | { ok: false; message: string }
+> {
+	const store = useFeedbackDraftStore.getState();
+	if (!store.activeDraft) return { ok: true };
+	const savedId = await store.saveActiveDraft();
+	if (!savedId) {
+		return {
+			ok: false,
+			message:
+				useFeedbackDraftStore.getState().saveError ??
+				'Could not save your Feedback draft before restarting.',
+		};
+	}
+	return { ok: true };
 }
 
 async function discardAttemptCheckpoints(
@@ -333,6 +359,23 @@ async function performDeferredRestartExclusive(
 		}
 	}
 
+	// Save any live Feedback draft before touching checkpoints or quitting so a
+	// deferred restart never discards an unsaved draft.
+	const draftResult = await saveActiveFeedbackDraftForRestart();
+	if (!draftResult.ok) {
+		logger.warn(
+			`${LOG_CONTEXT} Could not save Feedback draft; ${mode} restart postponed`,
+			undefined,
+			{
+				message: draftResult.message,
+			}
+		);
+		return { ok: false, stage: 'draft', message: draftResult.message };
+	}
+	if (options?.isCancelled?.()) {
+		return { ok: false, stage: 'cancelled' };
+	}
+
 	let savedAutoRuns = false;
 	const savedRuns = new Map<string, AutoRunResumeCursor>();
 	if (decision.resumeSessionIds.length > 0) {
@@ -415,15 +458,36 @@ async function performDeferredRestartExclusive(
 				activeRunIds.push(cursor.runId);
 			}
 		}
+		let promotedRunIds: string[] | undefined;
 		try {
-			await window.maestro.autorun.commitRestartResume?.(attemptId, activeRunIds);
+			promotedRunIds = await window.maestro.autorun.commitRestartResume?.(attemptId, activeRunIds);
 		} catch (error) {
 			disarmQuitSave();
+			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 			logger.warn(`${LOG_CONTEXT} Could not commit Auto Run checkpoints`, undefined, {
 				attemptId,
 				error: String(error),
 			});
 			return { ok: false, stage: 'checkpoint', error };
+		}
+		if (Array.isArray(promotedRunIds)) {
+			const promotedSet = new Set(promotedRunIds);
+			const allPromoted = activeRunIds.every((id) => promotedSet.has(id));
+			if (!allPromoted) {
+				disarmQuitSave();
+				const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+				if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+				logger.warn(
+					`${LOG_CONTEXT} Not all Auto Run checkpoints were promoted; returning to waiting`,
+					undefined,
+					{ attemptId, activeRunIds, promotedRunIds }
+				);
+				return {
+					ok: false,
+					stage: 'busy',
+					decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+				};
+			}
 		}
 	}
 
@@ -479,7 +543,11 @@ async function performDeferredRestartExclusive(
 		});
 		// Point of no return: updates.install() quits and installs the update.
 		options?.onCommit?.();
-		const installResult = await window.maestro.updates.install({ requireCueIdle: true });
+		const installResult = await window.maestro.updates.install({
+			requireCueIdle: true,
+			attemptId,
+			...(options?.expectedVersion && { expectedVersion: options.expectedVersion }),
+		});
 		if (installResult && installResult.accepted === false) {
 			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 			if (installResult.busy) {
@@ -536,8 +604,11 @@ async function performDeferredRestartExclusive(
  * fails, so no run is lost to a restart it would not come back from.
  */
 export async function performAutoUpdateRestart(
-	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>
+	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
+	options?: { expectedVersion?: string }
 ): Promise<boolean> {
-	const result = await performDeferredRestart('update', decision);
+	const result = await performDeferredRestart('update', decision, {
+		expectedVersion: options?.expectedVersion,
+	});
 	return result.ok;
 }

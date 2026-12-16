@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { BatchRunConfig, BatchRunState } from '../../../renderer/types';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -68,6 +69,7 @@ const onCommandExit = vi.fn(() => () => {});
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
 	registerSessionPersistenceFlush(null);
+	useFeedbackDraftStore.getState().reset();
 	useBatchStore.setState({ batchRunStates: {} });
 	useGroupChatStore.setState({
 		groupChats: [],
@@ -828,7 +830,9 @@ describe('performDeferredRestart (relaunch)', () => {
 			resumeSessionIds: ['agent-a'],
 		});
 		expect(updateRes).toMatchObject({ ok: false, stage: 'busy' });
-		expect(updates.install).toHaveBeenCalledWith({ requireCueIdle: true });
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({ requireCueIdle: true, attemptId: expect.any(String) })
+		);
 		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 
 		relaunch.mockResolvedValueOnce({
@@ -870,5 +874,92 @@ describe('performDeferredRestart (relaunch)', () => {
 		resolveCmd({ exitCode: 0 });
 		await cmdPromise;
 		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(false);
+	});
+
+	it('saves an active Feedback draft before restart and aborts with stage draft when saving fails', async () => {
+		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: '', summary: 'unsaved' } as never,
+			saveActiveDraft,
+			saveError: null,
+		});
+
+		const okRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(okRes).toEqual({ ok: true });
+		expect(saveActiveDraft).toHaveBeenCalledTimes(1);
+
+		const failSave = vi.fn().mockImplementation(async () => {
+			useFeedbackDraftStore.setState({
+				saveError: 'Could not save your draft. Your changes are still here; try again.',
+			});
+			return null;
+		});
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: '', summary: 'unsaved' } as never,
+			saveActiveDraft: failSave,
+			saveError: null,
+		});
+		relaunch.mockClear();
+
+		const failRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(failRes).toEqual({
+			ok: false,
+			stage: 'draft',
+			message: 'Could not save your draft. Your changes are still here; try again.',
+		});
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns busy and discards attempt when commitRestartResume does not promote every saved run', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockResolvedValueOnce([]);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards attempt checkpoints when commitRestartResume rejects', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockRejectedValueOnce(new Error('disk full'));
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'checkpoint' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('passes expectedVersion to updates.install for deferred update restarts', async () => {
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: [] },
+			{ expectedVersion: '1.2.0' }
+		);
+
+		expect(result).toEqual({ ok: true });
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({
+				requireCueIdle: true,
+				expectedVersion: '1.2.0',
+				attemptId: expect.any(String),
+			})
+		);
 	});
 });

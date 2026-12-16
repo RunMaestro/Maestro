@@ -4,6 +4,7 @@ import type { BatchRunConfig, BatchRunState } from '../../../../renderer/types';
 import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
 import { useRestartWhenIdle } from '../../../../renderer/hooks/ui/useRestartWhenIdle';
 import { useRestartPendingStore } from '../../../../renderer/stores/restartPendingStore';
+import { useQuitWhenIdleStore } from '../../../../renderer/stores/quitWhenIdleStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { useGroupChatStore } from '../../../../renderer/stores/groupChatStore';
@@ -63,6 +64,7 @@ beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
 	registerSessionPersistenceFlush(null);
 	useRestartPendingStore.getState().clear();
+	useQuitWhenIdleStore.getState().cancel();
 	useBatchStore.setState({ batchRunStates: {} });
 	useSessionStore.setState({ sessions: [] });
 	useGroupChatStore.setState({
@@ -100,6 +102,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	useRestartPendingStore.getState().clear();
+	useQuitWhenIdleStore.getState().cancel();
 	registerSessionPersistenceFlush(null);
 });
 
@@ -444,5 +447,32 @@ describe('useRestartWhenIdle', () => {
 		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
 		expect(useRestartPendingStore.getState().committed).toBe(false);
 		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+	});
+
+	it('replaces Quit When Idle with Restart When Idle (and vice versa) while refusing Quit after commit', () => {
+		// Order 1: Quit armed -> Restart replaces it with a toast.
+		useQuitWhenIdleStore.getState().arm({ resumeAutoRuns: true });
+		expect(useQuitWhenIdleStore.getState().armed).toBe(true);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+		expect(useQuitWhenIdleStore.getState().armed).toBe(false);
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Quit When Idle Replaced');
+
+		// Order 2: Restart armed (uncommitted) -> Quit replaces it with a toast.
+		useQuitWhenIdleStore.getState().arm();
+		expect(useRestartPendingStore.getState().mode).toBeNull();
+		expect(useQuitWhenIdleStore.getState().armed).toBe(true);
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Restart When Idle Replaced');
+
+		// Order 3: Restart committed -> Quit is refused with a toast and restart stays in control.
+		useRestartPendingStore.getState().requestRestart('relaunch');
+		useRestartPendingStore.getState().markCommitted();
+		useQuitWhenIdleStore.getState().arm();
+		expect(useQuitWhenIdleStore.getState().armed).toBe(false);
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+		expect(useRestartPendingStore.getState().committed).toBe(true);
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe(
+			'Restart Already In Progress'
+		);
 	});
 });

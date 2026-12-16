@@ -4,6 +4,8 @@ import React from 'react';
 import { UpdateCheckModal } from '../../../renderer/components/UpdateCheckModal';
 import { createMockTheme } from '../../helpers/mockTheme';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useRestartPendingStore } from '../../../renderer/stores/restartPendingStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
@@ -97,6 +99,9 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		vi.clearAllMocks();
 		mockIsLifecycleOwner = true;
 		useRestartPendingStore.getState().clear();
+		useFeedbackDraftStore.getState().reset();
+		useNotificationStore.setState({ toasts: [] });
+		(window.maestro as any).updates.getStatus = vi.fn().mockResolvedValue({ status: 'idle' });
 		(window.maestro as any).updates.check = vi.fn().mockResolvedValue(updateAvailableResult);
 		(window.maestro.updates.install as any).mockReset();
 		vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
@@ -325,5 +330,77 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
 		});
 		expect(useRestartPendingStore.getState().mode).toBeNull();
+	});
+
+	it('hydrates downloaded status from updates.getStatus() on mount and ignores stale responses after an event', async () => {
+		(window.maestro.updates.getStatus as any).mockResolvedValueOnce({
+			status: 'downloaded',
+			info: { version: '1.1.0' },
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		// Verify a stale getStatus() response does not overwrite a newer onStatus event.
+		let resolveStatus!: (status: any) => void;
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.getStatus as any).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveStatus = resolve;
+				})
+		);
+		(window.maestro.updates.onStatus as any).mockImplementationOnce((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		const { unmount } = render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		resolveStatus({ status: 'idle' });
+		await waitFor(() => {
+			expect(screen.getAllByText('Restart to Update').length).toBeGreaterThan(0);
+		});
+		unmount();
+	});
+
+	it('shows the waiting message until restartCommitted is true even when isAppActive is false', async () => {
+		useBatchStore.setState({ batchRunStates: {} });
+		useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'update' });
+		await renderDownloaded('Restart pending');
+
+		expect(
+			screen.getByText(
+				'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
+			)
+		).toBeInTheDocument();
+		expect(screen.queryByText('Restarting…')).not.toBeInTheDocument();
+
+		useRestartPendingStore.getState().markCommitted();
+		await waitFor(() => {
+			expect(screen.getByText('Restarting…')).toBeInTheDocument();
+		});
+	});
+
+	it('aborts immediate Restart to Update when saving an active Feedback draft fails', async () => {
+		const failSave = vi.fn().mockImplementation(async () => {
+			useFeedbackDraftStore.setState({
+				saveError: 'Could not save your draft. Your changes are still here; try again.',
+			});
+			return null;
+		});
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: '', summary: 'unsaved' } as never,
+			saveActiveDraft: failSave,
+			saveError: null,
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(failSave).toHaveBeenCalledTimes(1);
+		});
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Restart Canceled');
 	});
 });

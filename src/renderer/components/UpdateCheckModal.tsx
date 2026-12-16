@@ -35,7 +35,10 @@ import {
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
 } from '../services/autoRunRestartResume';
-import { runExclusiveRestartAttempt } from '../services/autoUpdate';
+import {
+	runExclusiveRestartAttempt,
+	saveActiveFeedbackDraftForRestart,
+} from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { generateId } from '../utils/ids';
 import { formatSize } from '../../shared/formatters';
@@ -178,15 +181,31 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		};
 	}, [showRollback, enableBetaUpdates, rollbackReload]);
 
-	// Subscribe to update status changes
+	// Subscribe to update status changes and hydrate initial status on mount
+	// so opening the main window's dialog after a download started or finished
+	// elsewhere immediately shows the current package state.
 	useEffect(() => {
-		const unsubscribe = window.maestro.updates.onStatus((status) => {
+		let cancelled = false;
+		let receivedStatusEvent = false;
+		const applyStatus = (status: UpdateStatus) => {
+			if (cancelled) return;
 			setDownloadStatus(status);
 			if (status.status === 'error' && status.error) {
 				setDownloadError(status.error);
 			}
+		};
+		const unsubscribe = window.maestro.updates.onStatus((status) => {
+			receivedStatusEvent = true;
+			applyStatus(status);
 		});
-		return () => unsubscribe();
+		void window.maestro.updates.getStatus?.().then((status) => {
+			if (receivedStatusEvent || !status) return;
+			applyStatus(status);
+		});
+		return () => {
+			cancelled = true;
+			unsubscribe();
+		};
 	}, []);
 
 	const checkForUpdates = async () => {
@@ -274,6 +293,16 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			return;
 		}
 		const attempt = await runExclusiveRestartAttempt(async () => {
+			const draftResult = await saveActiveFeedbackDraftForRestart();
+			if (!draftResult.ok) {
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: draftResult.message,
+					dismissible: true,
+				});
+				return;
+			}
 			cancelRestart();
 			const installResult = await window.maestro.updates.install();
 			if (installResult && installResult.accepted === false) {
@@ -293,6 +322,16 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
 		const attempt = await runExclusiveRestartAttempt(async () => {
+			const draftResult = await saveActiveFeedbackDraftForRestart();
+			if (!draftResult.ok) {
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: draftResult.message,
+					dismissible: true,
+				});
+				return;
+			}
 			let attemptId: string | undefined;
 			cancelRestart();
 			if (resumableCount > 0) {
@@ -387,37 +426,50 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const renderDownloadProgress = (kind: DownloadKind, label: string) =>
 		isDownloading && downloadStatus.progress && ownsDownload(kind) ? (
-			<div className="space-y-2">
+			!isLifecycleOwner ? (
 				<div
-					className="flex items-center justify-between text-xs"
-					style={{ color: theme.colors.textDim }}
+					className="p-3 rounded-lg border text-xs text-center"
+					style={{
+						backgroundColor: theme.colors.bgActivity,
+						borderColor: theme.colors.border,
+						color: theme.colors.textDim,
+					}}
 				>
-					<span>{label}</span>
-					<span>{Math.round(downloadStatus.progress.percent)}%</span>
+					Switch to the main Maestro window to monitor and install this update.
 				</div>
-				<div
-					className="h-2 rounded-full overflow-hidden"
-					style={{ backgroundColor: theme.colors.bgActivity }}
-				>
+			) : (
+				<div className="space-y-2">
 					<div
-						className="h-full transition-all duration-300 rounded-full"
-						style={{
-							width: `${downloadStatus.progress.percent}%`,
-							backgroundColor: theme.colors.accent,
-						}}
-					/>
+						className="flex items-center justify-between text-xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>{label}</span>
+						<span>{Math.round(downloadStatus.progress.percent)}%</span>
+					</div>
+					<div
+						className="h-2 rounded-full overflow-hidden"
+						style={{ backgroundColor: theme.colors.bgActivity }}
+					>
+						<div
+							className="h-full transition-all duration-300 rounded-full"
+							style={{
+								width: `${downloadStatus.progress.percent}%`,
+								backgroundColor: theme.colors.accent,
+							}}
+						/>
+					</div>
+					<div
+						className="flex items-center justify-between text-xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>
+							{formatSize(downloadStatus.progress.transferred)} /{' '}
+							{formatSize(downloadStatus.progress.total)}
+						</span>
+						<span>{formatSize(downloadStatus.progress.bytesPerSecond)}/s</span>
+					</div>
 				</div>
-				<div
-					className="flex items-center justify-between text-xs"
-					style={{ color: theme.colors.textDim }}
-				>
-					<span>
-						{formatSize(downloadStatus.progress.transferred)} /{' '}
-						{formatSize(downloadStatus.progress.total)}
-					</span>
-					<span>{formatSize(downloadStatus.progress.bytesPerSecond)}/s</span>
-				</div>
-			</div>
+			)
 		) : null;
 
 	// What follows a finished download, for an update and a rollback alike: a
@@ -451,7 +503,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							Restart pending
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							{isAppActive
+							{!restartCommitted
 								? (pendingDownloadKind ?? activeDownloadKind) === 'rollback'
 									? 'Maestro will restart automatically once all agents and Auto Runs finish.'
 									: 'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'

@@ -88,6 +88,7 @@ export function useRestartWhenIdle(): void {
 				// a rollback from the actual updater status so a rollback started
 				// outside UpdateCheckModal (e.g. CLI) never gets save-and-resume.
 				let effectiveAllowAutoRunResume = allowAutoRunResume;
+				let expectedVersion: string | undefined;
 				if (activeMode === 'update') {
 					try {
 						const status = await window.maestro.updates.getStatus?.();
@@ -108,9 +109,10 @@ export function useRestartWhenIdle(): void {
 								});
 								return;
 							}
+							expectedVersion = status.info?.version;
 							if (effectiveAllowAutoRunResume) {
 								effectiveAllowAutoRunResume =
-									resolveUpdateDownloadKind(status.info?.version, __APP_VERSION__) === 'update';
+									resolveUpdateDownloadKind(expectedVersion, __APP_VERSION__) === 'update';
 							}
 						}
 					} catch (error) {
@@ -134,6 +136,7 @@ export function useRestartWhenIdle(): void {
 				restartingRef.current = true;
 				const result = await performDeferredRestart(activeMode, decision, {
 					allowAutoRunResume: effectiveAllowAutoRunResume,
+					expectedVersion,
 					isCancelled: isRestartCancelled,
 					onCommit: markCommitted,
 				});
@@ -155,13 +158,15 @@ export function useRestartWhenIdle(): void {
 					type: 'error',
 					title: 'Restart Canceled',
 					message:
-						result.stage === 'save'
-							? `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`
-							: result.stage === 'flush'
-								? `Could not save sessions before restarting: ${ipcErrorMessage(result.error)}`
-								: result.stage === 'checkpoint'
-									? `Could not update Auto Run restart checkpoints: ${ipcErrorMessage(result.error)}`
-									: result.message,
+						result.stage === 'draft'
+							? result.message
+							: result.stage === 'save'
+								? `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`
+								: result.stage === 'flush'
+									? `Could not save sessions before restarting: ${ipcErrorMessage(result.error)}`
+									: result.stage === 'checkpoint'
+										? `Could not update Auto Run restart checkpoints: ${ipcErrorMessage(result.error)}`
+										: result.message,
 					dismissible: true,
 				});
 			} catch (error) {

@@ -7,6 +7,8 @@
  */
 
 import { create } from 'zustand';
+import { notifyToast } from './notificationStore';
+import { useRestartPendingStore } from './restartPendingStore';
 
 interface QuitWhenIdleState {
 	/** True while the app is waiting for operations to finish before quitting. */
@@ -27,6 +29,30 @@ interface QuitWhenIdleState {
 export const useQuitWhenIdleStore = create<QuitWhenIdleState>((set) => ({
 	armed: false,
 	resumeAutoRuns: false,
-	arm: (options) => set({ armed: true, resumeAutoRuns: options?.resumeAutoRuns ?? false }),
+	arm: (options) => {
+		const restartState = useRestartPendingStore.getState();
+		if (restartState.committed) {
+			notifyToast({
+				type: 'error',
+				title: 'Restart Already In Progress',
+				message: 'Maestro is already restarting; Quit When Idle cannot replace it.',
+				dismissible: true,
+			});
+			return;
+		}
+		const replacedRestart = restartState.mode !== null;
+		if (replacedRestart) {
+			restartState.cancel();
+		}
+		set({ armed: true, resumeAutoRuns: options?.resumeAutoRuns ?? false });
+		if (replacedRestart) {
+			notifyToast({
+				type: 'info',
+				title: 'Restart When Idle Replaced',
+				message: 'Pending restart was replaced by Quit When Idle.',
+				dismissible: true,
+			});
+		}
+	},
 	cancel: () => set({ armed: false, resumeAutoRuns: false }),
 }));
