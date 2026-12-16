@@ -17,6 +17,7 @@ import {
 	type AgentRunProvider,
 	type AgentRunStatus,
 } from './types';
+import { touchedFileTotal } from './bounds';
 
 const AGENT_RUN_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_STATUSES);
 const AGENT_RUN_CHECK_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_CHECK_STATUSES);
@@ -505,7 +506,7 @@ export function summarizeAgentRun(run: AgentRun): AgentRunSummary {
 		updatedAt: run.updatedAt,
 		provider: run.provider,
 		status: run.status,
-		touchedFileCount: run.touchedFiles.length,
+		touchedFileCount: touchedFileTotal(run),
 		artifactCount: run.artifacts.length,
 		checkCount: run.checks.length,
 		pendingCheckCount,

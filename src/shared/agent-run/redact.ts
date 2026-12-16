@@ -8,7 +8,9 @@
  * identically, and so it is trivially testable.
  */
 
-const MAX_PROMPT_CHARS = 4000;
+/** The longest prompt the run ledger keeps, before its truncation marker. */
+export const AGENT_RUN_PROMPT_MAX_CHARS = 4000;
+const MAX_PROMPT_CHARS = AGENT_RUN_PROMPT_MAX_CHARS;
 
 /** Secret-shaped patterns replaced with a fixed placeholder. */
 const SECRET_PATTERNS: readonly RegExp[] = [
@@ -37,8 +39,11 @@ export function redactPrompt(prompt: string | undefined): string | undefined {
 	for (const pattern of SECRET_PATTERNS) {
 		out = out.replace(pattern, PLACEHOLDER);
 	}
-	if (out.length > MAX_PROMPT_CHARS) {
-		out = `${out.slice(0, MAX_PROMPT_CHARS)}...[truncated ${out.length - MAX_PROMPT_CHARS} chars]`;
-	}
-	return out;
+	return clipLedgerPrompt(out);
+}
+
+/** Cap a ledger prompt at the stored length, marking how much was cut. */
+export function clipLedgerPrompt(prompt: string): string {
+	if (prompt.length <= MAX_PROMPT_CHARS) return prompt;
+	return `${prompt.slice(0, MAX_PROMPT_CHARS)}...[truncated ${prompt.length - MAX_PROMPT_CHARS} chars]`;
 }
