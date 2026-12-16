@@ -62,6 +62,9 @@ const CODE_ALPHABET = '23456789BCDFGHJKMNPQRSTVWXYZ';
 /** Length of a pairing code. Six is what fits on a phone keypad without hating it. */
 const CODE_LENGTH = 6;
 
+/** A device's name and platform arrive from the device. Long enough for any real label. */
+const MAX_DEVICE_NAME_LENGTH = 80;
+
 // ---------------------------------------------------------------------------
 // Shapes
 // ---------------------------------------------------------------------------
@@ -309,26 +312,15 @@ export class PairingService {
 		if (entry.request.expiresAt <= this.options.now()) return null;
 
 		await this.load();
-		const now = this.options.now();
-		const token = randomBytes(32).toString('base64url');
-		const tokenSalt = randomBytes(16).toString('hex');
-		const record: PairedDeviceRecord = {
-			id: randomBytes(12).toString('hex'),
-			name: (nameOverride ?? entry.request.name).trim() || 'Unnamed device',
+		const { record, token } = this.mintDevice({
+			name: nameOverride ?? entry.request.name,
 			platform: entry.request.platform,
 			appVersion: entry.request.appVersion,
-			createdAt: now,
-			lastConnectedAt: null,
-			lastCandidateType: 'unknown',
-			revokedAt: null,
-			tokenHash: hashToken(token, tokenSalt),
-			tokenSalt,
-		};
-		this.devices.set(record.id, record);
+		});
 		entry.decision = 'approved';
 		entry.token = token;
 		entry.deviceId = record.id;
-		entry.request.expiresAt = now + this.options.approvalTtlMs;
+		entry.request.expiresAt = this.options.now() + this.options.approvalTtlMs;
 
 		// The window closes with the approval: it has done its job, and a code
 		// that outlived the pairing it authorised would pair a second device.
@@ -337,6 +329,28 @@ export class PairingService {
 		await this.persist();
 		logger.info(`Paired device '${record.name}' (${record.platform})`, LOG_CONTEXT);
 		return toView(record);
+	}
+
+	/**
+	 * Register the web interface as a device, with no code and no approval sheet.
+	 *
+	 * Only the signaling service calls this, and only for a socket the web server
+	 * admitted as an owner. The ceremony above has a person NAME a phone before it
+	 * talks; a page that can already invoke every bridge channel holds strictly
+	 * more than a device ever will, so asking it to approve itself would be
+	 * theatre. The device still gets a real record: it shows in the list, and
+	 * Revoke and Forget work (the page registers again on its next press).
+	 */
+	async registerOwnerDevice(identity: {
+		name: string;
+		platform: string;
+		appVersion?: string;
+	}): Promise<{ device: PairedDeviceView; token: string }> {
+		await this.load();
+		const { record, token } = this.mintDevice(identity);
+		await this.persist();
+		logger.info(`Registered web interface device '${record.name}'`, LOG_CONTEXT);
+		return { device: toView(record), token };
 	}
 
 	/** The other affirmative action. The code is already spent either way. */
@@ -544,6 +558,35 @@ export class PairingService {
 	}
 
 	// -- Internals -----------------------------------------------------------
+
+	/**
+	 * Mint a device record and its token, and add it to the in-memory list.
+	 *
+	 * The one place a credential is created, for both routes in: the approval
+	 * sheet and the web interface. The caller persists. The plain token is
+	 * returned to the caller and never stored; only its salted hash is.
+	 */
+	private mintDevice(identity: { name: string; platform: string; appVersion?: string }): {
+		record: PairedDeviceRecord;
+		token: string;
+	} {
+		const token = randomBytes(32).toString('base64url');
+		const tokenSalt = randomBytes(16).toString('hex');
+		const record: PairedDeviceRecord = {
+			id: randomBytes(12).toString('hex'),
+			name: identity.name.trim().slice(0, MAX_DEVICE_NAME_LENGTH) || 'Unnamed device',
+			platform: identity.platform.trim().slice(0, MAX_DEVICE_NAME_LENGTH) || 'unknown',
+			appVersion: identity.appVersion,
+			createdAt: this.options.now(),
+			lastConnectedAt: null,
+			lastCandidateType: 'unknown',
+			revokedAt: null,
+			tokenHash: hashToken(token, tokenSalt),
+			tokenSalt,
+		};
+		this.devices.set(record.id, record);
+		return { record, token };
+	}
 
 	/**
 	 * The short digest a user compares between the two screens.

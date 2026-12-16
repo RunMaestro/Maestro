@@ -261,6 +261,42 @@ describe('desktop approval', () => {
 	});
 });
 
+describe('web interface registration', () => {
+	it('mints a stored, hashed credential that a fresh service authenticates', async () => {
+		const service = createService();
+		const { device, token } = await service.registerOwnerDevice({
+			name: '  Web interface (Chrome on Mac)  ',
+			platform: 'browser',
+		});
+		expect(device.name).toBe('Web interface (Chrome on Mac)');
+		expect(readFileSync(filePath, 'utf-8')).not.toContain(token);
+		// Registration is not an approval: no pairing window opens or closes.
+		expect(service.currentOffer()).toBeNull();
+
+		const reloaded = createService();
+		expect(await reloaded.authenticate(device.id, token)).toMatchObject({ id: device.id });
+	});
+
+	it('is revocable like any paired device', async () => {
+		const service = createService();
+		const { device, token } = await service.registerOwnerDevice({
+			name: 'Web interface',
+			platform: 'browser',
+		});
+		await service.revoke(device.id);
+		expect(await service.authenticate(device.id, token)).toBeNull();
+	});
+
+	it('caps a name the device chose', async () => {
+		const service = createService();
+		const { device } = await service.registerOwnerDevice({
+			name: 'x'.repeat(500),
+			platform: 'browser',
+		});
+		expect(device.name).toHaveLength(80);
+	});
+});
+
 describe('token storage', () => {
 	it('never writes the token in plain text', async () => {
 		const service = createService();

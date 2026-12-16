@@ -81,6 +81,17 @@ export interface VoiceStartSessionResult {
 	substitutions: VoiceProviderSubstitution[];
 }
 
+/**
+ * What `window.maestro.voice.start()` resolves to in a renderer.
+ *
+ * The snapshot is null where the session runs on another machine: the web
+ * interface holds the floor as a device and learns the session from its event
+ * stream instead.
+ */
+export type VoiceStartReply = Omit<VoiceStartSessionResult, 'snapshot'> & {
+	snapshot: VoiceSessionSnapshot | null;
+};
+
 export interface ACappellaHandlerDependencies {
 	settingsStore: {
 		get: (key: string, defaultValue?: unknown) => unknown;

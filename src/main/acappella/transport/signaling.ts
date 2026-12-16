@@ -9,7 +9,10 @@
  *
  *   1. **Pairing** (`pair-claim`, `pair-poll`) is the only thing an unpaired
  *      device may say. It buys a request that a human on the desktop has to
- *      approve. See `../pairing/pairing-service.ts`.
+ *      approve. See `../pairing/pairing-service.ts`. The one exception is
+ *      `owner-pair`: the web interface registers itself, because a socket the
+ *      server admitted can already invoke the owner's bridge and so holds every
+ *      right a device could be granted.
  *   2. **Authentication** (`auth`) exchanges the long-lived device token for a
  *      signaling session. A revoked device fails here, every time, because the
  *      check is a lookup rather than a cached decision.
@@ -132,6 +135,10 @@ interface SignalingSession {
 	deviceId: string | null;
 	protocolVersion: number;
 	remoteAddress?: string;
+	/** The socket is the owner's web interface, so it may `owner-pair`. */
+	owner: boolean;
+	/** One `owner-pair` per socket: a reconnect loop must not mint a device per frame. */
+	ownerPaired: boolean;
 	authAttempts: number;
 	/** Epoch ms of each accepted offer inside the current window. */
 	offerTimes: number[];
@@ -177,6 +184,12 @@ export class SignalingService {
 		clientId: string;
 		send: (message: SignalingServerMessage) => void;
 		remoteAddress?: string;
+		/**
+		 * The web server admitted this socket as the owner's own page. Decided by
+		 * the server from how the socket was admitted, never from anything the
+		 * socket says.
+		 */
+		owner?: boolean;
 	}): void {
 		const existing = this.sessions.get(params.clientId);
 		if (existing) {
@@ -189,6 +202,8 @@ export class SignalingService {
 			deviceId: null,
 			protocolVersion: DEVICE_PROTOCOL_VERSION,
 			remoteAddress: params.remoteAddress,
+			owner: params.owner === true,
+			ownerPaired: false,
 			authAttempts: 0,
 			offerTimes: [],
 		});
@@ -256,6 +271,9 @@ export class SignalingService {
 				return;
 			case 'pair-poll':
 				this.handlePairPoll(session, message);
+				return;
+			case 'owner-pair':
+				await this.handleOwnerPair(session, message);
 				return;
 			case 'auth':
 				await this.handleAuth(session, message);
@@ -338,6 +356,50 @@ export class SignalingService {
 				});
 				return;
 		}
+	}
+
+	/**
+	 * The web interface registering itself.
+	 *
+	 * Not a weaker door than `pair-claim`. A socket only reaches this service after
+	 * clearing the server token (and Web Login, when it is on), and such a socket
+	 * can already invoke the owner's whole bridge, which is strictly more than a
+	 * device is ever granted. The approval sheet names a device for a person; it
+	 * was never what stood between a token holder and the agents. Sockets the
+	 * server did not mark as an owner (`maestro-cli`) are refused.
+	 */
+	private async handleOwnerPair(
+		session: SignalingSession,
+		message: Extract<SignalingClientMessage, { op: 'owner-pair' }>
+	): Promise<void> {
+		if (!session.owner) {
+			session.send({
+				op: 'error',
+				code: 'not-authenticated',
+				message: 'Only the web interface can register itself. Pair this device with a code.',
+			});
+			return;
+		}
+		if (session.ownerPaired || session.deviceId) {
+			session.send({
+				op: 'error',
+				code: 'malformed',
+				message: 'This connection has already registered a device.',
+			});
+			return;
+		}
+		if (this.options.featureEnabled && !this.options.featureEnabled()) {
+			session.send({ op: 'closed', reason: 'A Cappella is disabled.' });
+			return;
+		}
+		session.ownerPaired = true;
+		const { device, token } = await this.options.pairing.registerOwnerDevice({
+			name: message.name,
+			platform: message.platform,
+			appVersion: message.appVersion,
+		});
+		if (this.sessions.get(session.clientId) !== session) return;
+		session.send({ op: 'pair-approved', deviceId: device.id, token });
 	}
 
 	private async handleAuth(
@@ -522,6 +584,13 @@ export function parseClientMessage(payload: unknown): SignalingClientMessage | n
 		case 'pair-poll':
 			if (typeof payload.requestId !== 'string') return null;
 			return { op: 'pair-poll', requestId: payload.requestId };
+		case 'owner-pair':
+			return {
+				op: 'owner-pair',
+				name: typeof payload.name === 'string' ? payload.name : '',
+				platform: typeof payload.platform === 'string' ? payload.platform : '',
+				appVersion: typeof payload.appVersion === 'string' ? payload.appVersion : undefined,
+			};
 		case 'auth':
 			if (typeof payload.deviceId !== 'string' || typeof payload.token !== 'string') return null;
 			return {

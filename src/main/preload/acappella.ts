@@ -24,7 +24,7 @@ import type {
 } from '../../shared/acappella/wake-enrollment';
 import type { VoiceSessionSnapshot } from '../acappella';
 import type {
-	VoiceStartSessionResult,
+	VoiceStartReply,
 	WakeTestEvent,
 	WakeTestStartResult,
 } from '../ipc/handlers/acappella';
@@ -469,8 +469,7 @@ export function createVoiceApi() {
 				 */
 				paused?: boolean;
 			}
-		): Promise<VoiceStartSessionResult> =>
-			ipcRenderer.invoke('acappella:start-session', scope, options),
+		): Promise<VoiceStartReply> => ipcRenderer.invoke('acappella:start-session', scope, options),
 
 		/** End the session and return to idle. Safe to call when already idle. */
 		stop: (): Promise<void> => ipcRenderer.invoke('acappella:stop-session'),

@@ -447,7 +447,7 @@ interface BridgeConfig {
  * work for a page loaded without it (dev, a file:// load), and `pathname`'s
  * first segment IS the token for every URL the server serves.
  */
-function currentToken(): string {
+export function currentToken(): string {
 	const fromConfig = window.__MAESTRO_CONFIG__?.securityToken;
 	if (typeof fromConfig === 'string' && fromConfig) return fromConfig;
 	const parts = String(window.location?.pathname ?? '')
@@ -456,7 +456,7 @@ function currentToken(): string {
 	return parts[0] ?? '';
 }
 
-function getWsUrl(): string {
+export function getWsUrl(): string {
 	const cfg = window.__MAESTRO_CONFIG__;
 	if (cfg && typeof cfg.wsUrl === 'string') {
 		const u = cfg.wsUrl;

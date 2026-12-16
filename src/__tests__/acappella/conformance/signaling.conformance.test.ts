@@ -262,3 +262,64 @@ describe('conformance: teardown', () => {
 		expect(device.store.value).not.toBeNull();
 	});
 });
+
+describe('conformance: the web interface registers itself', () => {
+	it('connects with no code and no approval sheet, and holds the floor like any device', async () => {
+		const device = await world.connectClient({
+			ownerPair: true,
+			name: 'Web interface (Safari on iPad)',
+			platform: 'browser',
+		});
+
+		expect(device.socket().ops()).toContain('owner-pair');
+		expect(device.socket().ops()).not.toContain('pair-claim');
+		expect(world.transport.pairing.pendingRequest()).toBeNull();
+		expect(device.state()).toMatchObject({ phase: 'connected', ready: true });
+
+		const scope = { kind: 'agent', sessionId: 'agent-1' } as const;
+		device.client.pressFloor(scope);
+		await world.advance();
+		expect(world.floor.presses.at(-1)).toEqual({
+			scope,
+			origin: {
+				kind: 'remote',
+				deviceId: device.deviceId,
+				deviceName: 'Web interface (Safari on iPad)',
+			},
+		});
+	});
+
+	it('registers again on the same socket when its stored pairing is gone', async () => {
+		const device = await world.connectClient({ ownerPair: true, platform: 'browser' });
+		const first = device.deviceId;
+		device.client.disconnect();
+		await world.advance();
+		await world.transport.pairing.revoke(first);
+		await world.transport.pairing.forget(first);
+
+		device.client.connect({
+			host: SERVER_HOST,
+			port: SERVER_PORT,
+			token: SERVER_TOKEN,
+			ownerPair: true,
+		});
+		await world.advance();
+
+		const handshake = device
+			.socket()
+			.ops()
+			.filter((op) => op === 'auth' || op === 'owner-pair');
+		expect(handshake).toEqual(['auth', 'owner-pair', 'auth']);
+		const reissued = device.state().deviceId;
+		expect(reissued).toBeTruthy();
+		expect(reissued).not.toBe(first);
+		expect(device.store.value?.deviceId).toBe(reissued);
+	});
+
+	it('is refused for a socket the server did not admit as an owner', async () => {
+		const raw = world.openRawDevice({ owner: false });
+		await raw.send({ op: 'owner-pair', name: 'maestro-cli', platform: 'cli' });
+		expect(raw.last()).toMatchObject({ op: 'error', code: 'not-authenticated' });
+		expect(await world.transport.pairing.list()).toEqual([]);
+	});
+});

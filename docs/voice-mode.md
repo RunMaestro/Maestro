@@ -29,9 +29,11 @@ Turning A Cappella off ends the session, releases both hotkeys, and stops the wa
 While it is off, `maestro-cli voice` refuses most verbs with: _A Cappella is switched off. Turn it on with "maestro-cli encore enable aCappella", or in Settings > Plugins._ These still work while it is off: `voice status`, `voice stop`, `voice self-test`, `voice input`, `voice credentials`, the `voice devices` verbs except `test-connection`, and the `voice wake` verbs except `record`, `add`, and `train`. `voice providers set`, `voice voices set`, and `voice wake-phrase` save the setting and print that the running app applies it at the next start.
 
 <Note>
-	**A Cappella runs in the desktop app only.** The [web interface](./remote-control) refuses every
-	voice call, and A Cappella cannot be switched on from a browser. A phone or browser can still act
-	as the desktop's microphone through [Pairing a phone](#pairing-a-phone).
+	**The session always runs on the desktop.** In the [web interface](./remote-control), the
+	microphone button makes the browser the desktop's microphone and speaker: you talk into the
+	browser and hear the reply there, while speech to text, routing, and the voice stay on the
+	desktop. See [Voice in the web interface](#voice-in-the-web-interface). A Cappella cannot be
+	switched on, set up, or configured from a browser.
 </Note>
 
 ![A Cappella settings and Voice Setup](./screenshots/acappella-voice-setup.png)
@@ -502,6 +504,28 @@ Maestro asks for the microphone at your **first real session**, never at launch 
 | Linux    | No permission system to query. A failure is reported when the capture attempt fails.                                                 |
 
 A denied microphone is reported as a denied microphone, with its own reason and its own fix. It is never collapsed into a generic "voice unavailable" next to perfectly good models. The HUD says one of: _Maestro does not have microphone access yet._, _No microphone was found._, _The microphone was disconnected._, or _Audio capture is unavailable on this system._
+
+## Voice in the web interface
+
+With A Cappella on and set up on the desktop, the microphone button in the [web interface](./remote-control) works the way it does in the app. The browser becomes the desktop's microphone and speaker: it asks for microphone permission, sends what you say to the desktop, and plays the reply. The session, speech to text, routing, and voice all run on the desktop, exactly as for a [paired phone](#pairing-a-phone).
+
+There is no pairing code to enter. The first press registers the browser as a paired device named after it, for example _Web interface (Safari on iPad)_, and it appears in **Paired Devices**. The browser already holds the owner's access to the web interface, so there is no one to approve it. Revoking it ends its connection; it registers again at its next press. To cut a browser off for good, end its access to the web interface instead (Web Login or a new server token).
+
+Two things the browser needs:
+
+- **A secure page.** Browsers only open the microphone on HTTPS or `localhost`. The Remote Control link (the Cloudflare tunnel) is HTTPS; a plain `http://` network address is not, and the button says so.
+- **A direct path for the audio.** The tunnel carries the web interface and the connection setup, but not the audio, which flows directly between the browser and the desktop. The same network or an overlay such as Tailscale works with no setup; a phone on cellular needs a TURN server. See [Whether it will actually connect](#whether-it-will-actually-connect). When no path opens, the press fails with that explanation rather than listening to nothing.
+
+The live controls (stop, talk over the reply, volume) work from the browser. Settings, models, voices, the wake word, force send, and paired devices stay desktop-only.
+
+### On an iPad or iPhone (Safari)
+
+1. On the desktop, turn on **Remote Control** and open its HTTPS link in Safari. Safari will not open the microphone on a plain `http://` address.
+2. Make sure the iPad can reach the Mac directly: the same Wi-Fi, or Tailscale on both. On cellular, set up a TURN server first.
+3. Tap the microphone button and allow microphone access when Safari asks.
+4. Talk. Safari shows its recording indicator only while the microphone is yours; it turns off when you let go or the session ends.
+
+Safari only plays sound that follows a tap. If a reply starts but you hear nothing, tap anywhere on the page once and it plays.
 
 ## Pairing a phone
 

@@ -111,6 +111,17 @@ export interface PairingTarget {
 	code?: string;
 	/** True when the desktop is reachable over TLS. Rare on a LAN. */
 	secure?: boolean;
+	/**
+	 * The full signaling URL, when the page already knows it. The web interface is
+	 * served by the desktop it talks to, so it passes its own socket URL rather
+	 * than rebuilding one from parts (a tunnel has no port to rebuild it from).
+	 */
+	socketUrl?: string;
+	/**
+	 * Register with `owner-pair` instead of a code. Only the web interface does
+	 * this: its socket is the owner's own, so there is no one to approve it.
+	 */
+	ownerPair?: boolean;
 }
 
 /** A pairing this client has already completed, as stored between runs. */
@@ -174,6 +185,12 @@ export interface ClientState {
 	floor: FloorView;
 	/** True while this client's microphone is actually open and transmitting. */
 	sending: boolean;
+	/**
+	 * True while the reliable channel is open, which is when a press can reach the
+	 * desktop. `send()` drops a frame on a closed channel, so a caller that
+	 * presses before this is true has pressed nothing.
+	 */
+	ready: boolean;
 	/** The desktop's app version, once `welcome` arrives. It does not today. */
 	desktopVersion: string | null;
 	quality: { rttMs: number | null; packetLoss: number; candidateType: string } | null;
@@ -225,6 +242,8 @@ export class ACappellaReferenceClient {
 	private ducked = false;
 	/** One `auth` per socket, then a new socket. C-09. */
 	private authSent = false;
+	/** One `owner-pair` per socket, mirroring the desktop's own limit. */
+	private ownerPairSent = false;
 
 	private state: ClientState = {
 		phase: 'idle',
@@ -233,6 +252,7 @@ export class ACappellaReferenceClient {
 		protocolVersion: DEVICE_PROTOCOL_VERSION,
 		floor: { holder: null, isSelf: false },
 		sending: false,
+		ready: false,
 		desktopVersion: null,
 		quality: null,
 		transcriptSuspect: false,
@@ -347,6 +367,7 @@ export class ACappellaReferenceClient {
 		if (!target) return;
 		this.clearReconnect();
 		this.authSent = false;
+		this.ownerPairSent = false;
 		const stored = this.options.store.read();
 		this.setState({
 			phase: stored ? 'authenticating' : 'pairing',
@@ -354,7 +375,7 @@ export class ACappellaReferenceClient {
 			canRetry: true,
 		});
 
-		this.socket = this.options.openSocket(this.socketUrl(target), {
+		this.socket = this.options.openSocket(target.socketUrl ?? this.socketUrl(target), {
 			onOpen: () => this.handleSocketOpen(),
 			onMessage: (message) => this.handleServerMessage(message),
 			onClose: () => this.handleSocketClose(),
@@ -365,6 +386,10 @@ export class ACappellaReferenceClient {
 		const stored = this.options.store.read();
 		if (stored) {
 			this.sendAuth(stored);
+			return;
+		}
+		if (this.target?.ownerPair) {
+			this.sendOwnerPair();
 			return;
 		}
 		const code = this.target?.code?.trim();
@@ -378,6 +403,18 @@ export class ACappellaReferenceClient {
 		this.socket?.send({
 			op: 'pair-claim',
 			code,
+			name: this.options.identity.name,
+			platform: this.options.identity.platform,
+			appVersion: this.options.identity.appVersion,
+		});
+	}
+
+	private sendOwnerPair(): void {
+		if (this.ownerPairSent) return;
+		this.ownerPairSent = true;
+		this.setState({ phase: 'pairing', message: 'Registering this browser...' });
+		this.socket?.send({
+			op: 'owner-pair',
 			name: this.options.identity.name,
 			platform: this.options.identity.platform,
 			appVersion: this.options.identity.appVersion,
@@ -458,6 +495,14 @@ export class ACappellaReferenceClient {
 				// Unknown device, wrong token, and revoked device are one answer on
 				// purpose. All three are terminal for the stored token. C-13.
 				this.options.store.clear();
+				// The web interface registers again on the same socket: its stored
+				// pairing went stale (forgotten on the desktop, or another desktop's),
+				// and the page is the owner, so there is nobody to ask.
+				if (this.target?.ownerPair && !this.ownerPairSent) {
+					this.authSent = false;
+					this.sendOwnerPair();
+					return;
+				}
 				this.fail(message.message, { canRetry: true });
 				return;
 
@@ -661,6 +706,7 @@ export class ACappellaReferenceClient {
 	private bindChannel(channel: RTCDataChannel, kind: DeviceChannelKind): void {
 		channel.onopen = () => {
 			if (kind !== 'reliable') return;
+			this.setState({ ready: true });
 			// `hello` is the first frame on the state channel, and the client does NOT
 			// block on `welcome`: desktop v1 settles the version at `auth` and never
 			// sends one. Gating the UI on a reply that will not arrive is the failure
@@ -674,6 +720,11 @@ export class ACappellaReferenceClient {
 					appVersion: this.options.identity.appVersion,
 				},
 			});
+		};
+		channel.onclose = () => {
+			// Only the CURRENT state channel: a torn-down peer's channel reports its
+			// close after the replacement may already be open.
+			if (kind === 'reliable' && this.reliable === channel) this.setState({ ready: false });
 		};
 		channel.onmessage = (event) => {
 			const raw = typeof event.data === 'string' ? event.data : String(event.data);
@@ -964,6 +1015,7 @@ export class ACappellaReferenceClient {
 		this.reliable = null;
 		this.unreliable = null;
 		this.sender = null;
+		if (this.state.ready) this.setState({ ready: false });
 		if (this.pc) {
 			this.pc.onicecandidate = null;
 			this.pc.ontrack = null;

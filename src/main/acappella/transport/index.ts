@@ -391,6 +391,8 @@ export class ACappellaTransport {
 		clientId: string;
 		send: (message: SignalingServerMessage) => void;
 		remoteAddress?: string;
+		/** The socket is the owner's web interface. See `SignalingService.register`. */
+		owner?: boolean;
 	}): void {
 		void this.ensureNamesLoaded();
 		this.signaling.register(params);

@@ -23,6 +23,13 @@ export const ACAPPELLA_SIGNAL_MESSAGE = 'acappella_signal';
 export type SignalingClientMessage =
 	| { op: 'pair-claim'; code: string; name: string; platform: string; appVersion?: string }
 	| { op: 'pair-poll'; requestId: string }
+	/**
+	 * The web interface registering ITSELF as a device. No code and no approval
+	 * sheet: the page is already the owner (its socket can invoke the whole
+	 * bridge), so the ceremony that names a phone has nothing to add. Answered
+	 * with `pair-approved`, after which the client authenticates like any device.
+	 */
+	| { op: 'owner-pair'; name: string; platform: string; appVersion?: string }
 	| { op: 'auth'; deviceId: string; token: string; protocolVersion: number }
 	| { op: 'offer'; sdp: SessionDescriptionPayload }
 	| { op: 'ice-candidate'; candidate: IceCandidatePayload }

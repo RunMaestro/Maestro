@@ -47,12 +47,13 @@ let now = 5_000_000;
 
 const OFFER = { type: 'offer' as const, sdp: 'v=0\r\na=rtpmap:111 opus/48000/2\r\n' };
 
-function connect(clientId: string): void {
+function connect(clientId: string, options: { owner?: boolean } = {}): void {
 	sent[clientId] = [];
 	service.register({
 		clientId,
 		send: (message) => sent[clientId].push(message),
 		remoteAddress: '192.168.1.20',
+		owner: options.owner,
 	});
 }
 
@@ -335,6 +336,60 @@ describe('pairing over the socket', () => {
 			platform: 'ios',
 		});
 		expect(last('c1')).toMatchObject({ op: 'pair-rejected', reason: 'unknown-code' });
+	});
+});
+
+describe('owner registration (the web interface)', () => {
+	const OWNER_PAIR = {
+		op: 'owner-pair',
+		name: 'Web interface (Safari on iPad)',
+		platform: 'browser',
+	};
+
+	it('registers an owner socket with no code and no approval, and the token authenticates', async () => {
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		const approved = last('c1');
+		expect(approved).toMatchObject({ op: 'pair-approved' });
+		if (!approved || approved.op !== 'pair-approved') return;
+		// A real device record, so Revoke and Forget work on it like any other.
+		expect(await pairing.list()).toEqual([
+			expect.objectContaining({ id: approved.deviceId, name: 'Web interface (Safari on iPad)' }),
+		]);
+		expect(pairing.pendingRequest()).toBeNull();
+
+		await authenticate('c1', { deviceId: approved.deviceId, token: approved.token });
+		expect(last('c1')).toMatchObject({ op: 'authenticated', deviceId: approved.deviceId });
+	});
+
+	it('refuses a socket the server did not admit as an owner', async () => {
+		connect('c1');
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'not-authenticated' });
+		expect(await pairing.list()).toEqual([]);
+	});
+
+	it('mints one device per socket, so a looping client cannot fill the device list', async () => {
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+		expect(await pairing.list()).toHaveLength(1);
+	});
+
+	it('refuses while A Cappella is switched off', async () => {
+		service.dispose();
+		service = new SignalingService({
+			pairing,
+			peerHost,
+			getIceSettings: () => DEFAULT_ICE_SETTINGS,
+			featureEnabled: () => false,
+			now: () => now,
+		});
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'closed' });
+		expect(await pairing.list()).toEqual([]);
 	});
 });
 

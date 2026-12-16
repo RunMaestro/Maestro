@@ -6,8 +6,10 @@
  * 2. Reads server-injected config from window.__MAESTRO_CONFIG__.
  * 3. Imports the real preload index, which calls contextBridge.exposeInMainWorld
  *    - our electron-shim contextBridge writes that to window.maestro.
- * 4. Dynamically imports the real renderer main entry.
- * 5. Registers the PWA service worker (reusing src/web/utils/serviceWorker.ts).
+ * 4. Swaps in the browser's own A Cappella session methods (`browser-voice.ts`):
+ *    here the browser is the microphone, not the desktop.
+ * 5. Dynamically imports the real renderer main entry.
+ * 6. Registers the PWA service worker (reusing src/web/utils/serviceWorker.ts).
  */
 
 import { registerServiceWorker } from '../web/utils/serviceWorker';
@@ -78,6 +80,8 @@ installStandaloneStatusBarInset(window);
 
 interface WebDesktopBootstrapDependencies {
 	preload: () => Promise<unknown>;
+	/** Adjusts `window.maestro` for the browser once the preload has built it. */
+	afterPreload?: () => Promise<unknown>;
 	renderer: () => Promise<unknown>;
 }
 
@@ -88,6 +92,7 @@ export async function bootWebDesktop(
 	ensureWebProcess(target);
 	// Run preload first so window.maestro is populated.
 	await dependencies.preload();
+	await dependencies.afterPreload?.();
 	// Then mount the renderer.
 	await dependencies.renderer();
 }
@@ -131,6 +136,10 @@ export function reportBootFailure(target: Window, err: unknown): void {
 
 void bootWebDesktop(window, {
 	preload: () => import('../main/preload/index'),
+	// Imported after the preload, like it, so the shim it reads is evaluated in
+	// the same order as before.
+	afterPreload: () =>
+		import('./browser-voice').then(({ installBrowserVoice }) => installBrowserVoice(window)),
 	renderer: () => import('../renderer/main'),
 })
 	.then(() => {
