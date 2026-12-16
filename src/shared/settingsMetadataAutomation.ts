@@ -97,7 +97,7 @@ export const AUTOMATION_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	lifetimeCostAdjustmentUsd: {
 		description:
-			'USD cost of your AI usage before Maestro tracked it, added once to the lifetime total cost in About Maestro and stats-lifetime (shown as its own "Manual adjustment" source). Never sent to the leaderboard. 0 adds nothing.',
+			'USD cost of your AI usage before Maestro tracked it, added once to the lifetime total cost in About Maestro and stats-lifetime. Never sent to the leaderboard. 0 adds nothing.',
 		type: 'number',
 		default: 0,
 		category: 'stats',

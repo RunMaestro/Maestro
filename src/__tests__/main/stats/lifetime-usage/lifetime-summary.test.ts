@@ -139,7 +139,7 @@ describe('summarizeLifetimeUsage', () => {
 		});
 	});
 
-	it('adds the cost adjustment to the total cost as its own source, and nothing else', () => {
+	it('folds the cost adjustment into the total cost only, with no source of its own', () => {
 		const counted = cache({
 			providers: { 'claude-code': { sessions: { [`-Users-a/${OTHER}`]: entry({ costUsd: 4 }) } } },
 		});
@@ -147,15 +147,21 @@ describe('summarizeLifetimeUsage', () => {
 		const stats = summarizeLifetimeUsage(counted, { isComplete: true, costAdjustmentUsd: 50_000 });
 
 		expect(stats.totalCostUsd).toBeCloseTo(50_004, 10);
-		expect(stats.bySource).toEqual({
-			local: { sessions: 1, costUsd: 4 },
-			adjustment: { sessions: 0, costUsd: 50_000 },
-		});
+		// The by-source breakdown is the counted one: the adjustment is not a source.
+		expect(stats.bySource).toEqual({ local: { sessions: 1, costUsd: 4 } });
+		expect(stats.bySource).toEqual(without.bySource);
 		// Sessions, tokens and the per-provider breakdown are the counted ones.
 		expect(stats.totalSessions).toBe(without.totalSessions);
 		expect(stats.totalInputTokens).toBe(without.totalInputTokens);
 		expect(stats.totalOutputTokens).toBe(without.totalOutputTokens);
 		expect(stats.byProvider).toEqual(without.byProvider);
+	});
+
+	it('reports a lone cost adjustment in the total, with no by-source breakdown', () => {
+		const stats = summarizeLifetimeUsage(cache(), { isComplete: true, costAdjustmentUsd: 50_000 });
+		expect(stats.totalCostUsd).toBe(50_000);
+		expect(stats.hasCostData).toBe(true);
+		expect(stats.bySource).toBeUndefined();
 	});
 
 	it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(

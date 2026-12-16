@@ -189,7 +189,6 @@ const LIFETIME_SOURCE_LABELS: Record<LifetimeUsageSource, string> = {
 	recovered: 'Recovered history',
 	remote: 'Other computers',
 	estimated: "Estimated from Claude Code's counters",
-	adjustment: 'Manual adjustment (history before tracking)',
 };
 
 /** The human summary of a lifetime read. */

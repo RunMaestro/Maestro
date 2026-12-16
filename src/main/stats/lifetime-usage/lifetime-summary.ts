@@ -343,9 +343,9 @@ export interface LifetimeSummaryOptions {
 	uncounted?: LifetimeUncounted;
 	/**
 	 * Cost the user set for history before Maestro tracked it
-	 * (`lifetimeCostAdjustmentUsd`). Added to the total cost and reported as its
-	 * own `bySource.adjustment`; sessions and tokens are left alone. Ignored
-	 * unless a finite amount above zero.
+	 * (`lifetimeCostAdjustmentUsd`). Folded into the total cost only: no source,
+	 * provider, session, or token reports it. Ignored unless a finite amount
+	 * above zero.
 	 */
 	costAdjustmentUsd?: number;
 }
@@ -444,7 +444,6 @@ export function summarizeLifetimeUsage(
 
 	const adjustment = options.costAdjustmentUsd;
 	if (adjustment !== undefined && Number.isFinite(adjustment) && adjustment > 0) {
-		bySource.adjustment = { sessions: 0, costUsd: adjustment };
 		result.totalCostUsd += adjustment;
 		result.hasCostData = true;
 	}

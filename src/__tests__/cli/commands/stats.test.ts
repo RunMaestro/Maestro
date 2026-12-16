@@ -480,13 +480,10 @@ describe('stats-lifetime (About Maestro: Global Statistics)', () => {
 		expect(text).not.toContain('Still scanning');
 	});
 
-	it('prints a cost adjustment in full dollars under By source', () => {
-		const text = formatLifetimeUsage({
-			...data,
-			totalCostUsd: 335_612.4,
-			bySource: { ...data.bySource, adjustment: { sessions: 0, costUsd: 50_000 } },
-		});
+	it('prints a total with a cost adjustment folded in, and no adjustment line', () => {
+		const text = formatLifetimeUsage({ ...data, totalCostUsd: 335_612.4 });
 		expect(text).toContain('API-equivalent cost: $335,612.40');
-		expect(text).toContain('Manual adjustment (history before tracking): $50,000.00; 0 sessions');
+		expect(text).not.toMatch(/adjustment/i);
+		expect(text).not.toContain('$50,000.00');
 	});
 });

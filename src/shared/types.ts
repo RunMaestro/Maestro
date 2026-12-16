@@ -1500,11 +1500,9 @@ export interface GlobalAgentStats {
  * recovered from an older per-project cache after its transcript was deleted, or
  * on another computer (an SSH or hosted agent's). `estimated` is not counted
  * conversations: the Claude usage Claude Code's own counters hold above them in
- * months whose transcripts are gone (`claude-usage-counters.ts`). `adjustment`
- * is not counted conversations either: the cost the user set in
- * `lifetimeCostAdjustmentUsd` for history before Maestro tracked it.
+ * months whose transcripts are gone (`claude-usage-counters.ts`).
  */
-export type LifetimeUsageSource = 'local' | 'recovered' | 'remote' | 'estimated' | 'adjustment';
+export type LifetimeUsageSource = 'local' | 'recovered' | 'remote' | 'estimated';
 
 /** The agents on other computers a lifetime total cannot fully vouch for, by name. */
 export interface LifetimeUncounted {
