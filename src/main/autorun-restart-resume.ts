@@ -35,14 +35,45 @@ const QUEUE_KEY = 'entries';
 export interface AutoRunRestartResumeStore {
 	save(entries: AutoRunRestartEntry[]): Promise<number>;
 	take(): Promise<AutoRunRestartEntry[]>;
-	commitAttempt(attemptId: string, activeRunIds?: string[]): Promise<void>;
+	/**
+	 * Promote matching staged entries for `attemptId` into the resume file.
+	 * Returns the `runId`s actually promoted so callers can verify every saved
+	 * run made it to disk before handing off the restart.
+	 */
+	commitAttempt(attemptId: string, activeRunIds?: string[]): Promise<string[]>;
 	discardAttempt(attemptId: string): Promise<void>;
+	/**
+	 * Remove any leftover staging file from a previous process. Called once at
+	 * main-process startup before any renderer can save a live attempt.
+	 */
+	clearStaleStaging(): Promise<void>;
 }
 
-export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRestartResumeStore {
+export interface AutoRunRestartResumeStoreFsOps {
+	writeJson?: (filePath: string, data: unknown) => Promise<void>;
+	remove?: (filePath: string) => Promise<void>;
+}
+
+let activeStore: AutoRunRestartResumeStore | null = null;
+
+/**
+ * Best-effort discard of a specific attempt's checkpoints from main (used when
+ * a late asynchronous installer error arrives after `updates:install` returned).
+ */
+export async function discardAutoRunRestartAttempt(attemptId: string): Promise<void> {
+	if (!activeStore) return;
+	await activeStore.discardAttempt(attemptId);
+}
+
+export function createAutoRunRestartResumeStore(
+	userDataDir: string,
+	fsOps?: AutoRunRestartResumeStoreFsOps
+): AutoRunRestartResumeStore {
 	const resumeFilePath = path.join(userDataDir, AUTO_RUN_RESTART_RESUME_FILE);
 	const stagingFilePath = path.join(userDataDir, AUTO_RUN_RESTART_STAGING_FILE);
 	const queue = createKeyedWriteQueue();
+	const writeJson = fsOps?.writeJson ?? atomicWriteJson;
+	const removeFile = fsOps?.remove ?? ((targetPath: string) => fs.rm(targetPath, { force: true }));
 
 	async function read(targetPath: string): Promise<AutoRunRestartEntry[]> {
 		let text: string;
@@ -62,14 +93,14 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 	}
 
 	async function remove(targetPath: string): Promise<void> {
-		await fs.rm(targetPath, { force: true });
+		await removeFile(targetPath);
 	}
 
 	async function writeOrRemove(targetPath: string, entries: AutoRunRestartEntry[]): Promise<void> {
 		if (entries.length === 0) {
 			await remove(targetPath);
 		} else {
-			await atomicWriteJson(targetPath, entries);
+			await writeJson(targetPath, entries);
 		}
 	}
 
@@ -81,11 +112,11 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 				const stagedIncoming = valid.filter((entry) => !isRestartEntryCommitted(entry));
 				if (committedIncoming.length > 0) {
 					const merged = mergeRestartEntries(await read(resumeFilePath), committedIncoming);
-					await atomicWriteJson(resumeFilePath, merged);
+					await writeJson(resumeFilePath, merged);
 				}
 				if (stagedIncoming.length > 0) {
 					const merged = mergeRestartEntries(await read(stagingFilePath), stagedIncoming);
-					await atomicWriteJson(stagingFilePath, merged);
+					await writeJson(stagingFilePath, merged);
 				}
 				logger.info(`Saved ${valid.length} Auto Run(s) to resume after restart`, LOG_CONTEXT, {
 					sessionIds: valid.map((e) => e.sessionId),
@@ -94,12 +125,14 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 			}),
 		take: () =>
 			queue.enqueue(QUEUE_KEY, async () => {
+				// Never touch staging here: startup recovery runs 5 s after sessions
+				// load, so a live restart attempt may already have staged entries, and
+				// a staging removal failure must never discard committed checkpoints.
+				// Leftover staging from a prior process is cleared once at main startup.
 				const entries = await read(resumeFilePath);
-				const staged = await read(stagingFilePath);
 				await remove(resumeFilePath);
-				await remove(stagingFilePath);
 				const committed = entries.filter(isRestartEntryCommitted);
-				const dropped = entries.length - committed.length + staged.length;
+				const dropped = entries.length - committed.length;
 				if (dropped > 0) {
 					logger.info(
 						`Dropped ${dropped} uncommitted Auto Run restart entry(s) on startup`,
@@ -125,10 +158,17 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 					}
 					promoted.push({ ...entry, committed: true });
 				}
-				const nextResume =
-					promoted.length > 0 ? mergeRestartEntries(existingResume, promoted) : existingResume;
-				await writeOrRemove(resumeFilePath, nextResume);
-				await writeOrRemove(stagingFilePath, remainingStaged);
+				// Rewrite or remove staging FIRST so a staging I/O failure never leaves
+				// a published checkpoint in the resume file. Publishing the resume file
+				// is the last fallible step (atomic rename).
+				if (staged.length > 0) {
+					await writeOrRemove(stagingFilePath, remainingStaged);
+				}
+				if (promoted.length > 0) {
+					const nextResume = mergeRestartEntries(existingResume, promoted);
+					await writeOrRemove(resumeFilePath, nextResume);
+				}
+				return promoted.map((entry) => entry.runId).filter((id): id is string => Boolean(id));
 			}),
 		discardAttempt: (attemptId) =>
 			queue.enqueue(QUEUE_KEY, async () => {
@@ -143,11 +183,25 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 					await writeOrRemove(stagingFilePath, nextStaged);
 				}
 			}),
+		clearStaleStaging: () =>
+			queue.enqueue(QUEUE_KEY, async () => {
+				try {
+					await remove(stagingFilePath);
+				} catch (err) {
+					logger.warn('Could not clear stale Auto Run restart staging file', LOG_CONTEXT, {
+						error: String(err),
+					});
+				}
+			}),
 	};
 }
 
 export function registerAutoRunRestartResumeHandlers(userDataDir: string): void {
 	const store = createAutoRunRestartResumeStore(userDataDir);
+	activeStore = store;
+	// Clear any staging file left behind by a previous process before any
+	// renderer can save a new attempt (serialized on the store's keyed queue).
+	void store.clearStaleStaging();
 	ipcMain.handle('autorun:saveRestartResume', (_event, entries: AutoRunRestartEntry[]) =>
 		store.save(entries)
 	);

@@ -29,6 +29,7 @@ const entry = (sessionId: string, documentIndex = 0) => ({
 let dir: string;
 
 beforeEach(() => {
+	vi.clearAllMocks();
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-autorun-restart-'));
 });
 
@@ -105,9 +106,62 @@ describe('createAutoRunRestartResumeStore', () => {
 		await store.save([{ ...entry('b'), attemptId: 'att-2', runId: 'run-b', committed: false }]);
 
 		await store.discardAttempt('att-1');
-		await store.commitAttempt('att-2', ['run-b']);
+		// Trying to commit the discarded attempt must promote nothing (fails if discard is a no-op).
+		expect(await store.commitAttempt('att-1', ['run-a'])).toEqual([]);
+		expect(await store.commitAttempt('att-2', ['run-b'])).toEqual(['run-b']);
 		const taken = await store.take();
 		expect(taken.map((e) => e.sessionId)).toEqual(['b']);
+	});
+
+	it('take() does not delete a live attempt staging file and does not fail on staging errors', async () => {
+		const store = createAutoRunRestartResumeStore(dir, {
+			remove: async (targetPath) => {
+				if (targetPath.endsWith(AUTO_RUN_RESTART_STAGING_FILE)) {
+					throw new Error('EACCES on staging');
+				}
+				await fs.promises.rm(targetPath, { force: true });
+			},
+		});
+		await store.save([
+			{ ...entry('committed-run'), reason: 'quit' as const },
+			{ ...entry('live-run'), attemptId: 'att-live', runId: 'run-live', committed: false },
+		]);
+
+		// Delayed startup take() returns the committed entry without touching live staging.
+		const taken = await store.take();
+		expect(taken.map((e) => e.sessionId)).toEqual(['committed-run']);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_STAGING_FILE))).toBe(true);
+	});
+
+	it('commitAttempt() leaves no resumable checkpoint when staging cleanup fails', async () => {
+		const store = createAutoRunRestartResumeStore(dir, {
+			remove: async (targetPath) => {
+				if (targetPath.endsWith(AUTO_RUN_RESTART_STAGING_FILE)) {
+					throw new Error('EACCES removing staging');
+				}
+				await fs.promises.rm(targetPath, { force: true });
+			},
+		});
+		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);
+
+		await expect(store.commitAttempt('att-1', ['run-a'])).rejects.toThrow(
+			'EACCES removing staging'
+		);
+		// Resume file was never published, so a later startup cannot take the failed attempt.
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
+		expect(await store.take()).toEqual([]);
+	});
+
+	it('clears leftover staging from a prior process once when handlers register at startup', async () => {
+		const stagingPath = path.join(dir, AUTO_RUN_RESTART_STAGING_FILE);
+		fs.writeFileSync(
+			stagingPath,
+			JSON.stringify([{ ...entry('stale'), attemptId: 'old', runId: 'run-old', committed: false }])
+		);
+		expect(fs.existsSync(stagingPath)).toBe(true);
+
+		registerAutoRunRestartResumeHandlers(dir);
+		await vi.waitFor(() => expect(fs.existsSync(stagingPath)).toBe(false), { interval: 5 });
 	});
 
 	it('keeps uncommitted entries out of the resume file until commit so older builds never read them', async () => {
