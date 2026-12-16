@@ -16,6 +16,7 @@ import path from 'path';
 import { atomicWriteJson, createKeyedWriteQueue } from './utils/atomic-json-store';
 import { logger } from './utils/logger';
 import {
+	isRestartEntryCommitted,
 	mergeRestartEntries,
 	parseRestartEntries,
 	type AutoRunRestartEntry,
@@ -28,7 +29,8 @@ const QUEUE_KEY = 'entries';
 export interface AutoRunRestartResumeStore {
 	save(entries: AutoRunRestartEntry[]): Promise<number>;
 	take(): Promise<AutoRunRestartEntry[]>;
-	clear(): Promise<void>;
+	commitAttempt(attemptId: string, activeRunIds?: string[]): Promise<void>;
+	discardAttempt(attemptId: string): Promise<void>;
 }
 
 export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRestartResumeStore {
@@ -71,11 +73,46 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 			queue.enqueue(QUEUE_KEY, async () => {
 				const entries = await read();
 				await remove();
-				return entries;
+				const committed = entries.filter(isRestartEntryCommitted);
+				const dropped = entries.length - committed.length;
+				if (dropped > 0) {
+					logger.info(
+						`Dropped ${dropped} uncommitted Auto Run restart entry(s) on startup`,
+						LOG_CONTEXT
+					);
+				}
+				return committed;
 			}),
-		clear: () =>
+		commitAttempt: (attemptId, activeRunIds) =>
 			queue.enqueue(QUEUE_KEY, async () => {
-				await remove();
+				const existing = await read();
+				const activeSet = activeRunIds ? new Set(activeRunIds) : null;
+				const next: AutoRunRestartEntry[] = [];
+				for (const entry of existing) {
+					if (entry.attemptId !== attemptId) {
+						next.push(entry);
+						continue;
+					}
+					if (activeSet && (!entry.runId || !activeSet.has(entry.runId))) {
+						continue;
+					}
+					next.push({ ...entry, committed: true });
+				}
+				if (next.length === 0) {
+					await remove();
+				} else {
+					await atomicWriteJson(filePath, next);
+				}
+			}),
+		discardAttempt: (attemptId) =>
+			queue.enqueue(QUEUE_KEY, async () => {
+				const existing = await read();
+				const next = existing.filter((entry) => entry.attemptId !== attemptId);
+				if (next.length === 0) {
+					await remove();
+				} else if (next.length !== existing.length) {
+					await atomicWriteJson(filePath, next);
+				}
 			}),
 	};
 }
@@ -86,5 +123,12 @@ export function registerAutoRunRestartResumeHandlers(userDataDir: string): void 
 		store.save(entries)
 	);
 	ipcMain.handle('autorun:takeRestartResume', () => store.take());
-	ipcMain.handle('autorun:clearRestartResume', () => store.clear());
+	ipcMain.handle(
+		'autorun:commitRestartResume',
+		(_event, attemptId: string, activeRunIds?: string[]) =>
+			store.commitAttempt(attemptId, activeRunIds)
+	);
+	ipcMain.handle('autorun:discardRestartResume', (_event, attemptId: string) =>
+		store.discardAttempt(attemptId)
+	);
 }

@@ -73,30 +73,52 @@ describe('createAutoRunRestartResumeStore', () => {
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
 	});
 
-	it('clears saved entries and serializes with save and take', async () => {
+	it('drops uncommitted entries on startup while keeping quit and old-format entries', async () => {
 		const store = createAutoRunRestartResumeStore(dir);
-		await store.save([entry('a'), entry('b')]);
-		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(true);
+		await store.save([
+			{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false },
+			{ ...entry('b'), reason: 'quit' as const },
+			entry('c'),
+		]);
 
-		const savePromise = store.save([entry('c')]);
-		const clearPromise = store.clear();
-		const takePromise = store.take();
+		const taken = await store.take();
+		expect(taken.map((e) => e.sessionId).sort()).toEqual(['b', 'c']);
+	});
 
-		await savePromise;
-		await clearPromise;
-		expect(await takePromise).toEqual([]);
-		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
+	it('commits only active runs for an attempt and drops finished runs', async () => {
+		const store = createAutoRunRestartResumeStore(dir);
+		await store.save([
+			{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false },
+			{ ...entry('b'), attemptId: 'att-1', runId: 'run-b', committed: false },
+		]);
+
+		await store.commitAttempt('att-1', ['run-a']);
+		const taken = await store.take();
+		expect(taken.map((e) => e.sessionId)).toEqual(['a']);
+		expect(taken[0].committed).toBe(true);
+	});
+
+	it('discards only the canceled attempt and leaves a later attempt intact', async () => {
+		const store = createAutoRunRestartResumeStore(dir);
+		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);
+		await store.save([{ ...entry('b'), attemptId: 'att-2', runId: 'run-b', committed: false }]);
+
+		await store.discardAttempt('att-1');
+		await store.commitAttempt('att-2', ['run-b']);
+		const taken = await store.take();
+		expect(taken.map((e) => e.sessionId)).toEqual(['b']);
 	});
 });
 
 describe('registerAutoRunRestartResumeHandlers', () => {
-	it('registers the save, take, and clear channels', () => {
+	it('registers the save, take, commit, and discard channels', () => {
 		registerAutoRunRestartResumeHandlers(dir);
 		const channels = vi.mocked(ipcMain.handle).mock.calls.map(([channel]) => channel);
 		expect(channels).toEqual([
 			'autorun:saveRestartResume',
 			'autorun:takeRestartResume',
-			'autorun:clearRestartResume',
+			'autorun:commitRestartResume',
+			'autorun:discardRestartResume',
 		]);
 	});
 });

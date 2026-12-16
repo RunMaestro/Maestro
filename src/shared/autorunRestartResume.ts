@@ -73,8 +73,28 @@ export interface AutoRunRestartEntry<TConfig = unknown> {
 	statsAutoRunId?: string;
 	/** Why the app quit. Absent in entries written before quits were saved. */
 	reason?: AutoRunRestartReason;
+	/** Unique id of the deferred restart attempt that wrote this entry. */
+	attemptId?: string;
+	/** Unique id of the Auto Run launch, so a replacement run never matches an old checkpoint. */
+	runId?: string;
+	/**
+	 * Whether this entry was committed to a restart. Entries without `attemptId`
+	 * (quit saves and older builds) count as committed.
+	 */
+	committed?: boolean;
 	/** Epoch ms the entry was written. */
 	savedAt: number;
+}
+
+/**
+ * Whether an entry is eligible to resume on startup. Entries written by an
+ * explicit quit or an older build have no `attemptId` and are always committed;
+ * deferred restart entries must be explicitly committed at the point of no return.
+ */
+export function isRestartEntryCommitted(
+	entry: Pick<AutoRunRestartEntry, 'attemptId' | 'committed'>
+): boolean {
+	return !entry.attemptId || entry.committed === true;
 }
 
 /**
@@ -192,6 +212,11 @@ export function parseRestartEntries(raw: unknown): AutoRunRestartEntry[] {
 			...((candidate.reason === 'update' || candidate.reason === 'quit') && {
 				reason: candidate.reason,
 			}),
+			...(typeof candidate.attemptId === 'string' &&
+				candidate.attemptId !== '' && { attemptId: candidate.attemptId }),
+			...(typeof candidate.runId === 'string' &&
+				candidate.runId !== '' && { runId: candidate.runId }),
+			...(typeof candidate.committed === 'boolean' && { committed: candidate.committed }),
 			savedAt: candidate.savedAt,
 		});
 	}

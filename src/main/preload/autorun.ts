@@ -171,7 +171,10 @@ export function createAutorunApi() {
 
 		takeRestartResume: (): Promise<AutoRunRestartEntry[]> =>
 			ipcRenderer.invoke('autorun:takeRestartResume'),
-		clearRestartResume: (): Promise<void> => ipcRenderer.invoke('autorun:clearRestartResume'),
+		commitRestartResume: (attemptId: string, activeRunIds?: string[]): Promise<void> =>
+			ipcRenderer.invoke('autorun:commitRestartResume', attemptId, activeRunIds),
+		discardRestartResume: (attemptId: string): Promise<void> =>
+			ipcRenderer.invoke('autorun:discardRestartResume', attemptId),
 
 		onStatusChanged: (
 			handler: (data: { projectPath: string; status: PlaybookStatus | null }) => void
