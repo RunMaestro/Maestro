@@ -342,13 +342,16 @@ describe('main/auto-updater', () => {
 		});
 
 		/** Init the updater, report a downloaded .deb, and return the IPC handlers. */
-		async function setup(onBeforeQuitAndInstall = vi.fn()) {
+		async function setup(onBeforeQuitAndInstall = vi.fn(), onInstallFailed?: () => void) {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');
 			__setAutoUpdaterForTesting(
 				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
 			);
-			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				onInstallFailed,
+			});
 			const downloaded = mockAutoUpdater.on.mock.calls.find(
 				([event]) => event === 'update-downloaded'
 			)?.[1] as (info: unknown) => void;
@@ -367,8 +370,12 @@ describe('main/auto-updater', () => {
 			const onBeforeQuitAndInstall = vi.fn();
 			const { install, getStatus } = await setup(onBeforeQuitAndInstall);
 
-			await install();
+			const result = await install();
 
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('no_new_privs'),
+			});
 			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
 			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
 			const status = getStatus();
@@ -382,8 +389,9 @@ describe('main/auto-updater', () => {
 			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t0\n');
 			const { install } = await setup();
 
-			await install();
+			const result = await install();
 
+			expect(result).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
 
@@ -392,8 +400,9 @@ describe('main/auto-updater', () => {
 			vi.mocked(process.getuid!).mockReturnValue(0);
 			const { install } = await setup();
 
-			await install();
+			const result = await install();
 
+			expect(result).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
 
@@ -403,7 +412,8 @@ describe('main/auto-updater', () => {
 			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
 				if (event === 'error') errorListeners.push(fn);
 			});
-			const { install, getStatus } = await setup();
+			const onInstallFailed = vi.fn();
+			const { install, getStatus } = await setup(vi.fn(), onInstallFailed);
 			const onError = mockAutoUpdater.on.mock.calls.find(([event]) => event === 'error')?.[1] as (
 				err: Error
 			) => void;
@@ -414,8 +424,13 @@ describe('main/auto-updater', () => {
 				errorListeners.forEach((fn) => fn(err));
 			});
 
-			await install();
+			const result = await install();
 
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('Command sudo exited with code 1'),
+			});
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
 			const status = getStatus();
 			expect(status.status).toBe('error');
 			expect(status.error).toContain('Command sudo exited with code 1');

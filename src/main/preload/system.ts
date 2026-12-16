@@ -189,7 +189,8 @@ export function createUpdatesApi() {
 			targetTag: string
 		): Promise<{ success: boolean; version?: string; error?: string }> =>
 			ipcRenderer.invoke('updates:rollback', targetTag),
-		install: (): Promise<void> => ipcRenderer.invoke('updates:install'),
+		install: (): Promise<{ accepted: boolean; error?: string }> =>
+			ipcRenderer.invoke('updates:install'),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
 		onStatus: (callback: (status: UpdateStatus) => void) =>
 			subscribeIpc('updates:status', callback),

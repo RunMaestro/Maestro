@@ -37,6 +37,12 @@ let mainWindow: BrowserWindow | null = null;
 let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
+let onInstallFailed: (() => void) | null = null;
+
+export interface InstallUpdateResult {
+	accepted: boolean;
+	error?: string;
+}
 /** Where electron-updater put the last package it downloaded (kept after a failed install). */
 let downloadedFile: string | null = null;
 
@@ -296,6 +302,11 @@ export interface InitAutoUpdaterOptions {
 	 * - isn't orphaned by `before-quit` preventDefault.
 	 */
 	onBeforeQuitAndInstall?: () => void;
+	/**
+	 * Called if `autoUpdater.quitAndInstall()` fails and the app keeps running,
+	 * so the quit handler clears the install/restart confirmation flags.
+	 */
+	onInstallFailed?: () => void;
 }
 
 /**
@@ -304,6 +315,7 @@ export interface InitAutoUpdaterOptions {
 export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdaterOptions): void {
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
+	onInstallFailed = options?.onInstallFailed ?? null;
 
 	// If a test injected a mock updater before initAutoUpdater(), attach listeners
 	// immediately so existing test harnesses can emit updater events directly.
@@ -378,7 +390,7 @@ function setupIpcHandlers(): void {
 	);
 
 	// Install update (quit and install)
-	ipcMain.handle('updates:install', () => {
+	ipcMain.handle('updates:install', (): InstallUpdateResult => {
 		const autoUpdater = getAutoUpdater();
 		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
 		const packageType = isLinux() ? linuxPackageType() : '';
@@ -407,7 +419,7 @@ function setupIpcHandlers(): void {
 			);
 			currentStatus = { status: 'error', info: currentStatus.info, error };
 			sendStatusToRenderer();
-			return;
+			return { accepted: false, error };
 		}
 		logger.info(
 			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
@@ -452,18 +464,25 @@ function setupIpcHandlers(): void {
 		// electron-updater reports a failed package manager run as a bare
 		// "Command sudo exited with code 1" and does not quit. Replace it with
 		// the steps that still get the update installed.
-		if (systemPackage && install.error) {
-			currentStatus = {
-				status: 'error',
-				info: currentStatus.info,
-				error: describeLinuxInstallFailure(
+		if (install.error) {
+			onInstallFailed?.();
+			if (systemPackage) {
+				const error = describeLinuxInstallFailure(
 					`the package manager did not finish (${install.error.message})`,
 					packageType,
 					downloadedFile
-				),
-			};
-			sendStatusToRenderer();
+				);
+				currentStatus = {
+					status: 'error',
+					info: currentStatus.info,
+					error,
+				};
+				sendStatusToRenderer();
+				return { accepted: false, error };
+			}
+			return { accepted: false, error: install.error.message };
 		}
+		return { accepted: true };
 	});
 
 	// Get current status

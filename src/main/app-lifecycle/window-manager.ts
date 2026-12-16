@@ -65,6 +65,7 @@ export interface WindowManagerDependencies {
 	 * gate. Lazy because the quit handler is constructed after the window.
 	 */
 	getConfirmQuit?: () => (() => void) | null | undefined;
+	getResetInstallConfirmation?: () => (() => void) | null | undefined;
 	/**
 	 * Registry that tracks every window and which agents (sessions) it owns.
 	 * Injected (rather than reached for as a module global) so window creation
@@ -159,6 +160,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		useNativeTitleBar,
 		autoHideMenuBar,
 		getConfirmQuit,
+		getResetInstallConfirmation,
 		windowRegistry,
 		getIsQuitting,
 		showInactive = false,
@@ -458,6 +460,10 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 								onBeforeQuitAndInstall: () => {
 									const confirmQuit = getConfirmQuit?.();
 									confirmQuit?.();
+								},
+								onInstallFailed: () => {
+									const resetInstallConfirmation = getResetInstallConfirmation?.();
+									resetInstallConfirmation?.();
 								},
 							});
 							logger.info('Auto-updater initialized', 'Window');
