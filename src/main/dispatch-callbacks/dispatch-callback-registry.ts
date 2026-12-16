@@ -47,6 +47,15 @@ export const AUTORUN_GRACE_MS = 3000;
 export const SPAWN_LOOKBACK_MS = 60_000;
 
 /**
+ * How long a tab-close notice waits for the dispatched turn to spawn before
+ * the callback fires `cancelled`. A `--new-tab` dispatch hands its prompt to the
+ * renderer before the tab turns busy, so a close notice can land while the
+ * turn is about to start. If the spawn arrives inside this window, the turn
+ * runs and its real exit fires the callback.
+ */
+export const CLOSE_SPAWN_GRACE_MS = 10_000;
+
+/**
  * How much of a dispatched turn's output to keep. Twice the rendered cap so
  * `truncateDispatchOutput` can still tell the caller the text was cut.
  */
@@ -96,6 +105,8 @@ function defaultGenerateId(): string {
 export class DispatchCallbackRegistry {
 	private entries = new Map<string, DispatchCallbackEntry>();
 	private graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** callbackId -> pending tab-close timer (see CLOSE_SPAWN_GRACE_MS). */
+	private closeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** processSessionId -> last observed spawn time (see SPAWN_LOOKBACK_MS). */
 	private recentSpawns = new Map<string, number>();
 	/** processSessionId -> last observed exit (see SPAWN_LOOKBACK_MS). */
@@ -195,6 +206,8 @@ export class DispatchCallbackRegistry {
 		for (const entry of this.entries.values()) {
 			if (entry.processSessionId !== processSessionId) continue;
 			if (entry.state !== 'pending') continue;
+			// The turn started after all, so a tab-close notice that raced it is void.
+			this.clearTimers(entry.callbackId);
 			entry.state = 'armed';
 			entry.startedAt = now;
 		}
@@ -315,7 +328,7 @@ export class DispatchCallbackRegistry {
 	cancel(callbackId: string): boolean {
 		const entry = this.entries.get(callbackId);
 		if (!entry || this.isTerminal(entry)) return false;
-		this.clearGraceTimer(callbackId);
+		this.clearTimers(callbackId);
 		entry.state = 'cancelled';
 		this.entries.delete(callbackId);
 		return true;
@@ -331,6 +344,15 @@ export class DispatchCallbackRegistry {
 	 * used for dispatches the caller already knows failed (it got `success: false`
 	 * back from the CLI), while a target tab closed mid-flight is invisible to the
 	 * caller.
+	 *
+	 * The notice alone does not prove the turn is gone (#2377):
+	 * - `armed`: the tab's process spawned and has not exited, so the turn is
+	 *   still running. The notice is ignored and the real exit fires the callback.
+	 * - `pending`: the turn has not spawned yet, but it may be about to. The
+	 *   entry fires `cancelled` only if no spawn arrives within
+	 *   CLOSE_SPAWN_GRACE_MS.
+	 *
+	 * Returns how many entries were cancelled or scheduled to cancel.
 	 */
 	cancelForTab(agentId: string, tabId: string): number {
 		const key = buildProcessSessionId(agentId, tabId);
@@ -338,6 +360,30 @@ export class DispatchCallbackRegistry {
 		for (const entry of [...this.entries.values()]) {
 			if (entry.processSessionId !== key) continue;
 			if (this.isTerminal(entry)) continue;
+			if (entry.state === 'armed') {
+				this.deps.logger?.warn(
+					`[DispatchCallback] ${entry.callbackId} kept - target tab ${tabId} reported closed while its turn is still running`
+				);
+				continue;
+			}
+			if (entry.state === 'pending') {
+				if (this.closeTimers.has(entry.callbackId)) continue;
+				this.deps.logger?.info(
+					`[DispatchCallback] ${entry.callbackId} target tab ${tabId} closed before its turn started - cancelling unless it spawns`
+				);
+				const handle = this.setTimeoutFn(() => {
+					this.closeTimers.delete(entry.callbackId);
+					const current = this.entries.get(entry.callbackId);
+					if (!current || current.state !== 'pending') return;
+					this.deps.logger?.info(
+						`[DispatchCallback] ${entry.callbackId} cancelled - target tab ${tabId} closed`
+					);
+					this.fire(current, 'cancelled');
+				}, CLOSE_SPAWN_GRACE_MS);
+				this.closeTimers.set(entry.callbackId, handle);
+				cancelled += 1;
+				continue;
+			}
 			this.deps.logger?.info(
 				`[DispatchCallback] ${entry.callbackId} cancelled - target tab ${tabId} closed`
 			);
@@ -369,6 +415,8 @@ export class DispatchCallbackRegistry {
 	dispose(): void {
 		for (const handle of this.graceTimers.values()) this.clearTimeoutFn(handle);
 		this.graceTimers.clear();
+		for (const handle of this.closeTimers.values()) this.clearTimeoutFn(handle);
+		this.closeTimers.clear();
 		this.entries.clear();
 		this.recentSpawns.clear();
 		this.recentExits.clear();
@@ -396,7 +444,7 @@ export class DispatchCallbackRegistry {
 		awaitedAutoRun = false
 	): void {
 		if (this.isTerminal(entry)) return;
-		this.clearGraceTimer(entry.callbackId);
+		this.clearTimers(entry.callbackId);
 		entry.state = 'fired';
 		this.entries.delete(entry.callbackId);
 		const fire: DispatchCallbackFire = {
@@ -414,10 +462,12 @@ export class DispatchCallbackRegistry {
 		this.deps.onFire(fire);
 	}
 
-	private clearGraceTimer(callbackId: string): void {
-		const handle = this.graceTimers.get(callbackId);
-		if (handle === undefined) return;
-		this.clearTimeoutFn(handle);
-		this.graceTimers.delete(callbackId);
+	private clearTimers(callbackId: string): void {
+		for (const timers of [this.graceTimers, this.closeTimers]) {
+			const handle = timers.get(callbackId);
+			if (handle === undefined) continue;
+			this.clearTimeoutFn(handle);
+			timers.delete(callbackId);
+		}
 	}
 }

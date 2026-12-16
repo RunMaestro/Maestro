@@ -363,12 +363,14 @@ describe('DispatchCallbackRegistry', () => {
 		it('cancelForTab() drops every callback bound to a closed tab', () => {
 			register(h.registry);
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			h.runTimers();
 			expect(h.registry.list()).toHaveLength(0);
 		});
 
 		it('cancelForTab() wakes the caller with a cancelled status', () => {
 			register(h.registry);
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			h.runTimers();
 			expect(h.fires).toHaveLength(1);
 			expect(h.fires[0].status).toBe('cancelled');
 
@@ -384,8 +386,52 @@ describe('DispatchCallbackRegistry', () => {
 			register(h.registry);
 			register(h.registry, { targetTabId: 'tab-2' });
 			expect(h.registry.cancelForTab(TARGET, 'tab-2')).toBe(1);
+			h.runTimers();
 			expect(h.fires).toHaveLength(1);
 			expect(h.registry.hasArmedFor(TARGET, TAB)).toBe(true);
+		});
+
+		// #2377: a close notice for a tab whose turn is running (or about to run)
+		// woke the caller with a false `cancelled (0s)` while the turn went on.
+		it('cancelForTab() ignores a close notice while the turn is running', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.setNow(1_040_000);
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+
+			h.setNow(1_100_000);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].durationMs).toBe(100_000);
+		});
+
+		it('cancelForTab() keeps a --new-tab callback whose spawn lands after the close notice', () => {
+			register(h.registry, { armFromRecentSpawn: true });
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			h.registry.noteSpawn(KEY);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+			expect(h.registry.hasArmedFor(TARGET, TAB)).toBe(true);
+
+			h.registry.noteExit(KEY, 1);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('failed');
+		});
+
+		it('cancelForTab() fires cancelled once when the closed tab never spawns', () => {
+			register(h.registry);
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			// A repeated notice does not schedule a second cancel.
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(0);
+			expect(h.fires).toHaveLength(0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('cancelled');
 		});
 
 		it('cancel() stays silent while cancelForTab() notifies', () => {
