@@ -6,8 +6,10 @@
  * identical (only the GESTURE_THRESHOLDS import moved to renderer touch.ts). So
  * these tests focus on:
  * - the port picking up the shared touch-primitive thresholds (default 50px)
- * - the gesture-to-drawer-state wiring App.tsx builds on top of the hook
- *   (edge swipe opens a drawer, backdrop swipe closes it)
+ * - the gesture-to-drawer-state wiring useDrawerSwipes builds on top of the
+ *   hook (edge swipe opens a drawer, backdrop swipe closes it); the composed
+ *   rules live in src/__tests__/renderer/hooks/ui/useDrawerSwipes.test.ts
+ * - `trackState: false`, which keeps a gesture out of React state
  * - the disabled / below-threshold guards that keep accidental drags inert
  */
 
@@ -85,7 +87,43 @@ describe('useSwipeGestures (renderer)', () => {
 		expect(move.preventDefault).toHaveBeenCalled();
 	});
 
-	describe('drawer gesture-to-state wiring (mirrors App.tsx)', () => {
+	describe('trackState: false (callbacks only, no re-render)', () => {
+		it('still fires the callback and never publishes swipe state', () => {
+			const onSwipeLeft = vi.fn();
+			let renders = 0;
+			const { result } = renderHook(() => {
+				renders += 1;
+				return useSwipeGestures({ onSwipeLeft, trackState: false });
+			});
+			const rendersBefore = renders;
+
+			act(() => {
+				result.current.handlers.onTouchStart(createTouchEvent('touchstart', 200, 100));
+				result.current.handlers.onTouchMove(createTouchEvent('touchmove', 140, 100));
+			});
+			// Mid-gesture: a tracking hook would report isSwiping and a direction.
+			expect(result.current.isSwiping).toBe(false);
+			expect(result.current.swipeDirection).toBeNull();
+
+			act(() => {
+				result.current.handlers.onTouchEnd(createTouchEvent('touchend', 80, 100));
+			});
+			expect(onSwipeLeft).toHaveBeenCalledTimes(1);
+			expect(renders).toBe(rendersBefore);
+		});
+
+		it('publishes swipe state by default', () => {
+			const { result } = renderHook(() => useSwipeGestures({ onSwipeLeft: () => {} }));
+			act(() => {
+				result.current.handlers.onTouchStart(createTouchEvent('touchstart', 200, 100));
+				result.current.handlers.onTouchMove(createTouchEvent('touchmove', 140, 100));
+			});
+			expect(result.current.isSwiping).toBe(true);
+			expect(result.current.swipeDirection).toBe('left');
+		});
+	});
+
+	describe('drawer gesture-to-state wiring (as useDrawerSwipes composes it)', () => {
 		function makeDrawers() {
 			const state = { leftOpen: false, rightOpen: false };
 			return {

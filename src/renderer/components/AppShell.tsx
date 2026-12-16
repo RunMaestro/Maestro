@@ -30,6 +30,7 @@ import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import type { Group, GroupChat, Theme } from '../types';
+import type { DrawerSwipeHandlers } from '../hooks/ui/useDrawerSwipes';
 
 type SessionListProps = ComponentProps<typeof SessionList>;
 type MainPanelProps = ComponentProps<typeof MainPanel>;
@@ -68,13 +69,12 @@ export interface AppShellProps {
 	leftSidebarOpen: boolean;
 	rightPanelOpen: boolean;
 	onCloseDrawers: () => void;
-	drawerCloseSwipeHandlers: React.HTMLAttributes<HTMLDivElement>;
 	/**
-	 * Drawer-OPENING swipes, spread on the shell root. Already gated on where a
-	 * touch starts (useEdgeSwipeHandlers) and empty when disabled, so the shell
-	 * never has to know about edges.
+	 * Touch handlers that open and close the side panels (useDrawerSwipes). Each
+	 * set is already gated and empty when its gesture is off, so the shell only
+	 * spreads them: `edge` on the root, one on each panel, one on the backdrop.
 	 */
-	edgeSwipeHandlers: React.HTMLAttributes<HTMLDivElement>;
+	drawerSwipes: DrawerSwipeHandlers;
 
 	onToastSessionClick: (sessionId: string, tabId?: string) => void;
 }
@@ -106,8 +106,7 @@ export function AppShell({
 	leftSidebarOpen,
 	rightPanelOpen,
 	onCloseDrawers,
-	drawerCloseSwipeHandlers,
-	edgeSwipeHandlers,
+	drawerSwipes,
 	onToastSessionClick,
 }: AppShellProps) {
 	// PERF: Title chrome self-sources a narrow slice so App does not pass
@@ -162,8 +161,8 @@ export function AppShell({
 					'--keyboard-offset': `${keyboardShellOffset}px`,
 				} as React.CSSProperties
 			}
-			// Drawer-opening edge swipes (phones). Empty unless a drawer may open.
-			{...edgeSwipeHandlers}
+			// Panel-opening edge swipes. Empty unless a panel may open.
+			{...drawerSwipes.edge}
 		>
 			{showTitleBar && (
 				<div
@@ -219,19 +218,19 @@ export function AppShell({
 				<EmptyStateView theme={theme} {...emptyStateProps} />
 			) : null}
 
-			{/* On a narrow viewport the panels are drawers, and on a phone they cover
-			    the whole screen - including the backdrop that carries the close-swipe
-			    handlers below. So the drawers carry them too: a `display: contents`
-			    wrapper adds no box, but React events from inside the panel still
-			    bubble through it. useSwipeGestures only preventDefaults once a
-			    gesture locks HORIZONTAL, so vertical scrolling inside the drawer is
-			    untouched, and neither drawer scrolls sideways. */}
+			{/* Each panel carries its own close swipe, at every width. On a phone the
+			    drawers cover the whole screen, backdrop included, so the backdrop
+			    alone could not close them; as columns on a tablet there is no
+			    backdrop at all. A `display: contents` wrapper adds no box, but React
+			    events from inside the panel still bubble through it. The gesture
+			    only acts on a HORIZONTAL swipe that nothing under the finger would
+			    scroll, so vertical scrolling inside a panel is untouched. */}
 			{!isMobileLandscape && hasSessions && (
 				<ErrorBoundary>
 					<div
 						className="contents"
 						data-testid="left-drawer-swipe-host"
-						{...(isNarrowViewport ? drawerCloseSwipeHandlers : {})}
+						{...drawerSwipes.leftPanel}
 					>
 						<SessionList {...sessionListProps} />
 					</div>
@@ -259,7 +258,7 @@ export function AppShell({
 					<div
 						className="maestro-mobile-backdrop"
 						onClick={onCloseDrawers}
-						{...drawerCloseSwipeHandlers}
+						{...drawerSwipes.backdrop}
 						aria-hidden
 					/>
 				)}
@@ -283,7 +282,7 @@ export function AppShell({
 					<div
 						className="contents"
 						data-testid="right-drawer-swipe-host"
-						{...(isNarrowViewport ? drawerCloseSwipeHandlers : {})}
+						{...drawerSwipes.rightPanel}
 					>
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
 					</div>

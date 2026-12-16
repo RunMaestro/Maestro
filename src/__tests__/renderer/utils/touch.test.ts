@@ -14,6 +14,8 @@ import {
 	resetPointerTypeTrackingForTests,
 	GESTURE_THRESHOLDS,
 	HAPTIC_PATTERNS,
+	SWIPE_START_IGNORED_SELECTOR,
+	swipeWouldScroll,
 } from '../../../renderer/utils/touch';
 
 describe('touch primitives', () => {
@@ -136,5 +138,68 @@ describe('touch primitives', () => {
 			installPointerTypeTracking();
 			expect(add.mock.calls.filter(([type]) => type === 'pointerover')).toHaveLength(1);
 		});
+	});
+});
+
+describe('swipe start guards', () => {
+	/** A scroller 300px wide over 600px of content, with a child to land on. */
+	function makeStrip(overflowX: string, scrollLeft: number) {
+		const boundary = document.createElement('div');
+		const strip = document.createElement('div');
+		const child = document.createElement('span');
+		strip.style.overflowX = overflowX;
+		Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 600 });
+		Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 300 });
+		Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: scrollLeft });
+		strip.appendChild(child);
+		boundary.appendChild(strip);
+		document.body.appendChild(boundary);
+		return { boundary, strip, child };
+	}
+
+	afterEach(() => {
+		document.body.innerHTML = '';
+	});
+
+	it('a strip in the middle of its range scrolls either way', () => {
+		const { child, boundary } = makeStrip('auto', 120);
+		expect(swipeWouldScroll(child, 'left', boundary)).toBe(true);
+		expect(swipeWouldScroll(child, 'right', boundary)).toBe(true);
+	});
+
+	it('a strip at its start passes a rightward swipe on, at its end a leftward one', () => {
+		const atStart = makeStrip('auto', 0);
+		expect(swipeWouldScroll(atStart.child, 'right', atStart.boundary)).toBe(false);
+		expect(swipeWouldScroll(atStart.child, 'left', atStart.boundary)).toBe(true);
+
+		const atEnd = makeStrip('scroll', 300);
+		expect(swipeWouldScroll(atEnd.child, 'left', atEnd.boundary)).toBe(false);
+		expect(swipeWouldScroll(atEnd.child, 'right', atEnd.boundary)).toBe(true);
+	});
+
+	it('ignores clipped content that cannot scroll (truncated text)', () => {
+		const { child, boundary } = makeStrip('hidden', 0);
+		expect(swipeWouldScroll(child, 'left', boundary)).toBe(false);
+	});
+
+	it('does not look past the boundary', () => {
+		const { strip } = makeStrip('auto', 120);
+		expect(swipeWouldScroll(strip, 'left', strip)).toBe(false);
+		expect(swipeWouldScroll(null, 'left')).toBe(false);
+	});
+
+	it('names text fields, resize grips and opted-out surfaces as non-starters', () => {
+		const host = document.createElement('div');
+		host.innerHTML =
+			'<input /><textarea></textarea><div class="resize-handle"></div>' +
+			'<div data-resize-handle></div><div data-no-swipe-dismiss><i></i></div><p></p>';
+		const ignored = (sel: string) =>
+			host.querySelector(sel)?.closest(SWIPE_START_IGNORED_SELECTOR) != null;
+		expect(ignored('input')).toBe(true);
+		expect(ignored('textarea')).toBe(true);
+		expect(ignored('.resize-handle')).toBe(true);
+		expect(ignored('[data-resize-handle]')).toBe(true);
+		expect(ignored('i')).toBe(true);
+		expect(ignored('p')).toBe(false);
 	});
 });
