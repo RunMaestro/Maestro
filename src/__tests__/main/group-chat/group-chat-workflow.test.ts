@@ -1,7 +1,7 @@
 /**
  * @file group-chat-workflow.test.ts
  * @description The desktop's workflow actions: an approval goes through the queue as a typed
- * message would, and show and cancel read the engine.
+ * message would, and show, cancel, and dismiss read the engine.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ let run: GroupChatWorkflowRun | null = null;
 vi.mock('../../../main/group-chat/group-chat-router', () => ({
 	getWorkflowRun: vi.fn(async () => run),
 	cancelWorkflow: vi.fn(async () => run),
+	dismissWorkflow: vi.fn(async () => (run ? { ...run, dismissedAt: 5 } : null)),
 }));
 
 vi.mock('../../../main/group-chat/group-chat-queue', () => ({
@@ -23,6 +24,7 @@ vi.mock('../../../main/group-chat/group-chat-queue', () => ({
 
 import { runDesktopGroupChatWorkflowAction } from '../../../main/group-chat/group-chat-workflow';
 import { submitMessage } from '../../../main/group-chat/group-chat-queue';
+import { dismissWorkflow } from '../../../main/group-chat/group-chat-router';
 
 const plan = {
 	runId: 'run-1',
@@ -51,5 +53,11 @@ describe('runDesktopGroupChatWorkflowAction', () => {
 		const result = await runDesktopGroupChatWorkflowAction('chat-1', 'approve');
 		expect(result.ok).toBe(false);
 		expect(submitMessage).not.toHaveBeenCalled();
+	});
+
+	it('dismisses through the engine', async () => {
+		const result = await runDesktopGroupChatWorkflowAction('chat-1', 'dismiss');
+		expect(dismissWorkflow).toHaveBeenCalledWith('chat-1');
+		expect(result).toMatchObject({ ok: true, run: { dismissedAt: 5 } });
 	});
 });

@@ -1767,7 +1767,7 @@ export type EditGroupChatQueuedItemCallback = (
 	text: string
 ) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
-/** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
+/** Read, approve, cancel, or dismiss a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
 	chatId: string,
 	action: GroupChatWorkflowAction

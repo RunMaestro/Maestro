@@ -67,6 +67,7 @@ interface ArchiveOptions extends JsonOption {
 interface WorkflowOptions extends JsonOption {
 	approve?: boolean;
 	cancel?: boolean;
+	dismiss?: boolean;
 }
 
 type BridgeReply = { type: string; success?: boolean; error?: string; message?: string };
@@ -473,7 +474,7 @@ export async function groupChatStop(chatRef: string, options: JsonOption): Promi
 export function formatWorkflowRun(run: GroupChatWorkflowRun | null): string {
 	if (!run) return 'No workflow run.';
 	const { plan } = run;
-	const lines = [`${plan.title} (${run.status})`];
+	const lines = [`${plan.title} (${run.status}${run.dismissedAt ? ', dismissed' : ''})`];
 	if (run.status === 'running' && plan.stages[run.currentStageIndex]) {
 		lines.push(
 			`Stage ${run.currentStageIndex + 1} of ${plan.stages.length}: ${plan.stages[run.currentStageIndex].name}`
@@ -493,18 +494,15 @@ export function formatWorkflowRun(run: GroupChatWorkflowRun | null): string {
 }
 
 /**
- * Read a chat's staged workflow run, approve its plan (--approve), or cancel it
- * (--cancel): the Stage Strip's Start and Cancel buttons.
+ * Read a chat's staged workflow run, approve its plan (--approve), cancel it (--cancel),
+ * or dismiss a finished run's banner (--dismiss): the Stage Strip's Start, Cancel, and X.
  */
 export async function groupChatWorkflow(chatRef: string, options: WorkflowOptions): Promise<void> {
-	if (options.approve && options.cancel) {
-		failPlain('Pass --approve or --cancel, not both', options.json);
+	const requested = (['approve', 'cancel', 'dismiss'] as const).filter((flag) => options[flag]);
+	if (requested.length > 1) {
+		failPlain('Pass only one of --approve, --cancel, or --dismiss', options.json);
 	}
-	const action: GroupChatWorkflowAction = options.approve
-		? 'approve'
-		: options.cancel
-			? 'cancel'
-			: 'show';
+	const action: GroupChatWorkflowAction = requested[0] ?? 'show';
 	const { chatId, reply } = await runChatAction(options, () =>
 		withResolvedChat(chatRef, (client, id) =>
 			client.sendCommand<BridgeReply & { run?: GroupChatWorkflowRun | null }>(
@@ -521,6 +519,7 @@ export async function groupChatWorkflow(chatRef: string, options: WorkflowOption
 	else {
 		if (action === 'approve') console.log(`Approved the workflow plan in ${chatId}`);
 		if (action === 'cancel') console.log(`Cancelled the workflow in ${chatId}`);
+		if (action === 'dismiss') console.log(`Dismissed the workflow banner in ${chatId}`);
 		console.log(formatWorkflowRun(run));
 	}
 }

@@ -1138,7 +1138,10 @@ export function createRequestHandler(
 			case 'group_chat_workflow': {
 				const action = message.action ?? 'show';
 				if (!isGroupChatWorkflowAction(action)) {
-					return refusal('group_chat_workflow_result', 'action must be show, approve, or cancel');
+					return refusal(
+						'group_chat_workflow_result',
+						'action must be show, approve, cancel, or dismiss'
+					);
 				}
 				return outcome(
 					'group_chat_workflow_result',
