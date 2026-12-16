@@ -467,7 +467,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 									const resetInstallConfirmation = getResetInstallConfirmation?.();
 									resetInstallConfirmation?.();
 								},
-								hasActiveCueRuns: options.hasActiveCueRuns,
+								hasActiveCueRuns: deps.hasActiveCueRuns,
 							});
 							logger.info('Auto-updater initialized', 'Window');
 						})
