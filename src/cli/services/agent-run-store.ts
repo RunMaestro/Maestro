@@ -371,6 +371,23 @@ export interface AgentRunLedgerCompaction {
 	bytesAfter: { live: number; archive: number };
 }
 
+/** Bound the live file's entries; returns how many were rewritten. */
+function compactLiveRuns(): number {
+	const live = readRawRunsEntries(AGENT_RUNS_FILE);
+	const oversized = live.filter((entry) => boundAgentRunEntry(entry) !== entry).length;
+	if (oversized > 0) writeRunsSnapshot(live);
+	return oversized;
+}
+
+/** Bound the archive's entries; returns how many were rewritten. */
+function compactArchivedRuns(): number {
+	const archive = readRunsArchiveEntries();
+	const bounded = archive.map(boundAgentRunEntry);
+	const oversized = bounded.filter((entry, index) => entry !== archive[index]).length;
+	if (oversized > 0) atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: bounded });
+	return oversized;
+}
+
 function storeFileSize(filename: string): number {
 	try {
 		return fs.statSync(getStorePath(filename)).size;
@@ -391,23 +408,10 @@ export function compactAgentRunLedger(): AgentRunLedgerCompaction {
 		live: storeFileSize(AGENT_RUNS_FILE),
 		archive: storeFileSize(AGENT_RUNS_ARCHIVE_FILE),
 	};
-	const compacted = withStoreLock(() => {
-		let count = 0;
-		const live = readRawRunsEntries(AGENT_RUNS_FILE);
-		const liveOversized = live.filter((entry) => boundAgentRunEntry(entry) !== entry).length;
-		if (liveOversized > 0) {
-			writeRunsSnapshot(live);
-			count += liveOversized;
-		}
-		const archive = readRunsArchiveEntries();
-		const bounded = archive.map(boundAgentRunEntry);
-		const archiveOversized = bounded.filter((entry, index) => entry !== archive[index]).length;
-		if (archiveOversized > 0) {
-			atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: bounded });
-			count += archiveOversized;
-		}
-		return count;
-	});
+	// One file per call: the live file's parsed runs must be unreachable before
+	// the archive is read, or a ledger of two near-limit files holds both heaps
+	// at once and the compaction meant to prevent the OOM causes it.
+	const compacted = withStoreLock(() => compactLiveRuns() + compactArchivedRuns());
 	return {
 		compacted,
 		bytesBefore,
