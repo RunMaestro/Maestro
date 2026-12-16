@@ -3,6 +3,7 @@ import { GitCommit, GitBranch, Tag, List, Network } from 'lucide-react';
 import { FilterInput } from './ui/FilterInput';
 import type { Theme } from '../types';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Diff, Hunk } from 'react-diff-view';
@@ -37,19 +38,7 @@ const VIEW_MODE_STORAGE_KEY = 'maestro:gitLogViewer:viewMode';
 const COMMIT_FETCH_LIMIT = 200;
 type ViewMode = 'list' | 'graph';
 
-// Cmd/Ctrl+Shift+[ / ] steps between the List and Graph views. On macOS Shift+[
-// arrives as '{' and Shift+] as '}', so both spellings have to be matched (the
-// same pair the app-level handler checks). This chord cannot collide with the
-// app's tab cycling: `useMainKeyboardHandler` blocks it outright whenever a true
-// modal is open, precisely so a modal can claim it for its own views.
-function viewModeStepFromKey(e: KeyboardEvent): -1 | 1 | null {
-	if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return null;
-	if (e.key === '[' || e.key === '{') return -1;
-	if (e.key === ']' || e.key === '}') return 1;
-	return null;
-}
-
-const VIEW_MODES: ViewMode[] = ['list', 'graph'];
+const VIEW_MODES: readonly ViewMode[] = ['list', 'graph'];
 
 // Commits a PageUp/PageDown covers down the current branch line in graph view.
 // Matches the list view's own page size so the two views move at the same rate.
@@ -112,6 +101,13 @@ export const GitLogViewer = memo(function GitLogViewer({
 		const stored = safeStorageGet(VIEW_MODE_STORAGE_KEY);
 		return stored === 'graph' ? 'graph' : 'list';
 	});
+	// Steps between List and Graph, stopping at either end.
+	useBracketCycle((step) => {
+		setViewMode((prev) => {
+			const next = VIEW_MODES.indexOf(prev) + step;
+			return VIEW_MODES[Math.min(Math.max(next, 0), VIEW_MODES.length - 1)];
+		});
+	}, true);
 	const [graphNodes, setGraphNodes] = useState<GitGraphNode[]>([]);
 	// Initialised to true so the first frame after toggling to graph view shows
 	// the spinner instead of flashing "No commits found" before the effect fires.
@@ -426,16 +422,6 @@ export const GitLogViewer = memo(function GitLogViewer({
 				e.preventDefault();
 				searchInputRef.current?.focus();
 				searchInputRef.current?.select();
-				return;
-			}
-
-			const step = viewModeStepFromKey(e);
-			if (step !== null) {
-				e.preventDefault();
-				setViewMode((prev) => {
-					const next = VIEW_MODES.indexOf(prev) + step;
-					return VIEW_MODES[Math.min(Math.max(next, 0), VIEW_MODES.length - 1)];
-				});
 				return;
 			}
 

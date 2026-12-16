@@ -177,6 +177,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 						setRecordingId(sc.id);
 						e.currentTarget.focus();
 					}}
+					data-key-recorder={recordingId === sc.id || undefined}
 					onKeyDownCapture={(e) => {
 						if (recordingId === sc.id) {
 							e.preventDefault();

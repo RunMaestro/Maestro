@@ -275,6 +275,14 @@ In a group chat there are no AI tabs, so `Cmd+Shift+[` / `Cmd+Shift+]` walk the
 Right Bar instead, switching between the Participants and History panels. The Right
 Bar opens if it was closed.
 
+Any window with its own row of tabs takes `Cmd+Shift+[` / `Cmd+Shift+]` for those tabs
+while it is open: Settings, Maestro Cue, the Usage Dashboard, Director's Notes, Symphony,
+the Playbook Exchange, Auto Run (Spec or Goal), the Execution Queue and Draft Messages
+(Current Agent or All Agents), the Tab Switcher, Git Log (List or Graph), Git Diff (one
+file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
+pills), and the wizard's document review. When one of these opens on top of another,
+the one on top takes the keys.
+
 Inside the **Change Model and Effort** console, `Cmd+R` / `Ctrl+R` re-reads the model list, so a model you just installed shows up without leaving the console. See [Changing a Tab's Model and Effort](./general-usage#changing-a-tabs-model-and-effort).
 
 **Focus Active Tab** presses twice: the first press centers and focuses the current tab header, the second walks backward through unread and draft tabs. See [Walking Unread and Draft Tabs](#walking-unread-and-draft-tabs).

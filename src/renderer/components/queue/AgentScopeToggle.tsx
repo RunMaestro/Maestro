@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react';
 import { Folder, FolderOpen } from 'lucide-react';
 import type { Theme } from '../../types';
-import { useEventListener } from '../../hooks/utils/useEventListener';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 
 /** Which agents a cross-agent browser shows: the active one, or all of them. */
 export type AgentScope = 'current' | 'global';
+
+const AGENT_SCOPES: readonly AgentScope[] = ['current', 'global'];
 
 interface AgentScopeToggleProps {
 	theme: Theme;
@@ -37,20 +39,12 @@ export function AgentScopeToggle({
 	cycleShortcutEnabled,
 	trailing,
 }: AgentScopeToggleProps) {
-	// e.code so it works regardless of the brace characters Shift produces on macOS.
-	// Capture, because `Modal` stops keydown at its overlay and a bubble listener
-	// on window never hears a key pressed inside one.
-	useEventListener(
-		'keydown',
-		(e) => {
-			const ke = e as KeyboardEvent;
-			if (!(ke.metaKey || ke.ctrlKey) || !ke.shiftKey) return;
-			if (ke.code !== 'BracketLeft' && ke.code !== 'BracketRight') return;
-			ke.preventDefault();
-			onScopeChange(scope === 'current' ? 'global' : 'current');
-		},
-		{ enabled: cycleShortcutEnabled, capture: true }
-	);
+	useBracketTabCycle({
+		enabled: cycleShortcutEnabled,
+		values: AGENT_SCOPES,
+		active: scope,
+		onChange: onScopeChange,
+	});
 
 	const pill = (value: AgentScope) => {
 		const active = scope === value;

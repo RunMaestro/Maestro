@@ -18,6 +18,7 @@ import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { Keycap } from './ui/Keycap';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { ModalSubtitle } from './ui/Modal';
 import { useSessionStore } from '../stores/sessionStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from './ReviewComments';
@@ -704,19 +705,25 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		[sendableCount, sendReview, commentOnSelection]
 	);
 
+	const stepFileTab = (step: -1 | 1) => {
+		const count = parsedFiles.length;
+		if (count === 0) return;
+		setActiveTab((prev) => (prev + step + count) % count);
+	};
+	useBracketCycle(stepFileTab, true);
+
 	// Handle keyboard shortcuts (tab navigation + view toggle + review keys)
 	useEventListener('keydown', (event) => {
 		const e = event as KeyboardEvent;
 		if (canReview && handleReviewKey(e)) return;
-		// Cmd+[ or Cmd+Shift+[ - Previous tab
-		if ((e.metaKey || e.ctrlKey) && e.key === '[') {
+		// Cmd+[ / Cmd+] (no Shift) - previous / next file tab. The Shift form,
+		// the app-wide tab chord, is claimed by useBracketCycle above.
+		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '[') {
 			e.preventDefault();
-			setActiveTab((prev) => (prev === 0 ? parsedFiles.length - 1 : prev - 1));
-		}
-		// Cmd+] or Cmd+Shift+] - Next tab
-		else if ((e.metaKey || e.ctrlKey) && e.key === ']') {
+			stepFileTab(-1);
+		} else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ']') {
 			e.preventDefault();
-			setActiveTab((prev) => (prev + 1) % parsedFiles.length);
+			stepFileTab(1);
 		}
 		// Enter - Toggle unified / side-by-side. Skip when a focused control
 		// (button, link, input, etc.) would otherwise consume Enter, so the

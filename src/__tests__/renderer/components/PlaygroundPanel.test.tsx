@@ -1196,9 +1196,10 @@ describe('PlaygroundPanel', () => {
 
 			unmount();
 
-			// useEventListener always passes the capture flag, which is part of
+			// The tab chord is claimed through useBracketTabCycle, whose one
+			// window listener is in the capture phase; the capture flag is part of
 			// listener identity and must match the one used to add it.
-			expect(removeEventListenerSpy).toHaveBeenCalledWith('keydown', expect.any(Function), false);
+			expect(removeEventListenerSpy).toHaveBeenCalledWith('keydown', expect.any(Function), true);
 
 			removeEventListenerSpy.mockRestore();
 		});

@@ -16,6 +16,7 @@ import {
 import { useSettings } from '../../hooks';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -75,6 +76,7 @@ const TAB_ITEMS: Array<{
 	{ id: 'ssh', label: 'SSH Hosts', icon: Server },
 	{ id: 'theme', label: 'Themes', icon: Palette },
 ];
+const SETTINGS_TAB_IDS: readonly SettingsTabId[] = TAB_ITEMS.map((t) => t.id);
 
 // Single source of truth for a settings-tab button so the vertical sidebar
 // (md and up) and the horizontal tab strip (xs phones) render identical
@@ -360,28 +362,15 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 		{ enabled: isOpen }
 	);
 
-	// Tab navigation with Cmd+Shift+[ and ]
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleTabNavigation = (e: KeyboardEvent) => {
-			const tabs = TAB_ITEMS.map((t) => t.id);
-			const currentIndex = tabs.indexOf(activeTab);
-
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '[') {
-				e.preventDefault();
-				const prevIndex = currentIndex === 0 ? tabs.length - 1 : currentIndex - 1;
-				setActiveTab(tabs[prevIndex]);
-			} else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === ']') {
-				e.preventDefault();
-				const nextIndex = (currentIndex + 1) % tabs.length;
-				setActiveTab(tabs[nextIndex]);
-			}
-		};
-
-		window.addEventListener('keydown', handleTabNavigation);
-		return () => window.removeEventListener('keydown', handleTabNavigation);
-	}, [isOpen, activeTab]);
+	// Tab navigation with Cmd/Ctrl+Shift+[ and ]. A shortcut being recorded on
+	// the Shortcuts tab marks itself as a key recorder, so the chord is recorded
+	// there rather than switching tabs.
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: SETTINGS_TAB_IDS,
+		active: activeTab,
+		onChange: setActiveTab,
+	});
 
 	if (!isOpen) return null;
 

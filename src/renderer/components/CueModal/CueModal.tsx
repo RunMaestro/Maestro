@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
@@ -31,7 +32,7 @@ import { cueService } from '../../services/cue';
 import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
-import { CueModalHeader, type CueModalTab } from './CueModalHeader';
+import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
 import { PipelineListTab } from './PipelineListTab';
@@ -120,8 +121,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	// Help modal state
 	const [showHelp, setShowHelp] = useState(false);
-	const showHelpRef = useRef(false);
-	showHelpRef.current = showHelp;
 
 	// Activity Log search state - lifted here so the modal layer escape handler
 	// can clear it before the layer stack closes the modal.
@@ -303,29 +302,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
 	// so the help view's keyboard handlers stay in charge.
-	const tabsRef = useRef<readonly CueModalTab[]>([
-		'dashboard',
-		'scheduled',
-		'pipeline',
-		'pipeline-list',
-		'activity',
-		'backup',
-	]);
-	useEffect(() => {
-		const handleTabCycle = (e: KeyboardEvent) => {
-			if (showHelpRef.current) return;
-			if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
-			if (e.key !== '[' && e.key !== ']') return;
-			e.preventDefault();
-			const tabs = tabsRef.current;
-			const currentIndex = tabs.indexOf(activeTab);
-			const delta = e.key === '[' ? -1 : 1;
-			const newIndex = (currentIndex + delta + tabs.length) % tabs.length;
-			handleSetActiveTab(tabs[newIndex]);
-		};
-		window.addEventListener('keydown', handleTabCycle);
-		return () => window.removeEventListener('keydown', handleTabCycle);
-	}, [activeTab, handleSetActiveTab]);
+	useBracketTabCycle({
+		enabled: !showHelp,
+		values: CUE_MODAL_TAB_IDS,
+		active: activeTab,
+		onChange: handleSetActiveTab,
+	});
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);

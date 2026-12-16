@@ -1,11 +1,11 @@
 import {
 	useCallback,
-	useEffect,
 	type MutableRefObject,
 	type RefObject,
 	type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import type { UsageDashboardViewMode as ViewMode } from '../../../../types';
+import { cycleValue, useBracketCycle } from '../../../../hooks/utils/useBracketTabCycle';
 import type { SectionId } from '../sections';
 import type { UsageDashboardTab } from '../types';
 
@@ -32,31 +32,14 @@ export function useUsageDashboardKeyboard({
 	sectionRefs,
 	setFocusedSection,
 }: UseUsageDashboardKeyboardOptions) {
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleKeyDown = (e: KeyboardEvent) => {
-			// Cmd on macOS, Ctrl elsewhere: the same either-modifier match the app's
-			// shortcut matcher (`shortcutMatch.ts`) and `useBracketTabCycle` use.
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
-				e.preventDefault();
-				e.stopPropagation();
-
-				const currentIndex = viewModeTabs.findIndex((tab) => tab.value === viewModeRef.current);
-
-				if (e.key === '[') {
-					const prevIndex = currentIndex > 0 ? currentIndex - 1 : viewModeTabs.length - 1;
-					switchViewMode(viewModeTabs[prevIndex].value);
-				} else {
-					const nextIndex = currentIndex < viewModeTabs.length - 1 ? currentIndex + 1 : 0;
-					switchViewMode(viewModeTabs[nextIndex].value);
-				}
-			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [isOpen, switchViewMode, viewModeTabs, viewModeRef]);
+	useBracketCycle((step) => {
+		const next = cycleValue(
+			viewModeTabs.map((tab) => tab.value),
+			viewModeRef.current,
+			step
+		);
+		if (next !== undefined) switchViewMode(next);
+	}, isOpen);
 
 	/**
 	 * The current tab's sections that are actually on screen, in order. A

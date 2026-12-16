@@ -5,6 +5,7 @@ import { GhostIconButton } from '../ui/GhostIconButton';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { OverviewTab, type TabFocusHandle } from './OverviewTab';
@@ -189,39 +190,19 @@ export function DirectorNotesModal({
 		[overviewReady, overviewError]
 	);
 
-	// Navigate to adjacent tab
-	const navigateTab = useCallback(
-		(direction: -1 | 1) => {
-			const currentIndex = TABS.findIndex((t) => t.id === activeTab);
-			let nextIndex = currentIndex;
-			// Find next enabled tab in the given direction, wrapping around
-			for (let i = 1; i <= TABS.length; i++) {
-				const candidate = (currentIndex + direction * i + TABS.length) % TABS.length;
-				if (isTabEnabled(TABS[candidate].id)) {
-					nextIndex = candidate;
-					break;
-				}
-			}
-			setActiveTab(TABS[nextIndex].id);
-		},
-		[activeTab, isTabEnabled]
+	// Cmd/Ctrl+Shift+[ / ] walks the tabs that can be opened right now, so the
+	// AI Overview is skipped until its generation settles.
+	const navigableTabIds = useMemo(
+		() => TABS.map((t) => t.id).filter((id) => isTabEnabled(id)),
+		[isTabEnabled]
 	);
+	useBracketTabCycle({
+		enabled: true,
+		values: navigableTabIds,
+		active: activeTab,
+		onChange: setActiveTab,
+	});
 
-	// Global keyboard handler for Cmd+Shift+[/]
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			// Cmd+Shift+[ / Cmd+Shift+]
-			if (e.metaKey && e.shiftKey && (e.key === '[' || e.key === ']')) {
-				e.preventDefault();
-				e.stopPropagation();
-				navigateTab(e.key === '[' ? -1 : 1);
-				return;
-			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [navigateTab]);
 	const resizableModal = useResizableModal({
 		resizeKey: 'director-notes',
 		defaultSize: { width: 1200, height: 820 },

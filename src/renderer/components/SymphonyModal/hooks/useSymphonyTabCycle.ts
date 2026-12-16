@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import type { ModalTab } from '../types';
 import { SYMPHONY_TABS } from '../types';
+import { useBracketTabCycle } from '../../../hooks/utils/useBracketTabCycle';
 
 export interface UseSymphonyTabCycleParams {
 	isOpen: boolean;
@@ -9,37 +9,20 @@ export interface UseSymphonyTabCycleParams {
 }
 
 /**
- * Wires Cmd+Shift+[ and Cmd+Shift+] to cycle through the four SymphonyModal
- * tabs, wrapping at both ends. No-op when the modal is closed.
- *
- * Uses preventDefault + stopPropagation so the shortcut doesn't bubble out of
- * the modal (e.g. to global app-level keybindings).
+ * Cmd/Ctrl+Shift+[ and ] cycle through the four SymphonyModal tabs, wrapping
+ * at both ends. No-op when the modal is closed. A repository's document list
+ * (`useDocumentCycle`) claims the same chord while it is open and wins, since
+ * it is the surface on top.
  */
 export function useSymphonyTabCycle({
 	isOpen,
 	activeTab,
 	onTabChange,
 }: UseSymphonyTabCycleParams): void {
-	useEffect(() => {
-		if (!isOpen) return;
-		const tabs = SYMPHONY_TABS;
-		const handle = (e: KeyboardEvent) => {
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
-				e.preventDefault();
-				e.stopPropagation();
-				const currentIndex = tabs.indexOf(activeTab);
-				const newIndex =
-					e.key === '['
-						? currentIndex <= 0
-							? tabs.length - 1
-							: currentIndex - 1
-						: currentIndex >= tabs.length - 1
-							? 0
-							: currentIndex + 1;
-				onTabChange(tabs[newIndex]);
-			}
-		};
-		window.addEventListener('keydown', handle);
-		return () => window.removeEventListener('keydown', handle);
-	}, [isOpen, activeTab, onTabChange]);
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: SYMPHONY_TABS,
+		active: activeTab,
+		onChange: onTabChange,
+	});
 }

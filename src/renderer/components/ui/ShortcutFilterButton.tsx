@@ -55,6 +55,7 @@ export function ShortcutFilterButton({
 				}
 			}}
 			onKeyDownCapture={handleKeyDown}
+			data-key-recorder={recording || undefined}
 			onBlur={() => onRecordingChange(false)}
 			title={
 				recording

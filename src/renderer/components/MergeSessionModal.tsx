@@ -21,6 +21,7 @@ import type { Theme, Session } from '../types';
 import type { MergeResult } from '../types/contextMerge';
 import { fuzzyMatchWithScore } from '../utils/search';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useListNavigation } from '../hooks';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -35,6 +36,8 @@ import { ResizeHandles } from './ui/ResizeHandles';
  * View modes for the modal
  */
 type ViewMode = 'paste' | 'search';
+/** Tab strip order, walked by Tab / Shift+Tab and Cmd/Ctrl+Shift+[ / ]. */
+const VIEW_MODES: readonly ViewMode[] = ['paste', 'search'];
 
 /**
  * Merge options that can be configured by the user
@@ -355,6 +358,12 @@ export function MergeSessionModal({
 		},
 		[setSelectedIndex]
 	);
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: VIEW_MODES,
+		active: viewMode,
+		onChange: handleViewModeChange,
+	});
 
 	const handleSearchChange = useCallback(
 		(value: string) => {
@@ -437,18 +446,16 @@ export function MergeSessionModal({
 			// Tab to switch view modes
 			if (e.key === 'Tab' && !e.shiftKey) {
 				e.preventDefault();
-				const modes: ViewMode[] = ['paste', 'search'];
-				const currentIndex = modes.indexOf(viewMode);
-				handleViewModeChange(modes[(currentIndex + 1) % modes.length]);
+				handleViewModeChange(VIEW_MODES[(VIEW_MODES.indexOf(viewMode) + 1) % VIEW_MODES.length]);
 				return;
 			}
 
 			// Shift+Tab to switch view modes backwards
 			if (e.key === 'Tab' && e.shiftKey) {
 				e.preventDefault();
-				const modes: ViewMode[] = ['paste', 'search'];
-				const currentIndex = modes.indexOf(viewMode);
-				handleViewModeChange(modes[(currentIndex - 1 + modes.length) % modes.length]);
+				handleViewModeChange(
+					VIEW_MODES[(VIEW_MODES.indexOf(viewMode) - 1 + VIEW_MODES.length) % VIEW_MODES.length]
+				);
 				return;
 			}
 

@@ -16,6 +16,7 @@ import type { Theme, Shortcut } from '../types';
 import type { FileNode } from '../types/fileTree';
 import { fuzzyMatchWithScore } from '../utils/search';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
@@ -283,6 +284,8 @@ export function FileSearchModal({
 		},
 		[category, handleCategoryChange, visibleCategories]
 	);
+	// The category pills are tabs, so the app-wide tab chord walks them too.
+	useBracketCycle(stepCategory, visibleCategories.length > 1);
 
 	// Scroll the selection into view. This is the ONLY thing allowed to move this
 	// list on its own, and it fires only when `selectedIndex` actually changes -
