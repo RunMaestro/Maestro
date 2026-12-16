@@ -5,8 +5,10 @@
  */
 
 import type { SafeSendFn } from '../utils/safe-send';
+import type { DeviceCredentials } from '../lite/device-credentials';
+import type { PairedStationsStore } from './paired-stations-store';
 import type { FederationPairingSession } from './pairing-session';
-import type { LinkedStationRecord } from './stations-store';
+import type { FederationStationsStore, LinkedStationRecord } from './stations-store';
 
 /** Broadcast channel for linked Federation stations changes. */
 export const FEDERATION_STATIONS_CHANGED_CHANNEL = 'federation:stationsChanged';
@@ -84,4 +86,59 @@ export async function ensureSharedFederationPairingSession(): Promise<Federation
 		});
 	}
 	return sharedPairingSessionPromise;
+}
+
+export interface RemovePairedStationDeps {
+	pairedStationsStore?: PairedStationsStore;
+	stationsStore?: FederationStationsStore;
+	deviceCredentials?: DeviceCredentials;
+	safeSend?: SafeSendFn;
+}
+
+/**
+ * Remove a paired Zero-SSH station, unlink it from the Left Bar station list
+ * (broadcasting the update to desktop windows), and forget its stored device
+ * credential when no other paired station shares the same origin.
+ *
+ * Shared by desktop IPC (`federation:removePairedStation`) and CLI
+ * (`maestro-cli federation unpair`) so both entry points run one implementation.
+ */
+export async function removePairedStation(
+	stationId: string,
+	deps: RemovePairedStationDeps = {}
+): Promise<boolean> {
+	const id = stationId.trim();
+	if (!id) {
+		throw new Error('Missing station id');
+	}
+	const pairedStore =
+		deps.pairedStationsStore ?? (await import('./paired-stations-store')).getPairedStationsStore();
+	const existing = pairedStore.get(id);
+	const removed = await pairedStore.remove(id);
+	if (removed) {
+		const stationsStore =
+			deps.stationsStore ?? (await import('./stations-store')).getFederationStationsStore();
+		const currentLinks = await stationsStore.list();
+		if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
+			await stationsStore.unlink(id);
+			const updatedLinks = await stationsStore.list();
+			if (deps.safeSend) {
+				deps.safeSend(FEDERATION_STATIONS_CHANGED_CHANNEL, updatedLinks);
+			} else {
+				broadcastFederationStationsChanged(updatedLinks);
+			}
+		}
+		if (existing?.transport.origin) {
+			const stillUsed = pairedStore
+				.list()
+				.some((item) => item.transport.origin === existing.transport.origin);
+			if (!stillUsed) {
+				const credentials =
+					deps.deviceCredentials ??
+					(await import('./pairing-session')).getFederationDeviceCredentials();
+				await credentials.forget(existing.transport.origin).catch(() => undefined);
+			}
+		}
+	}
+	return removed;
 }

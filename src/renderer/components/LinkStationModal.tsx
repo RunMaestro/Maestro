@@ -156,6 +156,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	const [pairActionError, setPairActionError] = useState<string | null>(null);
 	const [refreshingDiscovery, setRefreshingDiscovery] = useState(false);
 	const completedPairRef = useRef(false);
+	const ownedAttemptRef = useRef(false);
 
 	const linkedIds = new Set(links.filter((link) => link.linked).map((link) => link.remoteId));
 	const reachable = hosting
@@ -220,13 +221,32 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 		};
 	}, [webDesktop, activeTab, includeLan]);
 
+	// Cancel an unfinished pairing attempt owned by this modal if the user leaves
+	// the Pair tab or closes the modal (never canceling a completed pairing or
+	// another caller's attempt on the shared pairing session).
+	useEffect(() => {
+		if (webDesktop || activeTab !== 'pair') return;
+		const api = getPairingBridge();
+		return () => {
+			if (ownedAttemptRef.current && !completedPairRef.current) {
+				ownedAttemptRef.current = false;
+				void api?.pairCancel?.().catch(() => {});
+			}
+		};
+	}, [webDesktop, activeTab]);
+
 	// Handle completed pairing transitions.
 	const pairingPhase = pairState?.pairing?.phase ?? 'idle';
 	useEffect(() => {
 		if (webDesktop || activeTab !== 'pair') return;
+		if (pairingPhase === 'cancelled' || pairingPhase === 'idle') {
+			ownedAttemptRef.current = false;
+			return;
+		}
 		if (pairingPhase !== 'connected' && pairingPhase !== 'paired') return;
 		if (completedPairRef.current) return;
 		completedPairRef.current = true;
+		ownedAttemptRef.current = false;
 		const pairedName = pairState?.pairing?.metadata?.name || pairingHostName || 'Station';
 		notifyToast({
 			color: 'green',
@@ -313,14 +333,26 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 		setPinInput('');
 		setPairingHostName(candidate.name);
 		completedPairRef.current = false;
+		ownedAttemptRef.current = true;
 		try {
 			const next = await api.pairRequest({
 				key: candidate.key,
 				generation: pairState?.discovery?.generation ?? 0,
 				name: candidate.name,
 			});
-			if (next) setPairState(next);
+			if (next) {
+				setPairState(next);
+				if (
+					next.pairing.phase === 'connected' ||
+					next.pairing.phase === 'paired' ||
+					next.pairing.phase === 'cancelled' ||
+					next.pairing.phase === 'idle'
+				) {
+					ownedAttemptRef.current = false;
+				}
+			}
 		} catch (error) {
+			ownedAttemptRef.current = false;
 			setPairActionError(
 				error instanceof Error ? error.message : 'Could not send pairing request.'
 			);
@@ -345,6 +377,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 
 	const handleCancelPair = async () => {
 		const api = getPairingBridge();
+		ownedAttemptRef.current = false;
 		setPinInput('');
 		setPairActionError(null);
 		if (!api?.pairCancel) return;

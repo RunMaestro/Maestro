@@ -34,6 +34,7 @@ import type {
 } from '../../federation/paired-stations-store';
 import {
 	ensureSharedFederationPairingSession,
+	removePairedStation,
 	setSharedFederationPairingSession,
 	setSharedFederationPairingSessionFactory,
 	setSharedFederationSafeSend,
@@ -990,30 +991,16 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'removePairedStation',
 		async (stationId: unknown): Promise<boolean> => {
 			const id = requireId(stationId, 'station id');
-			const pairedStore = await resolvePairedStationsStore();
-			const existing = pairedStore.get(id);
-			const removed = await pairedStore.remove(id);
-			if (removed) {
-				const stationsStore = await resolveStationsStore();
-				const currentLinks = await stationsStore.list();
-				if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
-					await stationsStore.unlink(id);
-					const updatedLinks = await stationsStore.list();
-					deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, updatedLinks);
-				}
-				if (existing?.transport.origin) {
-					const stillUsed = pairedStore
-						.list()
-						.some((item) => item.transport.origin === existing.transport.origin);
-					if (!stillUsed) {
-						const { getFederationDeviceCredentials } =
-							await import('../../federation/pairing-session');
-						const credentials = deps.deviceCredentials ?? getFederationDeviceCredentials();
-						await credentials.forget(existing.transport.origin).catch(() => undefined);
-					}
-				}
-			}
-			return removed;
+			const [pairedStationsStore, stationsStore] = await Promise.all([
+				resolvePairedStationsStore(),
+				resolveStationsStore(),
+			]);
+			return removePairedStation(id, {
+				pairedStationsStore,
+				stationsStore,
+				deviceCredentials: deps.deviceCredentials,
+				safeSend: deps.safeSend,
+			});
 		}
 	);
 

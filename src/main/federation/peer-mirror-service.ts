@@ -33,6 +33,7 @@
 import * as os from 'os';
 
 import { generateUUID } from '../../shared/uuid';
+import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import { withOwnHostAsLocal } from '../../shared/history';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -327,11 +328,14 @@ export class PeerMirrorService {
 			(station) => station.enabled !== false
 		);
 
-		const sshNamesLower = new Set<string>();
+		const reservedLower = new Set<string>();
 		for (const { peer, remote } of wantedSsh) {
-			sshNamesLower.add(peer.toLowerCase());
-			sshNamesLower.add(remote.name.toLowerCase());
+			reservedLower.add(peer.toLowerCase());
+			reservedLower.add(remote.name.toLowerCase());
 		}
+		const pairedStationIdsLower = new Set(
+			enabledPaired.map((station) => station.stationId.toLowerCase())
+		);
 		const pairedNameCounts = new Map<string, number>();
 		for (const station of enabledPaired) {
 			const lower = (station.displayName.trim() || station.stationId).toLowerCase();
@@ -340,9 +344,18 @@ export class PeerMirrorService {
 		const wantedPaired = enabledPaired.map((station) => {
 			const candidate = station.displayName.trim() || station.stationId;
 			const lower = candidate.toLowerCase();
-			const collides = sshNamesLower.has(lower) || (pairedNameCounts.get(lower) ?? 0) > 1;
+			const ownIdLower = station.stationId.toLowerCase();
+			const shadowsAnotherStationId =
+				(pairedStationIdsLower.has(lower) || isPairedStationRemoteId(candidate)) &&
+				lower !== ownIdLower;
+			const collides =
+				reservedLower.has(lower) ||
+				(pairedNameCounts.get(lower) ?? 0) > 1 ||
+				shadowsAnotherStationId;
+			const peer = collides ? station.stationId : candidate;
+			reservedLower.add(peer.toLowerCase());
 			return {
-				peer: collides ? station.stationId : candidate,
+				peer,
 				station,
 			};
 		});

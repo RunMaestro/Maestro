@@ -1229,6 +1229,7 @@ export function NewInstanceModal({
 			notifyToast({ color: 'red', title: 'Could not create agent', message });
 			return;
 		}
+		const targetId = selectedStationRemoteId;
 		setStationCreating(true);
 		setStationCreateError(null);
 		try {
@@ -1240,7 +1241,8 @@ export function NewInstanceModal({
 				...(nudgeMessage.trim() ? { nudgeMessage: nudgeMessage.trim() } : {}),
 				...(newSessionMessage.trim() ? { newSessionMessage: newSessionMessage.trim() } : {}),
 			};
-			const res = await api.createAgent({ remoteId: selectedStationRemoteId }, input);
+			const res = await api.createAgent({ remoteId: targetId }, input);
+			if (targetStationRef.current !== targetId) return;
 			if (res.ok) {
 				resetDraftOnTargetChange();
 				setInstanceName('');
@@ -1253,6 +1255,7 @@ export function NewInstanceModal({
 				notifyToast({ color: 'red', title: 'Could not create agent', message });
 			}
 		} catch (error) {
+			if (targetStationRef.current !== targetId) return;
 			const message = error instanceof Error ? error.message : 'Could not create agent on station.';
 			setStationCreateError(message);
 			notifyToast({ color: 'red', title: 'Could not create agent', message });
@@ -1552,6 +1555,7 @@ export function NewInstanceModal({
 							id="target-machine-select"
 							theme={theme}
 							aria-label="Target Machine"
+							disabled={stationCreating}
 							value={selectedStationRemoteId}
 							onChange={handleTargetMachineChange}
 							options={[

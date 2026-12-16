@@ -9,6 +9,7 @@ import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isPhoneLayout } from '../ui/useViewportBreakpoint';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 
 /**
  * Extended git status data for a session.
@@ -196,6 +197,7 @@ async function detectGitRepoTransitions(sessions: Session[]): Promise<void> {
 		{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
 	>();
 	for (const session of sessions) {
+		if (isPairedStationSession(session)) continue;
 		const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
 		const sshRemoteId =
 			session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
@@ -378,6 +380,7 @@ export function useGitStatusPolling(
 				queryKey: string
 			) => ReturnType<typeof gitService.getStatus>
 		): Promise<PollResult | null> => {
+			if (isPairedStationSession(session)) return null;
 			const keepPrevious = (sessionId: string, queryKey: string): PollResult | null => {
 				const previous = lastGoodRef.current.get(sessionId);
 				return previous && previous.queryKey === queryKey
@@ -560,7 +563,7 @@ export function useGitStatusPolling(
 			if (pauseWhenHidden && document.hidden) return;
 
 			const session = sessionsRef.current.find((s) => s.id === targetSessionId);
-			if (!session) return;
+			if (!session || isPairedStationSession(session)) return;
 
 			const requestSeq = ++singlePollSeqRef.current;
 
@@ -602,7 +605,7 @@ export function useGitStatusPolling(
 		// Skip polling if document is hidden (app in background)
 		if (pauseWhenHidden && document.hidden) return;
 
-		const allSessions = sessionsRef.current;
+		const allSessions = sessionsRef.current.filter((s) => !isPairedStationSession(s));
 		const gitSessions = allSessions.filter((s) => s.isGitRepo);
 		const nonGitSessions = allSessions.filter((s) => !s.isGitRepo);
 

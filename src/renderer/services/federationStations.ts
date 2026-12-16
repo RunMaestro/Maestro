@@ -266,6 +266,7 @@ export function followFederationStationLinks(): () => void {
 		const runInitialSync = async () => {
 			const legacyLinks = readLegacyStationLinks();
 			const hadLegacy = legacyLinks.length > 0;
+			let migratedLegacy = false;
 			if (hadLegacy && api.migrateStations) {
 				try {
 					await api.migrateStations(
@@ -276,6 +277,7 @@ export function followFederationStationLinks(): () => void {
 							linked,
 						}))
 					);
+					migratedLegacy = true;
 				} catch (error) {
 					logger.warn(
 						'[Federation] Could not migrate local station links to main',
@@ -291,7 +293,7 @@ export function followFederationStationLinks(): () => void {
 				// If non-empty legacy links were just sent to migrateStations and stations() still
 				// returned empty, keep the localStorage fallback (e.g., default no-op test stubs).
 				if (hadLegacy && mainLinks.length === 0) return;
-				if (hadLegacy) {
+				if (hadLegacy && migratedLegacy) {
 					for (const legacy of legacyLinks) {
 						removeLegacyStationLink(legacy.remoteId, legacy.collapsed);
 					}

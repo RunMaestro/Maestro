@@ -20,7 +20,7 @@ import {
 } from '../../../federation';
 import { requestFederationWindow } from '../../../federation/federation-window';
 import { getPairedStationsStore } from '../../../federation/paired-stations-store';
-import { getFederationStationsStore } from '../../../federation/stations-store';
+import { removePairedStation } from '../../../federation/pairing-registry';
 const loadPairingSession = () => import('../../../federation/pairing-session');
 import {
 	findMirrorPeer,
@@ -130,31 +130,7 @@ export async function handleFederationCommand(
 				reply({ success: false, error: 'Name the paired station by its station ID' });
 				return;
 			}
-			const id = stationId.trim();
-			const pairedStore = getPairedStationsStore();
-			const existing = pairedStore.get(id);
-			const removed = await pairedStore.remove(id);
-			if (removed) {
-				const stationsStore = getFederationStationsStore();
-				const currentLinks = await stationsStore.list();
-				const { broadcastFederationStationsChanged, getFederationDeviceCredentials } =
-					await loadPairingSession();
-				if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
-					await stationsStore.unlink(id);
-					const updatedLinks = await stationsStore.list();
-					broadcastFederationStationsChanged(updatedLinks);
-				}
-				if (existing?.transport.origin) {
-					const stillUsed = pairedStore
-						.list()
-						.some((item) => item.transport.origin === existing.transport.origin);
-					if (!stillUsed) {
-						await getFederationDeviceCredentials()
-							.forget(existing.transport.origin)
-							.catch(() => undefined);
-					}
-				}
-			}
+			const removed = await removePairedStation(stationId.trim());
 			reply({ success: true, removed });
 			return;
 		}

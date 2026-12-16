@@ -278,6 +278,10 @@ export class FederationPairingSession {
 
 	async start(config: FederationPairStartConfig = {}): Promise<DiscoveryPairingState> {
 		this.completionError = undefined;
+		const currentPhase = this.controller.snapshot().pairing.phase;
+		if (currentPhase === 'connected' || currentPhase === 'paired') {
+			await this.controller.control('pair-cancel', undefined);
+		}
 		await this.controller.control('discovery-start', {
 			...(config.tailscale !== undefined ? { tailscale: Boolean(config.tailscale) } : {}),
 			...(config.lan !== undefined ? { lan: Boolean(config.lan) } : {}),
