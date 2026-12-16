@@ -11,6 +11,7 @@ import * as fsp from 'fs/promises';
 import { realpathSync } from 'fs';
 import * as path from 'path';
 import { ProcessManager } from '../../../process-manager';
+import { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constants';
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
@@ -166,9 +167,7 @@ export function cancelPendingDesktopSpawns(processId: string): boolean {
 	return true;
 }
 
-/** Error thrown when a spawn is refused because a restart is committed in main. */
-export const RESTART_COMMITTED_SPAWN_ERROR =
-	'Maestro is restarting; new turns cannot start right now.';
+export { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constants';
 
 /** Dependencies injected into the `process:spawn` orchestration handler. */
 export interface SpawnHandlerDependencies {

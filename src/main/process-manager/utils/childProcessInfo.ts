@@ -39,16 +39,26 @@ export function isPidAlive(pid: number | undefined): boolean {
  */
 export function parseWmicCsv(stdout: string): ChildProcessInfo[] {
 	const children: ChildProcessInfo[] = [];
-	const lines = stdout.trim().split('\n');
-	for (const line of lines) {
-		// CSV format: Node,CommandLine,ProcessId
-		const parts = line.trim().split(',');
-		if (parts.length >= 3) {
-			const pid = parseInt(parts[parts.length - 1], 10);
-			const command = parts.slice(1, -1).join(',').trim();
-			if (!isNaN(pid) && command) {
-				children.push({ pid, command });
-			}
+	// wmic orders /format:csv columns alphabetically: Node,CommandLine[,Name],ProcessId.
+	// CommandLine may itself contain commas, so the fixed columns are read from the
+	// ends. With Name selected, an elevated child whose CommandLine is hidden still
+	// counts, by its image name.
+	let hasName = false;
+	for (const rawLine of stdout.trim().split('\n')) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		const parts = line.split(',');
+		if (parts[0] === 'Node') {
+			hasName = parts.includes('Name');
+			continue;
+		}
+		const fixedTail = hasName ? 2 : 1;
+		if (parts.length < 2 + fixedTail) continue;
+		const pid = parseInt(parts[parts.length - 1], 10);
+		const name = hasName ? parts[parts.length - 2].trim() : '';
+		const command = parts.slice(1, -fixedTail).join(',').trim() || name;
+		if (!isNaN(pid) && command) {
+			children.push({ pid, command });
 		}
 	}
 	return children;
@@ -118,7 +128,7 @@ export function getChildProcesses(
 					'where',
 					`ParentProcessId=${safePid}`,
 					'get',
-					'ProcessId,CommandLine',
+					'ProcessId,Name,CommandLine',
 					'/format:csv',
 				],
 				{ timeout: 3000, windowsHide: true },

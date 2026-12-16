@@ -52,6 +52,17 @@ describe('childProcessInfo', () => {
 		]);
 	});
 
+	it('keeps an elevated wmic child by its Name when CommandLine is hidden', () => {
+		const wmicSample =
+			'\r\nNode,CommandLine,Name,ProcessId\r\n' +
+			'WORKSTATION,node.exe build.js --out a,b,node.exe,4201\r\n' +
+			'WORKSTATION,,msbuild.exe,4203\r\n';
+		expect(parseWmicCsv(wmicSample)).toEqual([
+			{ pid: 4201, command: 'node.exe build.js --out a,b' },
+			{ pid: 4203, command: 'msbuild.exe' },
+		]);
+	});
+
 	it('falls back to PowerShell CIM on Windows when wmic fails (single object, array, and empty)', async () => {
 		expect(
 			parsePowerShellCimJson('{"ProcessId":5100,"CommandLine":"cargo build --release"}')

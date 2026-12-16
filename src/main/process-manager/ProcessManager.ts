@@ -62,6 +62,7 @@ import { emitAgentErrorAfterOutput } from './utils/agentErrorEmit';
 import { signalRemoteAgent, type RemoteSignalMode } from '../utils/ssh-remote-signal';
 import { HarnessControlRegistry } from '../harness-control/HarnessControlRegistry';
 import type { HarnessControlCapabilities } from '../../shared/harness-control/types';
+import { RESTART_COMMITTED_SPAWN_ERROR } from './constants';
 
 export interface ProcessManagerOptions {
 	/** Maestro's version, reported to `codex app-server` as `clientInfo.version`. */
@@ -336,7 +337,7 @@ export class ProcessManager extends EventEmitter {
 			return {
 				pid: 0,
 				success: false,
-				error: 'Maestro is restarting; new turns cannot start right now.',
+				error: RESTART_COMMITTED_SPAWN_ERROR,
 			};
 		}
 		// Capture before spawner callbacks can mutate the caller's record.
