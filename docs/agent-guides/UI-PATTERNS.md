@@ -824,6 +824,8 @@ Reach for it whenever a box has BOTH a capped height and content that arrives ov
 
 It uses `useLayoutEffect`, not `useEffect`: the scroll has to land in the same frame as the new content, or the box paints once at the old position and the output visibly jumps afterwards. The 50px bottom threshold matches the transcript's own in `TerminalOutput`, so a card follows its output on the same terms the conversation around it does.
 
+**A pill that takes the reader back.** A conversation that floats a "jump to the latest" pill once the reader scrolls up uses `useStickToBottomState(contentKey, { itemCount })`, the same hook with its state exposed: `isAtBottom` (show the pill while false), `hasNewContent` (something grew below the reader), `newItemCount` (items added while scrolled up, from `itemCount`; pass only what is news to the reader, so Quick Chat counts replies and not the user's own messages), and `scrollToBottom()` for the pill and the Jump to Bottom shortcut. The pill itself is `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`, shared by the AI Terminal and Quick Chat. A box that mounts again (Quick Chat's conversation returning from behind a picker) starts back at its newest content.
+
 Distinct from `useScrollIntoView` (brings ONE element into view inside a list, for keyboard navigation) and from `TerminalOutput`'s MutationObserver auto-scroll (owns the whole conversation pane). Pick by scope: one self-contained box, one element in a list, or the whole pane.
 
 ### Restoring a Transcript's Scroll Position

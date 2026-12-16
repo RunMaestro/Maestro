@@ -4,6 +4,7 @@ import { X, ChevronLeft, ChevronRight, Copy, Check, Trash2, FileText, PenLine } 
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ConfirmModal } from '../ConfirmModal';
 import { safeClipboardWrite, safeClipboardWriteImage } from '../../utils/clipboard';
@@ -93,6 +94,12 @@ export const AutoRunLightbox = memo(
 			const newIndex = currentIndex < attachmentsList.length - 1 ? currentIndex + 1 : 0;
 			onNavigate(attachmentsList[newIndex]);
 		}, [canNavigate, currentIndex, attachmentsList, onNavigate]);
+
+		const swipeNavigation = useSwipeNavigation({
+			onPrevious: goToPrevImage,
+			onNext: goToNextImage,
+			enabled: canNavigate && !showDeleteConfirm,
+		});
 
 		// Copy image to clipboard
 		const copyToClipboard = useCallback(async () => {
@@ -236,6 +243,7 @@ export const AutoRunLightbox = memo(
 				onKeyDown={handleKeyDown}
 				tabIndex={-1}
 				ref={(el) => el?.focus()}
+				{...swipeNavigation}
 			>
 				{/* Previous button - only for attachments carousel */}
 				{canNavigate && (

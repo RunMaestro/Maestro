@@ -42,7 +42,7 @@ import {
 import { VOICE_HUD_STATE_DESCRIPTIONS } from '../../shared/acappella/hud-state';
 import { useWindowSettingsSync } from '../hooks/settings/useWindowSettingsSync';
 import { useResolvedTheme } from '../hooks/ui/useResolvedTheme';
-import { useStickToBottom } from '../hooks/ui/useStickToBottom';
+import { useStickToBottomState } from '../hooks/ui/useStickToBottom';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { useQuickChatVoice } from '../hooks/voice/useQuickChatVoice';
 import {
@@ -63,6 +63,9 @@ import { openAgentFileInMainWindow } from '../services/openAgentFile';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { CenterFlash } from '../components/CenterFlash';
+import { ScrollToBottomButton, scrollToBottomLabel } from '../components/ui/ScrollToBottomButton';
+import { useSettingsStore } from '../stores/settingsStore';
+import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
 import { isImeComposing } from '../utils/ime';
 import { isEditingTextTarget } from '../utils/editableTarget';
 import { shortcutText } from '../components/ui/ShortcutHint';
@@ -437,9 +440,21 @@ function QuickChatWindow() {
 		0
 	);
 	const threadStatus = snapshot.messages.map((m) => m.route?.status ?? '').join('');
-	const stickRef = useStickToBottom<HTMLDivElement>(
-		`${snapshot.messages.length}:${threadSize}:${threadStatus}:${fontScaleValue}:${voice.partialTranscript.length}`
+	// The reader's own messages are not news to them: only replies (and errors)
+	// count toward the "N new" on the jump-to-bottom pill.
+	const replyCount = snapshot.messages.filter((m) => m.role !== 'user').length;
+	const {
+		ref: stickRef,
+		isAtBottom,
+		hasNewContent,
+		newItemCount,
+		scrollToBottom,
+	} = useStickToBottomState<HTMLDivElement>(
+		`${snapshot.messages.length}:${threadSize}:${threadStatus}:${fontScaleValue}:${voice.partialTranscript.length}`,
+		{ itemCount: replyCount }
 	);
+	// The main window's Jump to Bottom chord, as the user bound it (Cmd+Shift+J).
+	const jumpToBottomKeys = useSettingsStore((s) => s.shortcuts.jumpToBottom?.keys);
 	useAutosizeTextarea({
 		textareaRef,
 		value: draft,
@@ -458,6 +473,8 @@ function QuickChatWindow() {
 		if (!text && staged.length === 0) return;
 		setDraft('');
 		setImages([]);
+		// What you just sent is what you want to see, with its reply under it.
+		scrollToBottom();
 		const ok = await run({
 			type: 'send',
 			text,
@@ -467,7 +484,7 @@ function QuickChatWindow() {
 			setDraft(text);
 			setImages(staged);
 		}
-	}, [draft, images, run]);
+	}, [draft, images, run, scrollToBottom]);
 	const openMessageTab = useCallback(
 		(messageId: string) => void run({ type: 'reveal', messageId }),
 		[run]
@@ -637,6 +654,13 @@ function QuickChatWindow() {
 				else hide();
 				return;
 			}
+			// Checked before the Cmd chords: the user may have bound it without Cmd.
+			if (eventMatchesShortcutKeys(e, jumpToBottomKeys)) {
+				e.preventDefault();
+				// The conversation is hidden behind a picker; there is nothing to scroll.
+				if (!pickerOpen) scrollToBottom();
+				return;
+			}
 			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
 			// Text zoom first: it takes Shift (`+`), and a held key keeps stepping.
 			const zoom = FONT_ZOOM_KEYS[e.key];
@@ -681,6 +705,8 @@ function QuickChatWindow() {
 		zoomOpen,
 		adjustFontScale,
 		resetFontScale,
+		jumpToBottomKeys,
+		scrollToBottom,
 	]);
 
 	// The zoom sets the conversation's size once; the bubbles and status lines
@@ -1072,61 +1098,87 @@ function QuickChatWindow() {
 				</div>
 			)}
 			{expanded && !pickerOpen && (
-				<div
-					ref={stickRef}
-					className="quick-chat-messages flex-1 overflow-y-auto px-5 pb-3 flex flex-col gap-4"
-					style={{ ...NO_DRAG_REGION, fontSize: messagesFontSize }}
-				>
-					<DataviewSourceProvider
-						agentId={snapshot.agentId}
-						openFile={openAgentFileInMainWindow}
-						scripts={false}
+				// The scroller's frame: the jump-to-bottom pill floats over its foot
+				// instead of scrolling away with the messages.
+				<div className="relative flex-1 min-h-0 flex flex-col">
+					<div
+						ref={stickRef}
+						className="quick-chat-messages flex-1 overflow-y-auto px-5 pb-3 flex flex-col gap-4"
+						style={{ ...NO_DRAG_REGION, fontSize: messagesFontSize }}
 					>
-						{snapshot.messages.map((message, index) => {
-							// A reply being written gets its counter at the end of its own
-							// turn: after its last message, before the next one the user sent.
-							const next = snapshot.messages[index + 1];
-							const endsTurn = !next || next.role === 'user';
-							const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
-							return (
-								<Fragment key={message.id}>
-									<MessageView
-										message={message}
-										theme={theme}
-										onOpenTab={openMessageTab}
-										onMoveToNewTab={moveMessageToNewTab}
-										onSteer={steerMessage}
-									/>
-									{turn?.status === 'running' && (
-										<ChatWorkingLine since={turn.since} theme={theme} />
-									)}
-								</Fragment>
-							);
-						})}
-					</DataviewSourceProvider>
-					{voice.active &&
-						(voice.partialTranscript ? (
-							// What is being heard, drawn where the sent message will land.
-							// Dashed and dim: it is a hypothesis, not yet a message.
-							<div className="flex justify-end" data-testid="quick-chat-voice-partial">
-								<div
-									className="max-w-[85%] rounded-2xl px-4 py-2 whitespace-pre-wrap break-words italic"
-									style={{ border: `1px dashed ${c.border}`, color: c.textDim }}
-								>
-									{voice.partialTranscript}
+						<DataviewSourceProvider
+							agentId={snapshot.agentId}
+							openFile={openAgentFileInMainWindow}
+							scripts={false}
+						>
+							{snapshot.messages.map((message, index) => {
+								// A reply being written gets its counter at the end of its own
+								// turn: after its last message, before the next one the user sent.
+								const next = snapshot.messages[index + 1];
+								const endsTurn = !next || next.role === 'user';
+								const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
+								return (
+									<Fragment key={message.id}>
+										<MessageView
+											message={message}
+											theme={theme}
+											onOpenTab={openMessageTab}
+											onMoveToNewTab={moveMessageToNewTab}
+											onSteer={steerMessage}
+										/>
+										{turn?.status === 'running' && (
+											<ChatWorkingLine since={turn.since} theme={theme} />
+										)}
+									</Fragment>
+								);
+							})}
+						</DataviewSourceProvider>
+						{voice.active &&
+							(voice.partialTranscript ? (
+								// What is being heard, drawn where the sent message will land.
+								// Dashed and dim: it is a hypothesis, not yet a message.
+								<div className="flex justify-end" data-testid="quick-chat-voice-partial">
+									<div
+										className="max-w-[85%] rounded-2xl px-4 py-2 whitespace-pre-wrap break-words italic"
+										style={{ border: `1px dashed ${c.border}`, color: c.textDim }}
+									>
+										{voice.partialTranscript}
+									</div>
 								</div>
-							</div>
-						) : (
-							!snapshot.busy && (
-								<div
-									className="text-sm"
-									style={{ color: c.textDim }}
-									data-testid="quick-chat-voice-status"
-								>
-									{VOICE_HUD_STATE_DESCRIPTIONS[voice.visualState]}
-								</div>
-							)
-						))}
+							) : (
+								!snapshot.busy && (
+									<div
+										className="text-sm"
+										style={{ color: c.textDim }}
+										data-testid="quick-chat-voice-status"
+									>
+										{VOICE_HUD_STATE_DESCRIPTIONS[voice.visualState]}
+									</div>
+								)
+							))}
+					</div>
+					{!isAtBottom && (
+						<div
+							className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20"
+							style={NO_DRAG_REGION}
+							data-testid="quick-chat-scroll-to-bottom"
+						>
+							<QuickChatTooltip
+								label={scrollToBottomLabel(hasNewContent)}
+								shortcut={jumpToBottomKeys}
+								theme={theme}
+							>
+								<ScrollToBottomButton
+									theme={theme}
+									placement="inline"
+									hasNewMessages={hasNewContent}
+									newMessageCount={newItemCount}
+									onClick={scrollToBottom}
+									nativeTitle={false}
+								/>
+							</QuickChatTooltip>
+						</div>
+					)}
 				</div>
 			)}
 			{voice.active && !pickerOpen && (

@@ -15,6 +15,7 @@ import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isImeComposing } from '../../utils/ime';
 import { isEditingTextTarget } from '../../utils/editableTarget';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { openUiSurface } from '../../utils/openUiSurface';
 import type { Theme } from '../../types';
@@ -179,6 +180,12 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		else goBack();
 	};
 	const outgoingTip = transition.previous?.id !== tip?.id ? transition.previous : null;
+	// Swipe left for the next tip, right for the previous one (phone, tablet).
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: canGoBack ? () => navigate('back') : undefined,
+		onNext: () => navigate('next'),
+		enabled: !!tip,
+	});
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
@@ -432,6 +439,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 						: {}),
 					...(spotlightActive ? spotlightPosition : {}),
 				}}
+				{...swipeNavigation}
 			>
 				{isReading ? (
 					<div className="dyk-dialog-content h-full overflow-y-auto p-5">

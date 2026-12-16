@@ -34,15 +34,11 @@
  * reaches them and the component that owns this hook is the app root.
  */
 
-import { useCallback } from 'react';
 import { useSwipeGestures } from '../utils/useSwipeGestures';
 import { useEdgeSwipeHandlers, type TouchHandlers } from '../utils/useEdgeSwipeHandlers';
+import { guardSwipeStart } from '../utils/swipeStartGuard';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import {
-	SWIPE_START_IGNORED_SELECTOR,
-	swipeWouldScroll,
-	type HorizontalSwipeDirection,
-} from '../../utils/touch';
+import { GESTURE_THRESHOLDS, type HorizontalSwipeDirection } from '../../utils/touch';
 
 export interface UseDrawerSwipesOptions {
 	/** Panels are floating drawers (xs / sm), not columns. */
@@ -77,12 +73,10 @@ export interface DrawerSwipeHandlers {
 const NO_HANDLERS: Partial<TouchHandlers> = {};
 
 /**
- * Longest a panel swipe may take, in ms. The shared default (300ms) is tuned
- * for a flick on a phone; a finger crossing a 384px tablet panel is slower,
- * and a deliberate 150px swipe measured at exactly 300ms was being dropped.
- * The distance floor and the mostly-horizontal test still apply.
+ * Longest a panel swipe may take, in ms: `GESTURE_THRESHOLDS.deliberateSwipeTime`.
+ * The 300ms flick default dropped a deliberate 150px swipe across a tablet panel.
  */
-export const DRAWER_SWIPE_MAX_TIME_MS = 500;
+export const DRAWER_SWIPE_MAX_TIME_MS = GESTURE_THRESHOLDS.deliberateSwipeTime;
 
 export function useDrawerSwipes({
 	isNarrowViewport,
@@ -126,28 +120,9 @@ export function useDrawerSwipes({
 		trackState: false,
 	});
 
-	/**
-	 * Let a gesture begin only where it cannot be mistaken for something else.
-	 * Gating the START is enough: `useSwipeGestures` ignores a move or an end
-	 * for a touch it never saw land.
-	 */
-	const gated = useCallback(
-		(handlers: TouchHandlers, direction: HorizontalSwipeDirection): TouchHandlers => ({
-			...handlers,
-			onTouchStart: (e: React.TouchEvent) => {
-				const host = e.currentTarget;
-				const target = e.target instanceof Element ? e.target : null;
-				// A portal's touches bubble through the React tree to this host
-				// without being inside it on screen (a context menu, a popover).
-				if (!target || !host.contains(target)) return;
-				if (isBlocked?.()) return;
-				if (target.closest(SWIPE_START_IGNORED_SELECTOR)) return;
-				if (swipeWouldScroll(target, direction, host)) return;
-				handlers.onTouchStart(e);
-			},
-		}),
-		[isBlocked]
-	);
+	// A gesture begins only where it cannot be mistaken for something else.
+	const gated = (handlers: TouchHandlers, direction: HorizontalSwipeDirection): TouchHandlers =>
+		guardSwipeStart(handlers, direction, isBlocked);
 
 	const edge = useEdgeSwipeHandlers(
 		gated(openLeftSwipe.handlers, 'right'),
