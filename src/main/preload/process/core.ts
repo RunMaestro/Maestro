@@ -252,6 +252,7 @@ export function createProcessCoreApi() {
 			sessionId: string;
 			cwd: string;
 			oneShotCommand?: string;
+			oneShotSshBinding?: string;
 			shell?: string;
 			shellArgs?: string;
 			shellEnvVars?: Record<string, string>;

@@ -16,9 +16,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const spawnTerminalTab = vi.fn();
 const write = vi.fn().mockResolvedValue(undefined);
+const getSshConfigs = vi.fn();
 
 vi.stubGlobal('window', {
-	maestro: { process: { spawnTerminalTab, write } },
+	maestro: { process: { spawnTerminalTab, write }, sshRemote: { getConfigs: getSshConfigs } },
 });
 
 import {
@@ -151,6 +152,73 @@ describe('spawnPtyForTab', () => {
 			onSpawnFailure,
 		});
 		expect(spawnTerminalTab.mock.lastCall?.[0]).not.toHaveProperty('oneShotCommand');
+	});
+
+	it('passes the approved SSH destination with a one-shot command', async () => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+
+		const [request] = spawnTerminalTab.mock.lastCall!;
+		expect(JSON.parse(request.oneShotSshBinding)).toEqual({
+			remote: { id: 'remote-1', host: 'dev.example.com', enabled: true },
+			cwd: '/approved',
+		});
+		expect(request.sessionSshRemoteConfig).toEqual(owner.sessionSshRemoteConfig);
+		expect(request.oneShotCommand).toBe('echo complete');
+	});
+
+	it.each([
+		{ remoteId: 'remote-2', workingDirOverride: '/approved' },
+		{ remoteId: 'remote-1', workingDirOverride: '/changed' },
+	])('refuses a pending command when its SSH target changes to %j', async (changed) => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [approved] = useSessionStore.getState().sessions;
+		const [terminal] = approved.terminalTabs!;
+		const spawning = spawnPtyForTab({ session: approved, tab: terminal, onPid, onSpawnFailure });
+
+		useSessionStore.setState({
+			sessions: [{ ...approved, sessionSshRemoteConfig: { enabled: true, ...changed } }],
+		});
+		await spawning;
+
+		expect(spawnTerminalTab).not.toHaveBeenCalled();
+		expect(onSpawnFailure).toHaveBeenCalledWith(
+			terminal.id,
+			expect.stringContaining('destination changed')
+		);
 	});
 
 	it('reports a shell-specific refusal without writing any part of the command', async () => {

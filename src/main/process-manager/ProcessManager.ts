@@ -693,7 +693,7 @@ export class ProcessManager extends EventEmitter {
 	 */
 	private emitSpawn(config: ProcessConfig): void {
 		try {
-			if (config.promptArtifact) {
+			if (config.promptArtifact || config.oneShotCommand) {
 				// Project lifecycle metadata only. Args, stdin scripts, images and
 				// prompt callbacks can carry private file content or destinations.
 				// Keep the spawned request intact; this copy is observational.

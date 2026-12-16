@@ -55,6 +55,7 @@ import { PtySpawner } from '../../../../main/process-manager/spawners/PtySpawner
 import type { ManagedProcess, ProcessConfig } from '../../../../main/process-manager/types';
 import { resolveShellPath } from '../../../../main/process-manager/utils/pathResolver';
 import { isWindows } from '../../../../shared/platformDetection';
+import { logger } from '../../../../main/utils/logger';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -191,6 +192,41 @@ describe('PtySpawner', () => {
 			expect(result.pid).toBe(99999);
 		});
 	});
+
+	it.each(['local', 'SSH', 'PowerShell'] as const)(
+		'keeps a %s one-shot script out of process diagnostics',
+		(mode) => {
+			const debug = vi.spyOn(logger, 'debug');
+			const error = vi.spyOn(logger, 'error');
+			try {
+				const script = 'echo private-fixture';
+				const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
+				vi.mocked(isWindows).mockReturnValue(mode === 'PowerShell');
+				const config = createBaseConfig({
+					oneShotCommand: script,
+					...(mode === 'PowerShell' && { shell: 'powershell.exe' }),
+					...(mode === 'SSH' && { shell: undefined, command: 'ssh', args: ['fixture', script] }),
+				});
+				const { spawner, processes } = createTestContext();
+
+				expect(spawner.spawn(config).success).toBe(true);
+				expect(processes.get(config.sessionId)?.args).toBeUndefined();
+				expect(JSON.stringify(debug.mock.calls)).not.toContain(script);
+				expect(JSON.stringify(debug.mock.calls)).not.toContain(encodedScript);
+
+				mockPtySpawn.mockImplementationOnce(() => {
+					throw new Error(mode === 'PowerShell' ? encodedScript : script);
+				});
+				expect(spawner.spawn(config).success).toBe(false);
+				expect(error).toHaveBeenCalled();
+				expect(JSON.stringify(error.mock.calls)).not.toContain(script);
+				expect(JSON.stringify(error.mock.calls)).not.toContain(encodedScript);
+			} finally {
+				debug.mockRestore();
+				error.mockRestore();
+			}
+		}
+	);
 
 	describe('SSH terminal (toolType=terminal, no shell provided)', () => {
 		it('uses command and args directly without -l/-i flags', () => {

@@ -832,6 +832,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				sessionId: string;
 				cwd: string;
 				oneShotCommand?: unknown;
+				oneShotSshBinding?: unknown;
 				shell?: string;
 				shellArgs?: string;
 				shellEnvVars?: Record<string, string>;
@@ -848,13 +849,25 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
-				const { oneShotCommand } = config;
+				const { oneShotCommand, oneShotSshBinding } = config;
 				if (oneShotCommand !== undefined && typeof oneShotCommand !== 'string') {
 					return {
 						success: false,
 						pid: 0,
 						error: 'The one-shot terminal command must be a string.',
 					};
+				}
+				const changedDestination = {
+					success: false,
+					pid: 0,
+					error: 'The terminal destination changed or is unavailable. Run the code block again.',
+				};
+				if (
+					oneShotCommand &&
+					oneShotSshBinding !== undefined &&
+					!config.sessionSshRemoteConfig?.enabled
+				) {
+					return changedDestination;
 				}
 				const processManager = requireProcessManager(getProcessManager);
 
@@ -900,6 +913,17 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					const sshResult = getSshRemoteConfig(sshStoreAdapter, {
 						sessionSshConfig: config.sessionSshRemoteConfig,
 					});
+					if (
+						oneShotCommand &&
+						(!sshResult.config ||
+							oneShotSshBinding !==
+								canonicalJson({
+									remote: sshResult.config,
+									cwd: config.sessionSshRemoteConfig.workingDirOverride,
+								}))
+					) {
+						return changedDestination;
+					}
 					if (sshResult.config) {
 						logger.info(`Terminal tab will connect via SSH`, LOG_CONTEXT, {
 							sessionId: config.sessionId,
@@ -989,6 +1013,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 								cwd: os.homedir(),
 								command,
 								args: sshArgs,
+								...(oneShotCommand && { oneShotCommand }),
 								shellEnvVars: mergedEnvVars,
 								cols: config.cols || 80,
 								rows: config.rows || 24,

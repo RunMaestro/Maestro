@@ -73,6 +73,7 @@ import { observePathRemote, type RemoteGrokLaunchIdentity } from '../../../../ma
 import { buildSshCommandWithStdin } from '../../../../main/utils/ssh-command-builder';
 import { applyAgentConfigOverrides } from '../../../../shared/maestro-lib/launch/agent-args';
 import { nativeAccountRef } from '../../../../shared/agentAccountDir';
+import { canonicalJson } from '../../../../shared/canonicalJson';
 import { fingerprintGrokSpawnSelection } from '../../../../shared/grokSpawnSelection';
 import { sha256Hex } from '../../../../shared/maestro-lib/grok/host-seams';
 import type { SpawnProcessConfig } from '../../../../main/ipc/handlers/process/spawn-types';
@@ -3423,6 +3424,23 @@ describe('process IPC handlers', () => {
 			}
 		);
 
+		it('refuses a one-shot launch when an SSH remote was edited under the same ID', async () => {
+			const { result } = await spawnSshTerminal(
+				{
+					oneShotCommand: 'echo complete',
+					oneShotSshBinding: canonicalJson({ remote: mockSshRemoteForTerminal }),
+				},
+				{ sshRemotes: [{ ...mockSshRemoteForTerminal, host: 'different.example.com' }] }
+			);
+
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('destination changed'),
+			});
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+		});
+
 		it('starts a one-shot command on the SSH PTY with the complete script quoted', async () => {
 			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
 				key === 'sshRemotes' ? [mockSshRemoteForTerminal] : defaultValue
@@ -3435,6 +3453,10 @@ describe('process IPC handlers', () => {
 				sessionId: 'session-1-terminal-tab-1',
 				cwd: '/local/project',
 				oneShotCommand: command,
+				oneShotSshBinding: canonicalJson({
+					remote: mockSshRemoteForTerminal,
+					cwd: '/remote/project',
+				}),
 				sessionSshRemoteConfig: {
 					enabled: true,
 					remoteId: 'remote-1',
@@ -3442,7 +3464,8 @@ describe('process IPC handlers', () => {
 				},
 			});
 
-			const { args } = mockProcessManager.spawn.mock.calls[0][0];
+			const { args, oneShotCommand } = mockProcessManager.spawn.mock.calls[0][0];
+			expect(oneShotCommand).toBe(command);
 			expect(args).toContain('-t');
 			expect(args.at(-1)).toBe(
 				'cd ' +

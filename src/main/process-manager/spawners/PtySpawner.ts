@@ -199,7 +199,7 @@ export class PtySpawner {
 				isTerminal,
 				startTime: Date.now(),
 				command: ptyCommand,
-				args: ptyArgs,
+				...(!oneShotCommand && { args: ptyArgs }),
 				// Terminal PTY env only honors shellEnvVars; agents-in-PTY also honor customEnvVars.
 				maestroEnvVars: collectMaestroEnvVars(
 					shellEnvVars,
@@ -229,7 +229,8 @@ export class PtySpawner {
 			// or {sessionId}-terminal (web). xterm.js renders escape sequences itself,
 			// so raw PTY data must be forwarded without any stripping.
 			// All other sessions go through stripControlSequences.
-			const isTerminalTab = sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
+			const isTerminalTab =
+				!!oneShotCommand || sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
 
 			// Handle output: emit directly to ProcessManager so data-listener.ts's
 			// single 16ms / 64 KB coalescing window owns batching without adding a
@@ -315,18 +316,17 @@ export class PtySpawner {
 				requiresPty: config.requiresPty || false,
 				pid: ptyProcess.pid,
 				command: ptyCommand,
-				args: ptyArgs,
+				...(!oneShotCommand && { args: ptyArgs }),
 				cwd,
 			});
 
 			return { pid: ptyProcess.pid, success: true };
 		} catch (error) {
 			logger.error('[ProcessManager] Failed to spawn PTY process', 'ProcessManager', {
-				error: String(error),
+				...(!oneShotCommand && { error: String(error), args }),
 				sessionId,
 				toolType,
 				command,
-				args,
 				cwd,
 				shell: shell ?? '(none)',
 				isTerminal,
