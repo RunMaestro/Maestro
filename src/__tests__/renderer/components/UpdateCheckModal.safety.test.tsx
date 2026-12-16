@@ -77,7 +77,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 	};
 
-	const renderDownloaded = async () => {
+	const renderDownloaded = async (expectedText = 'Restart to Update') => {
 		let statusCallback: ((status: any) => void) | null = null;
 		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
 			statusCallback = cb;
@@ -89,7 +89,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
 		await waitFor(() => {
-			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+			expect(screen.getByText(expectedText)).toBeInTheDocument();
 		});
 	};
 
@@ -204,14 +204,18 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		).toBeInTheDocument();
 	});
 
-	it('hides deferred restart options in secondary windows', async () => {
+	it('hides restart controls in secondary windows so they cannot overlap the main window', async () => {
 		mockIsLifecycleOwner = false;
 		startResumableRun();
-		await renderDownloaded();
+		await renderDownloaded('Switch to the main Maestro window to restart and install updates.');
 
-		fireEvent.click(screen.getByText('Restart to Update'));
+		expect(
+			screen.getByText('Switch to the main Maestro window to restart and install updates.')
+		).toBeInTheDocument();
+		expect(screen.queryByText('Restart to Update')).not.toBeInTheDocument();
 		expect(screen.queryByText('Restart When Idle')).not.toBeInTheDocument();
 		expect(screen.queryByText('Restart App When Idle')).not.toBeInTheDocument();
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
 
 	it('ignores requestRestart while committed and disables Restart When Idle in the dialog', async () => {

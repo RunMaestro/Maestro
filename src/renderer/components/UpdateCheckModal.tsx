@@ -268,6 +268,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	};
 
 	const handleInstallUpdate = async () => {
+		if (!isLifecycleOwner) return;
 		if (isAppActive) {
 			setShowBusyWarning(true);
 			return;
@@ -290,6 +291,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	};
 
 	const handleRestartNow = async () => {
+		if (!isLifecycleOwner) return;
 		const attempt = await runExclusiveRestartAttempt(async () => {
 			let attemptId: string | undefined;
 			cancelRestart();
@@ -420,8 +422,21 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	// What follows a finished download, for an update and a rollback alike: a
 	// pending-restart banner, the busy-app warning, or the Restart button.
+	// Secondary windows do not own app lifecycle or the renderer restart lock,
+	// so they direct the user to the main window instead of initiating a restart.
 	const renderRestartControls = (installLabel: string) =>
-		restartPending ? (
+		!isLifecycleOwner ? (
+			<div
+				className="p-3 rounded-lg border text-xs text-center"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+					color: theme.colors.textDim,
+				}}
+			>
+				Switch to the main Maestro window to restart and install updates.
+			</div>
+		) : restartPending ? (
 			<div
 				className="p-3 rounded-lg border space-y-2"
 				style={{
