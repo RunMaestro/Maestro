@@ -917,8 +917,11 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 			priority={MODAL_PRIORITIES.LINK_STATION}
 			onClose={close}
 			headerIcon={<Network className="w-4 h-4" style={{ color: theme.colors.accent }} />}
-			width={540}
+			width={560}
 			resizeKey="linkStation"
+			defaultSize={{ width: 560, height: 680 }}
+			minSize={{ width: 460, height: 380 }}
+			fitContentHeight
 			contentClassName="p-5 select-none overflow-y-auto flex-1 min-h-0"
 			footer={
 				activeTab === 'link' || webDesktop ? (
