@@ -180,14 +180,14 @@ describe('QuitConfirmModal', () => {
 			});
 		};
 
-		const renderModal = (onConfirmQuit = vi.fn()) =>
+		const renderModal = (onConfirmQuit = vi.fn(), onQuitWhenIdle = vi.fn()) =>
 			renderWithLayerStack(
 				<QuitConfirmModal
 					theme={testTheme}
 					busyAgentCount={1}
 					busyAgentNames={['My Session (Auto Run)']}
 					onConfirmQuit={onConfirmQuit}
-					onQuitWhenIdle={vi.fn()}
+					onQuitWhenIdle={onQuitWhenIdle}
 					onCancel={vi.fn()}
 				/>
 			);
@@ -223,11 +223,36 @@ describe('QuitConfirmModal', () => {
 			expect(onConfirmQuit).toHaveBeenCalledWith({ resumeAutoRuns: false });
 		});
 
-		it('hides the option under Quit when idle, because the runs finish first', () => {
+		it('under Quit when idle, checked quits without waiting for the runs', () => {
 			startResumableRun();
-			renderModal();
+			const onConfirmQuit = vi.fn();
+			const onQuitWhenIdle = vi.fn();
+			renderModal(onConfirmQuit, onQuitWhenIdle);
 			fireEvent.click(screen.getByRole('checkbox', { name: /Quit when idle/ }));
-			expect(screen.queryByTestId('quit-autorun-resume-option')).not.toBeInTheDocument();
+
+			const option = screen.getByTestId('quit-autorun-resume-option');
+			expect(option.querySelector('input')).toBeChecked();
+			expect(option).toHaveTextContent(
+				'Quits once the other work finishes, without waiting for the Auto Run'
+			);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit When Idle' }));
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: true });
+			expect(onConfirmQuit).not.toHaveBeenCalled();
+		});
+
+		it('under Quit when idle, unchecked waits for the runs to finish', () => {
+			startResumableRun();
+			const onQuitWhenIdle = vi.fn();
+			renderModal(vi.fn(), onQuitWhenIdle);
+			fireEvent.click(screen.getByRole('checkbox', { name: /Quit when idle/ }));
+
+			const option = screen.getByTestId('quit-autorun-resume-option');
+			fireEvent.click(option.querySelector('input')!);
+			expect(option).toHaveTextContent('Waits for the Auto Run to finish before quitting');
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit When Idle' }));
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 		});
 
 		it('shows no option when no Auto Run can resume', () => {
@@ -513,7 +538,8 @@ describe('QuitConfirmModal', () => {
 			expect(primary).toBeInTheDocument();
 
 			fireEvent.click(primary);
-			expect(onQuitWhenIdle).toHaveBeenCalledTimes(1);
+			// No Auto Run can resume, so there is nothing to carry across the quit.
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 			expect(onConfirmQuit).not.toHaveBeenCalled();
 		});
 	});

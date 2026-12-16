@@ -18,10 +18,25 @@ import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
 /** What the user chose in the quit dialog. */
 export interface QuitConfirmOptions {
 	/**
-	 * Save running Auto Runs so the next launch continues them. On by default;
-	 * unchecking it makes the quit an emergency stop for every run.
+	 * Save running Auto Runs so the next launch continues them. On by default.
+	 * For an immediate quit, unchecking it is an emergency stop for every run.
+	 * For "Quit when idle", checked means the runs do not hold the quit up, and
+	 * unchecked means the app waits for every run to finish.
 	 */
 	resumeAutoRuns: boolean;
+}
+
+/** The hint under the "Resume Auto Runs" checkbox, for each combination. */
+function describeResumeChoice(count: number, resume: boolean, quitWhenIdle: boolean): string {
+	const one = count === 1;
+	if (quitWhenIdle) {
+		return resume
+			? `Quits once the other work finishes, without waiting for ${one ? 'the Auto Run' : 'Auto Runs'}. ${one ? 'It picks' : 'Each picks'} up where it left off.`
+			: `Waits for ${one ? 'the Auto Run' : 'every Auto Run'} to finish before quitting.`;
+	}
+	return resume
+		? `${one ? 'It picks' : 'Each picks'} up where it left off. The task in progress starts over.`
+		: `${one ? 'The Auto Run stops' : 'Every Auto Run stops'} now and does not come back.`;
 }
 
 interface QuitConfirmModalProps {
@@ -39,7 +54,7 @@ interface QuitConfirmModalProps {
 	/** Callback when user confirms quit */
 	onConfirmQuit: (options: QuitConfirmOptions) => void;
 	/** Callback when user chooses to quit once all operations finish */
-	onQuitWhenIdle?: () => void;
+	onQuitWhenIdle?: (options: QuitConfirmOptions) => void;
 	/** Callback when user cancels (stays in app) */
 	onCancel: () => void;
 }
@@ -324,9 +339,11 @@ export function QuitConfirmModal({
 						</label>
 					)}
 
-					{/* Resume Auto Runs on the next launch. Hidden under Quit when idle,
-					    because then the runs finish before the app quits. */}
-					{resumableCount > 0 && !quitWhenIdle && (
+					{/* Resume Auto Runs on the next launch. Under Quit when idle it
+					    decides whether the app waits for the runs: checked saves them
+					    and quits once the other work finishes, unchecked waits for
+					    every run to finish. */}
+					{resumableCount > 0 && (
 						<label
 							className="mt-3 flex items-start gap-2 cursor-pointer select-none"
 							style={{ color: theme.colors.textMain }}
@@ -346,9 +363,7 @@ export function QuitConfirmModal({
 									launch
 								</span>
 								<span className="block" style={{ color: theme.colors.textDim }}>
-									{resumeAutoRuns
-										? `${resumableCount === 1 ? 'It picks' : 'Each picks'} up where it left off. The task in progress starts over.`
-										: `${resumableCount === 1 ? 'The Auto Run stops' : 'Every Auto Run stops'} now and does not come back.`}
+									{describeResumeChoice(resumableCount, resumeAutoRuns, quitWhenIdle)}
 								</span>
 							</span>
 						</label>
@@ -359,7 +374,7 @@ export function QuitConfirmModal({
 						<button
 							onClick={
 								quitWhenIdle && onQuitWhenIdle
-									? onQuitWhenIdle
+									? () => onQuitWhenIdle({ resumeAutoRuns: resumableCount > 0 && resumeAutoRuns })
 									: () => onConfirmQuit({ resumeAutoRuns: resumableCount > 0 && resumeAutoRuns })
 							}
 							className="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors hover:opacity-90 whitespace-nowrap"

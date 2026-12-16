@@ -94,7 +94,7 @@ export interface AppModalsProps {
 	onCloseConfirmModal: () => void;
 	onConfirmQuit: (options: QuitConfirmOptions) => void;
 	onCancelQuit: () => void;
-	onQuitWhenIdle: () => void;
+	onQuitWhenIdle: (options: QuitConfirmOptions) => void;
 	/** Session IDs with active auto-runs (batch processing) */
 	activeBatchSessionIds?: string[];
 

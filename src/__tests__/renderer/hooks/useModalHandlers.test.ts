@@ -38,6 +38,7 @@ import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { useAgentErrorRecovery } from '../../../renderer/hooks/agent/useAgentErrorRecovery';
 import { gitService } from '../../../renderer/services/git';
@@ -89,6 +90,7 @@ beforeEach(() => {
 		activeGroupChatId: null,
 		groupChatStagedImagesById: {},
 	});
+	useQuitWhenIdleStore.setState({ armed: false, resumeAutoRuns: false });
 
 	// Ensure window.maestro.app mock is present
 	(window.maestro as any).app = {
@@ -405,6 +407,32 @@ describe('useModalHandlers', () => {
 
 			expect(useModalStore.getState().isOpen('quitConfirm')).toBe(false);
 			expect(window.maestro.app.cancelQuit).toHaveBeenCalledOnce();
+		});
+
+		it('handleQuitWhenIdle arms the watcher with the resume choice and keeps the app open', () => {
+			getModalActions().setQuitConfirmModalOpen(true);
+			const { result } = renderHook(() =>
+				useModalHandlers(createInputRef(), createTerminalOutputRef())
+			);
+			act(() => {
+				result.current.handleQuitWhenIdle({ resumeAutoRuns: true });
+			});
+
+			expect(useModalStore.getState().isOpen('quitConfirm')).toBe(false);
+			expect(useQuitWhenIdleStore.getState()).toMatchObject({ armed: true, resumeAutoRuns: true });
+			expect(window.maestro.app.cancelQuit).toHaveBeenCalledOnce();
+			expect(window.maestro.app.confirmQuit).not.toHaveBeenCalled();
+		});
+
+		it('handleQuitWhenIdle waits for Auto Runs when resume is off', () => {
+			const { result } = renderHook(() =>
+				useModalHandlers(createInputRef(), createTerminalOutputRef())
+			);
+			act(() => {
+				result.current.handleQuitWhenIdle({ resumeAutoRuns: false });
+			});
+
+			expect(useQuitWhenIdleStore.getState()).toMatchObject({ armed: true, resumeAutoRuns: false });
 		});
 	});
 

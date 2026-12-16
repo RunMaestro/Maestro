@@ -388,6 +388,13 @@ The same applies when you quit Maestro with an Auto Run going. Confirm the quit,
 
 The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by default. Clear it to use the quit as an emergency stop: every Auto Run stops and none of them comes back. This is the fastest way to stop a batch of runs you started by mistake. Press `Cmd+Q` / `Ctrl+Q`, clear the box, and choose **Quit Anyway**.
 
+The same checkbox works with **Quit when idle**:
+
+| Quit when idle | Resume Auto Runs | What happens                                                                                                                                               |
+| -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| On             | On               | Maestro waits for the other work (agent replies, terminal tasks, Cue runs, group chats), saves the Auto Runs, and quits. They continue on the next launch. |
+| On             | Off              | Maestro waits for every Auto Run to finish too, then quits.                                                                                                |
+
 ### Installing Updates Automatically
 
 Turn on Settings → General → **Install updates automatically** (shown while update checks are on) and Maestro downloads a new version and restarts into it on its own, at a moment when no work is lost. It is off by default.

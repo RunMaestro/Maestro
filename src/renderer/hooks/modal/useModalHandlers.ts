@@ -36,9 +36,8 @@ import { resolveActiveTabRef, resolveTabRefRenameValue } from '../../utils/panel
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
 import { cueService } from '../../services/cue';
-import { saveAutoRunsForRestart } from '../../services/autoRunRestartResume';
+import { quitApp } from '../../services/appQuit';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
-import { logger } from '../../utils/logger';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 
@@ -82,7 +81,7 @@ export interface ModalHandlersReturn {
 	// Quit handlers
 	handleConfirmQuit: (options?: QuitConfirmOptions) => Promise<void>;
 	handleCancelQuit: () => void;
-	handleQuitWhenIdle: () => void;
+	handleQuitWhenIdle: (options?: QuitConfirmOptions) => void;
 
 	// Celebration handlers
 	onKeyboardMasteryLevelUp: (level: number) => void;
@@ -304,18 +303,8 @@ export function useModalHandlers(
 		getModalActions().setQuitConfirmModalOpen(false);
 		// Save each running Auto Run's place so the next launch continues it,
 		// unless the user unchecked the option: then the quit is an emergency
-		// stop and nothing is saved. The user already chose to quit, so a failed
-		// save is logged and the quit still goes ahead.
-		if (options?.resumeAutoRuns ?? true) {
-			try {
-				await saveAutoRunsForRestart('quit');
-			} catch (error) {
-				logger.error('[Quit] Could not save Auto Runs to resume', undefined, {
-					error: String(error),
-				});
-			}
-		}
-		window.maestro.app.confirmQuit();
+		// stop and nothing is saved.
+		await quitApp({ resumeAutoRuns: options?.resumeAutoRuns ?? true });
 	}, []);
 
 	const handleCancelQuit = useCallback(() => {
@@ -325,10 +314,11 @@ export function useModalHandlers(
 
 	// Defer the quit: close the modal, release this quit attempt so the app keeps
 	// running, and arm the idle watcher (useQuitWhenIdle) to quit once everything
-	// finishes.
-	const handleQuitWhenIdle = useCallback(() => {
+	// finishes. With resumeAutoRuns on, Auto Runs do not hold the quit up: they
+	// are saved at quit time and continue on the next launch.
+	const handleQuitWhenIdle = useCallback((options?: QuitConfirmOptions) => {
 		getModalActions().setQuitConfirmModalOpen(false);
-		useQuitWhenIdleStore.getState().arm();
+		useQuitWhenIdleStore.getState().arm({ resumeAutoRuns: options?.resumeAutoRuns ?? false });
 		window.maestro.app.cancelQuit();
 	}, []);
 
