@@ -376,11 +376,23 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 }
 
 /**
- * Send current status to renderer
+ * Send current status to every live desktop window (primary and secondary) so
+ * secondary windows also receive download completion and error events.
  */
 function sendStatusToRenderer(): void {
-	if (isWebContentsAvailable(mainWindow)) {
-		mainWindow.webContents.send('updates:status', currentStatus);
+	const targets = new Set<BrowserWindow>();
+	if (typeof BrowserWindow?.getAllWindows === 'function') {
+		for (const win of BrowserWindow.getAllWindows()) {
+			targets.add(win);
+		}
+	}
+	if (mainWindow) {
+		targets.add(mainWindow);
+	}
+	for (const win of targets) {
+		if (isWebContentsAvailable(win)) {
+			win.webContents.send('updates:status', currentStatus);
+		}
 	}
 }
 

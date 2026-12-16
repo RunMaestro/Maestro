@@ -20,13 +20,16 @@ const mockHandle = vi.fn((channel: string, fn: (...args: unknown[]) => unknown) 
 
 const mockReleaseSingleInstanceLock = vi.fn();
 const mockRequestSingleInstanceLock = vi.fn(() => true);
+const mockGetAllWindows = vi.fn<() => unknown[]>(() => []);
 vi.mock('electron', () => ({
 	app: {
 		getVersion: () => '1.0.4',
 		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
 		requestSingleInstanceLock: () => mockRequestSingleInstanceLock(),
 	},
-	BrowserWindow: class {},
+	BrowserWindow: Object.assign(class {}, {
+		getAllWindows: () => mockGetAllWindows(),
+	}),
 	ipcMain: {
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => mockHandle(channel, fn),
 	},
@@ -38,8 +41,9 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 	isLinux: () => mockIsLinux,
 }));
 
+let mockWebContentsAvailable = false;
 vi.mock('../../main/utils/safe-send', () => ({
-	isWebContentsAvailable: vi.fn(() => false),
+	isWebContentsAvailable: vi.fn((win: unknown) => Boolean(mockWebContentsAvailable && win)),
 }));
 
 // `/proc/self/status` and `resources/package-type` are Linux-only files; tests
@@ -364,6 +368,41 @@ describe('main/auto-updater', () => {
 
 			listeners.get('error')?.(new Error('Native updater failed to apply'));
 			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+		});
+
+		it('broadcasts updates:status to every live window including secondary windows', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const primarySend = vi.fn();
+			const secondarySend = vi.fn();
+			const primaryWin = { webContents: { send: primarySend } };
+			const secondaryWin = { webContents: { send: secondarySend } };
+			mockWebContentsAvailable = true;
+			mockGetAllWindows.mockReturnValue([primaryWin, secondaryWin]);
+
+			try {
+				initAutoUpdater(primaryWin as unknown as Parameters<typeof initAutoUpdater>[0]);
+				listeners.get('update-downloaded')?.({ version: '1.2.0' });
+
+				expect(primarySend).toHaveBeenCalledWith(
+					'updates:status',
+					expect.objectContaining({ status: 'downloaded', info: { version: '1.2.0' } })
+				);
+				expect(secondarySend).toHaveBeenCalledWith(
+					'updates:status',
+					expect.objectContaining({ status: 'downloaded', info: { version: '1.2.0' } })
+				);
+			} finally {
+				mockWebContentsAvailable = false;
+				mockGetAllWindows.mockReturnValue([]);
+			}
 		});
 	});
 

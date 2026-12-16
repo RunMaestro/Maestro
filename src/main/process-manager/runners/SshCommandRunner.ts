@@ -25,7 +25,14 @@ export class SshCommandRunner {
 	 * drops the channel, which terminates the remote command. Entries are
 	 * removed on exit. Mirrors LocalCommandRunner's registry.
 	 */
-	private running = new Map<string, () => void>();
+	/**
+	 * In-flight SSH commands keyed by a unique per-run token so overlapping runs
+	 * on the same sessionId never overwrite or erase each other, and registered
+	 * BEFORE `await resolveSshPath()` so main-side restart checks see them
+	 * immediately.
+	 */
+	private nextRunId = 0;
+	private running = new Map<number, { sessionId: string; cancel: () => void }>();
 
 	constructor(private emitter: EventEmitter) {}
 
@@ -35,13 +42,20 @@ export class SshCommandRunner {
 	}
 
 	/**
-	 * Terminate an in-flight command started by `run()`.
+	 * Terminate in-flight SSH command(s) started by `run()` for `sessionId`.
 	 * Returns false when nothing is running under that sessionId.
 	 */
 	cancel(sessionId: string): boolean {
-		const kill = this.running.get(sessionId);
-		if (!kill) return false;
-		kill();
+		const matches: Array<() => void> = [];
+		for (const entry of this.running.values()) {
+			if (entry.sessionId === sessionId) {
+				matches.push(entry.cancel);
+			}
+		}
+		if (matches.length === 0) return false;
+		for (const kill of matches) {
+			kill();
+		}
 		return true;
 	}
 
@@ -123,8 +137,30 @@ export class SshCommandRunner {
 			fullSshCommand: `ssh ${sshArgs.join(' ')}`,
 		});
 
-		// Resolve SSH path before entering the Promise
-		const sshPath = await resolveSshPath();
+		// Register the run BEFORE awaiting resolveSshPath() so main-side restart
+		// checks see it immediately even while SSH path resolution is in flight.
+		const runToken = ++this.nextRunId;
+		let cancelledBeforeSpawn = false;
+		this.running.set(runToken, {
+			sessionId,
+			cancel: () => {
+				cancelledBeforeSpawn = true;
+				this.running.delete(runToken);
+			},
+		});
+
+		let sshPath: string;
+		try {
+			sshPath = await resolveSshPath();
+		} catch (error) {
+			this.running.delete(runToken);
+			throw error;
+		}
+		if (cancelledBeforeSpawn) {
+			this.running.delete(runToken);
+			this.emitter.emit('command-exit', sessionId, SIGKILL_EXIT_CODE);
+			return { exitCode: SIGKILL_EXIT_CODE };
+		}
 		const expandedEnv = getExpandedEnv();
 
 		return new Promise((resolve) => {
@@ -142,7 +178,7 @@ export class SshCommandRunner {
 			const settle = (exitCode: number) => {
 				if (settled) return;
 				settled = true;
-				this.running.delete(sessionId);
+				this.running.delete(runToken);
 				this.emitter.emit('command-exit', sessionId, exitCode);
 				resolve({ exitCode });
 			};
@@ -150,16 +186,19 @@ export class SshCommandRunner {
 			// Killing the local ssh client drops the channel, which is what ends the
 			// remote command - we have no other handle on it. SIGKILL immediately,
 			// same contract as the local runner: Stop means stopped, now.
-			this.running.set(sessionId, () => {
-				if (childProcess.pid) {
-					killProcessTreeNow(childProcess.pid, { sessionId });
-				}
-				try {
-					childProcess.kill('SIGKILL');
-				} catch {
-					// Already gone.
-				}
-				settle(SIGKILL_EXIT_CODE);
+			this.running.set(runToken, {
+				sessionId,
+				cancel: () => {
+					if (childProcess.pid) {
+						killProcessTreeNow(childProcess.pid, { sessionId });
+					}
+					try {
+						childProcess.kill('SIGKILL');
+					} catch {
+						// Already gone.
+					}
+					settle(SIGKILL_EXIT_CODE);
+				},
 			});
 
 			// Handle stdout

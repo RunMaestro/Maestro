@@ -72,6 +72,8 @@ export function createAutoRunRestartResumeStore(
 	const resumeFilePath = path.join(userDataDir, AUTO_RUN_RESTART_RESUME_FILE);
 	const stagingFilePath = path.join(userDataDir, AUTO_RUN_RESTART_STAGING_FILE);
 	const queue = createKeyedWriteQueue();
+	/** Attempt IDs committed by THIS process; startup `take()` must leave them on disk. */
+	const committedByThisProcess = new Set<string>();
 	const writeJson = fsOps?.writeJson ?? atomicWriteJson;
 	const removeFile = fsOps?.remove ?? ((targetPath: string) => fs.rm(targetPath, { force: true }));
 
@@ -113,6 +115,9 @@ export function createAutoRunRestartResumeStore(
 				if (committedIncoming.length > 0) {
 					const merged = mergeRestartEntries(await read(resumeFilePath), committedIncoming);
 					await writeJson(resumeFilePath, merged);
+					for (const entry of committedIncoming) {
+						if (entry.attemptId) committedByThisProcess.add(entry.attemptId);
+					}
 				}
 				if (stagedIncoming.length > 0) {
 					const merged = mergeRestartEntries(await read(stagingFilePath), stagedIncoming);
@@ -128,11 +133,21 @@ export function createAutoRunRestartResumeStore(
 				// Never touch staging here: startup recovery runs 5 s after sessions
 				// load, so a live restart attempt may already have staged entries, and
 				// a staging removal failure must never discard committed checkpoints.
-				// Leftover staging from a prior process is cleared once at main startup.
+				// Also preserve entries committed by THIS process so delayed startup
+				// recovery cannot consume an in-flight restart's checkpoints.
 				const entries = await read(resumeFilePath);
-				await remove(resumeFilePath);
-				const committed = entries.filter(isRestartEntryCommitted);
-				const dropped = entries.length - committed.length;
+				const ownEntries: AutoRunRestartEntry[] = [];
+				const priorEntries: AutoRunRestartEntry[] = [];
+				for (const entry of entries) {
+					if (entry.attemptId && committedByThisProcess.has(entry.attemptId)) {
+						ownEntries.push(entry);
+					} else {
+						priorEntries.push(entry);
+					}
+				}
+				await writeOrRemove(resumeFilePath, ownEntries);
+				const committed = priorEntries.filter(isRestartEntryCommitted);
+				const dropped = priorEntries.length - committed.length;
 				if (dropped > 0) {
 					logger.info(
 						`Dropped ${dropped} uncommitted Auto Run restart entry(s) on startup`,
@@ -167,11 +182,13 @@ export function createAutoRunRestartResumeStore(
 				if (promoted.length > 0) {
 					const nextResume = mergeRestartEntries(existingResume, promoted);
 					await writeOrRemove(resumeFilePath, nextResume);
+					committedByThisProcess.add(attemptId);
 				}
 				return promoted.map((entry) => entry.runId).filter((id): id is string => Boolean(id));
 			}),
 		discardAttempt: (attemptId) =>
 			queue.enqueue(QUEUE_KEY, async () => {
+				committedByThisProcess.delete(attemptId);
 				const existingResume = await read(resumeFilePath);
 				const nextResume = existingResume.filter((entry) => entry.attemptId !== attemptId);
 				if (nextResume.length !== existingResume.length) {

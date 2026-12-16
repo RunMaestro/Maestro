@@ -95,9 +95,24 @@ describe('createAutoRunRestartResumeStore', () => {
 		]);
 
 		await store.commitAttempt('att-1', ['run-a']);
-		const taken = await store.take();
+		// Simulate next launch with a fresh store instance.
+		const taken = await createAutoRunRestartResumeStore(dir).take();
 		expect(taken.map((e) => e.sessionId)).toEqual(['a']);
 		expect(taken[0].committed).toBe(true);
+	});
+
+	it('preserves entries committed by this process when delayed startup take() runs before hand-off', async () => {
+		const store = createAutoRunRestartResumeStore(dir);
+		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);
+		await store.commitAttempt('att-1', ['run-a']);
+
+		// Delayed startup take() in the same process must NOT consume this process's committed entry.
+		expect(await store.take()).toEqual([]);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(true);
+
+		// A fresh process on the next launch still receives it.
+		const nextLaunch = await createAutoRunRestartResumeStore(dir).take();
+		expect(nextLaunch.map((e) => e.sessionId)).toEqual(['a']);
 	});
 
 	it('discards only the canceled attempt and leaves a later attempt intact', async () => {
@@ -109,7 +124,7 @@ describe('createAutoRunRestartResumeStore', () => {
 		// Trying to commit the discarded attempt must promote nothing (fails if discard is a no-op).
 		expect(await store.commitAttempt('att-1', ['run-a'])).toEqual([]);
 		expect(await store.commitAttempt('att-2', ['run-b'])).toEqual(['run-b']);
-		const taken = await store.take();
+		const taken = await createAutoRunRestartResumeStore(dir).take();
 		expect(taken.map((e) => e.sessionId)).toEqual(['b']);
 	});
 
@@ -175,7 +190,7 @@ describe('createAutoRunRestartResumeStore', () => {
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(true);
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_STAGING_FILE))).toBe(false);
 
-		const taken = await store.take();
+		const taken = await createAutoRunRestartResumeStore(dir).take();
 		expect(taken.map((e) => e.sessionId)).toEqual(['a']);
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
 	});

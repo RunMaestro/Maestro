@@ -37,7 +37,13 @@ export class LocalCommandRunner {
 	 * program waiting on stdin, a `tail -f`, a runaway build). Entries are
 	 * removed on exit.
 	 */
-	private running = new Map<string, () => void>();
+	/**
+	 * In-flight commands keyed by a unique per-run token so overlapping runs on
+	 * the same sessionId never overwrite or erase each other. Entries are
+	 * removed only when their own run settles.
+	 */
+	private nextRunId = 0;
+	private running = new Map<number, { sessionId: string; cancel: () => void }>();
 
 	constructor(private emitter: EventEmitter) {}
 
@@ -47,13 +53,20 @@ export class LocalCommandRunner {
 	}
 
 	/**
-	 * Terminate an in-flight command started by `run()`.
+	 * Terminate in-flight command(s) started by `run()` for `sessionId`.
 	 * Returns false when nothing is running under that sessionId.
 	 */
 	cancel(sessionId: string): boolean {
-		const kill = this.running.get(sessionId);
-		if (!kill) return false;
-		kill();
+		const matches: Array<() => void> = [];
+		for (const entry of this.running.values()) {
+			if (entry.sessionId === sessionId) {
+				matches.push(entry.cancel);
+			}
+		}
+		if (matches.length === 0) return false;
+		for (const kill of matches) {
+			kill();
+		}
 		return true;
 	}
 
@@ -187,6 +200,7 @@ export class LocalCommandRunner {
 					return;
 				}
 
+				const runToken = ++this.nextRunId;
 				let settled = false;
 
 				/**
@@ -196,35 +210,38 @@ export class LocalCommandRunner {
 				const settle = (exitCode: number) => {
 					if (settled) return;
 					settled = true;
-					this.running.delete(sessionId);
+					this.running.delete(runToken);
 					this.emitter.emit('command-exit', sessionId, exitCode);
 					resolve({ exitCode });
 				};
 
-				this.running.set(sessionId, () => {
-					// SIGKILL the whole tree, synchronously, right now. No SIGTERM grace
-					// period and no Ctrl+C negotiation: Stop is a deliberate act on a
-					// command the user has already decided against, and anything catchable
-					// can be ignored by the very programs most likely to need stopping.
-					killProcessTreeNow(ptyProcess.pid, { sessionId });
+				this.running.set(runToken, {
+					sessionId,
+					cancel: () => {
+						// SIGKILL the whole tree, synchronously, right now. No SIGTERM grace
+						// period and no Ctrl+C negotiation: Stop is a deliberate act on a
+						// command the user has already decided against, and anything catchable
+						// can be ignored by the very programs most likely to need stopping.
+						killProcessTreeNow(ptyProcess.pid, { sessionId });
 
-					// Tear down the pty itself so its master fd closes and the slave side
-					// is released even if something in the tree outlived the signals.
-					try {
-						ptyProcess.kill('SIGKILL');
-					} catch {
-						// Already gone - expected, since we just killed it.
-					}
+						// Tear down the pty itself so its master fd closes and the slave side
+						// is released even if something in the tree outlived the signals.
+						try {
+							ptyProcess.kill('SIGKILL');
+						} catch {
+							// Already gone - expected, since we just killed it.
+						}
 
-					// Settle NOW rather than waiting for the pty's exit event. The tree
-					// has been SIGKILLed, which cannot be caught or ignored, so there is
-					// nothing left to wait for - and waiting is exactly what left the card
-					// sitting on "Stopping..." with no way out.
-					settle(SIGKILL_EXIT_CODE);
+						// Settle NOW rather than waiting for the pty's exit event. The tree
+						// has been SIGKILLed, which cannot be caught or ignored, so there is
+						// nothing left to wait for - and waiting is exactly what left the card
+						// sitting on "Stopping..." with no way out.
+						settle(SIGKILL_EXIT_CODE);
 
-					// Fire-and-forget sweep for anything mid-fork during the kill. Never
-					// awaited; the UI is already released.
-					sweepStragglers(ptyProcess.pid);
+						// Fire-and-forget sweep for anything mid-fork during the kill. Never
+						// awaited; the UI is already released.
+						sweepStragglers(ptyProcess.pid);
+					},
 				});
 
 				ptyProcess.onData((data) => {
@@ -272,25 +289,29 @@ export class LocalCommandRunner {
 			// tree at once (`taskkill /t /f`, since child.kill() takes only the
 			// shell and orphans its children) and settle immediately rather than
 			// waiting on an exit that may never arrive.
+			const childRunToken = ++this.nextRunId;
 			let childSettled = false;
 			const settleChild = (exitCode: number) => {
 				if (childSettled) return;
 				childSettled = true;
-				this.running.delete(sessionId);
+				this.running.delete(childRunToken);
 				this.emitter.emit('command-exit', sessionId, exitCode);
 				resolve({ exitCode });
 			};
 
-			this.running.set(sessionId, () => {
-				if (childProcess.pid) {
-					killProcessTreeNow(childProcess.pid, { sessionId });
-				}
-				try {
-					childProcess.kill('SIGKILL');
-				} catch {
-					// Already gone.
-				}
-				settleChild(SIGKILL_EXIT_CODE);
+			this.running.set(childRunToken, {
+				sessionId,
+				cancel: () => {
+					if (childProcess.pid) {
+						killProcessTreeNow(childProcess.pid, { sessionId });
+					}
+					try {
+						childProcess.kill('SIGKILL');
+					} catch {
+						// Already gone.
+					}
+					settleChild(SIGKILL_EXIT_CODE);
+				},
 			});
 
 			// Handle stdout - emit data events for real-time streaming
