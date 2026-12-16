@@ -6,13 +6,15 @@
 
 /**
  * Word-wrap `text` to `maxWidth` pixels. With `maxLines`, stops there and ends
- * the last line in `...` when text was left over.
+ * the last line in `...` when text was left over. `firstLineIndent` narrows
+ * the first line only, for a run-in label drawn before it.
  */
 export function wrapCanvasText(
 	ctx: CanvasRenderingContext2D,
 	text: string,
 	maxWidth: number,
-	maxLines: number = Number.POSITIVE_INFINITY
+	maxLines: number = Number.POSITIVE_INFINITY,
+	firstLineIndent = 0
 ): string[] {
 	const words = text.split(' ');
 	const lines: string[] = [];
@@ -20,7 +22,8 @@ export function wrapCanvasText(
 
 	for (const word of words) {
 		const testLine = currentLine ? `${currentLine} ${word}` : word;
-		if (ctx.measureText(testLine).width > maxWidth && currentLine) {
+		const width = lines.length === 0 ? maxWidth - firstLineIndent : maxWidth;
+		if (ctx.measureText(testLine).width > width && currentLine) {
 			lines.push(currentLine);
 			currentLine = word;
 			if (lines.length >= maxLines) break;

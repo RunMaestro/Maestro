@@ -1322,6 +1322,16 @@ export type GetSessionHistoryCallback = (
 ) => SessionHistoryResult | null;
 
 /**
+ * Callback to fetch a hosted agent's tab history from its host (`session show` on a hosted tab).
+ * Returns null, at once, when the tab is not a hosted agent's (the local read answers); the
+ * promise rejects when the host cannot be read.
+ */
+export type GetHostedSessionHistoryCallback = (
+	tabId: string,
+	options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+) => Promise<SessionHistoryResult> | null;
+
+/**
  * Callback type for fetching history entries.
  * Uses HistoryEntry from shared/types.ts as the canonical type.
  */
@@ -1516,6 +1526,8 @@ export interface CreateSessionConfig {
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak). Validated by the renderer. */
+	cyberAccessProgram?: string;
 	customContextWindow?: number;
 	/**
 	 * Provenance of {@link customContextWindow} (finding AD1). `'user-edited'`
@@ -1755,7 +1767,7 @@ export type EditGroupChatQueuedItemCallback = (
 	text: string
 ) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
-/** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
+/** Read, approve, cancel, or dismiss a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
 	chatId: string,
 	action: GroupChatWorkflowAction

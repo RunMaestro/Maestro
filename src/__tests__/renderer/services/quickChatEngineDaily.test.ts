@@ -176,6 +176,54 @@ describe('the day tab', () => {
 	});
 });
 
+describe("yesterday's tab", () => {
+	const YESTERDAY = { kind: 'daily', day: '2026-12-08' } as const;
+
+	it('is offered only while it is open or can be reopened', () => {
+		expect(buildQuickChatSnapshot().yesterdayTab).toBeNull();
+		const closedTab = createMockAITab({ id: 'closed-8th', name: 'Quick Chat 2026-12-08' });
+		const entry: ClosedTabEntry = { type: 'ai', tab: closedTab, unifiedIndex: 1, closedAt: 1 };
+		useSessionStore.setState({ sessions: [{ ...agent('a'), unifiedClosedTabHistory: [entry] }] });
+		expect(buildQuickChatSnapshot().yesterdayTab).toEqual({
+			day: '2026-12-08',
+			name: 'Quick Chat 2026-12-08',
+		});
+	});
+
+	it('sends the next message to its open tab when picked', async () => {
+		const open = createMockAITab({ id: 'the-8th', name: 'Quick Chat 2026-12-08' });
+		useSessionStore.setState({ sessions: [agent('a', [open])] });
+		const { ok } = await runQuickChatCommand({ type: 'setTab', choice: YESTERDAY });
+		expect(ok).toBe(true);
+		expect(buildQuickChatSnapshot().next).toEqual({
+			kind: 'daily',
+			name: 'Quick Chat 2026-12-08',
+		});
+		const { route } = await send('one more thing');
+		expect(route.tabId).toBe('the-8th');
+		// Picking yesterday never makes today's tab.
+		expect(tabNamed('Quick Chat 2026-12-09')).toHaveLength(0);
+	});
+
+	it('reopens its closed tab when picked', async () => {
+		const closedTab = createMockAITab({ id: 'closed-8th', name: 'Quick Chat 2026-12-08' });
+		const entry: ClosedTabEntry = { type: 'ai', tab: closedTab, unifiedIndex: 1, closedAt: 1 };
+		useSessionStore.setState({ sessions: [{ ...agent('a'), unifiedClosedTabHistory: [entry] }] });
+		await runQuickChatCommand({ type: 'setTab', choice: YESTERDAY });
+		const { route } = await send('picking up where we left off');
+		expect(route.origin).toBe('reopened');
+		expect(route.tabId).toBe(tabNamed('Quick Chat 2026-12-08')[0].id);
+	});
+
+	it('is refused when the agent has no tab for that day, and never created', async () => {
+		const { ok, error } = await runQuickChatCommand({ type: 'setTab', choice: YESTERDAY });
+		expect(ok).toBe(false);
+		expect(error).toBe('No tab Quick Chat 2026-12-08 on Agent a');
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'daily', name: 'Quick Chat 2026-12-09' });
+		expect(tabNamed('Quick Chat 2026-12-08')).toHaveLength(0);
+	});
+});
+
 describe('when the day changes', () => {
 	/** Start a chat in the 9th's tab at `start`, answered at once. */
 	async function chatOnThe9th(start = at(2026, 12, 9, 23, 30)) {

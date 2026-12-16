@@ -816,6 +816,27 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-crew-sanitized-share',
+		requiresEncore: 'crew',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Crew Sanitized Share Mode',
+		description:
+			'Crew HQ exports, diagrams, and analytics replace project names with codenames and remove secrets so you can share them',
+		keywords: [
+			'crew',
+			'sanitized share mode',
+			'sanitize',
+			'share',
+			'redact',
+			'redaction',
+			'codename',
+			'export',
+			'dossier',
+			'privacy',
+		],
+	},
+	{
 		id: 'encore-crew-status-bar',
 		requiresEncore: 'crew',
 		tab: 'encore',

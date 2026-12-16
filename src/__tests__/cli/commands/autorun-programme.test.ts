@@ -104,6 +104,12 @@ describe('maestro-cli autorun programme', () => {
 			entry('turn-1', 50, 'agent-1'),
 		]);
 		writeHistory('agent-2', [
+			{
+				...entry('task-2', 15, 'agent-2'),
+				summary: 'Drafted the release plan and checked off its task.',
+				success: true,
+				completedTaskCount: 1,
+			},
 			entry('run-new', 20, 'agent-2', record('Newest run', ['Publish the changelog'])),
 		]);
 	});
@@ -121,8 +127,12 @@ describe('maestro-cli autorun programme', () => {
 		expect(out.programme.title).toBe('Newest run');
 		expect(out.programme.subtitle).toBe('An Auto Run in two acts');
 		expect(out.programme.undoneLine).toBe(
-			'One task in Act II was left undone: "Publish the changelog".'
+			'One task in Act II was left undone: “Publish the changelog”'
 		);
+		// The run kept no summaries, so its notes come from its own turn in History.
+		expect(out.programme.notes).toEqual([
+			{ text: 'Drafted the release plan. Two further tasks besides.' },
+		]);
 		expect(out.programme.remainingDocuments).toEqual(['Ship']);
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
@@ -151,6 +161,8 @@ describe('maestro-cli autorun programme', () => {
 		expect(text).toContain('Newest run');
 		expect(text).toMatch(/I\s+Plan\s+.*2 of 2/);
 		expect(text).toMatch(/II\s+Ship\s+.*1 of 2/);
+		expect(text).toContain('Programme notes');
+		expect(text).toContain('Drafted the release plan.');
 		expect(text).toContain('Conductor: Claude Code');
 		expect(text).toContain('Run: run-new');
 	});

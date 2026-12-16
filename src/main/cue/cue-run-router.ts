@@ -35,6 +35,7 @@ import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import type { TemplateContext } from '../../shared/templateVariables';
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { SessionInfo, ToolType } from '../../shared/types';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
@@ -68,6 +69,8 @@ export interface CueRunSessionRecord {
 	requiredSecrets?: string[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber Access Program; appended as `--cyber-access-program` (Codex only). */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -496,6 +499,7 @@ export async function executeCueRunAction(
 		requiredSecrets: storedSession.requiredSecrets,
 		customModel: turn.model,
 		customEffort: turn.effort,
+		cyberAccessProgram: storedSession.cyberAccessProgram,
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.

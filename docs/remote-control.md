@@ -210,36 +210,40 @@ connection.
 Lite is a runtime mode in the existing Electron distribution. It is not a separate
 small installer and has no offline execution fallback.
 
-### Discovery-first Lite over Tailscale or LAN
+### Discovery-first Lite over Tailscale, LAN, or Cloudflare Tunnel
 
-The primary flow is **enable direct access once → discover → select → pair once by
+The primary flow is **enable access → discover or share invitation → select → pair once by
 code and host approval → connected**. There is no Maestro account, username or
 password, and no Tailscale Serve route, certificate provisioning or administrator
-step. Choose **Tailscale** for its encrypted private network, or **Local network
-(LAN)** when both computers share a trusted private network. Maestro's paired-device
-credential supplies application authorization in both modes.
+step. Choose **Tailscale** for its encrypted private network, **Local network
+(LAN)** when both computers share a trusted private network, or **Cloudflare Tunnel (HTTPS)**
+to connect from anywhere over `cloudflared` using an expiring invitation and QR code.
+Maestro's paired-device credential supplies application authorization across all three modes.
 
 The normal control server stays loopback-only unless LAN access is enabled separately.
 Lite opens its consented private listener on the selected LAN or assigned Tailscale interface; sharing
 TCP port 56036 with a loopback-only backend does not require broadening that backend's
-bind address.
+bind address. For **Cloudflare Tunnel (HTTPS)**, **Remote Desktop Access** can start the local `cloudflared`
+quick tunnel directly, generate the invitation and QR code in one step, and keep access active after
+you close the pairing window for as long as the tunnel remains running (revoking automatically if the
+tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage access**).
 
 #### Enable the host once
 
-1. Keep full Maestro running on the other computer. Open
-   **Remote Control → Connect another device...**.
-2. Choose **Tailscale** or **Local network (LAN)**. For LAN, select the local network
-   interface. Read and select the access consent box, then choose **Turn on access**.
+1. Keep full Maestro running on the host computer. Open
+   **Remote Control → Remote Desktop Access (Pair)**.
+2. Choose **Tailscale**, **Local network (LAN)**, or **Cloudflare Tunnel (HTTPS)**. For LAN, select the local network
+   interface. For Cloudflare Tunnel, start the tunnel if it is off (or install `cloudflared`). Read and select the access consent box, then turn on access.
    LAN does not require Tailscale. For Tailscale, the app checks the existing local daemon and assigned
    interface; it does not run `tailscale up`, configure Serve, change firewall/ACL
    rules or request a certificate.
 3. If Tailscale is unavailable, **Open Tailscale** opens the installed provider app
    or official download page. Complete provider/OS steps yourself, then use
    **Check again**. An unavailable provider leaves access closed.
-4. On the laptop, [launch the installed Maestro in Lite mode](#launch-lite) with
+4. On the client computer, [launch the installed Maestro in Lite mode](#launch-lite) with
    `Maestro --lite`. Choose **Find over Tailscale** or **Find on local network** to
-   match the host's connection type, then select the host.
-   Lite opens directly to this step; saved connections and diagnostics are not shown alongside it.
+   match the host's connection type (or paste an invitation for Cloudflare Tunnel), then select the host.
+   The client opens directly to this step; saved connections and diagnostics are not shown alongside it.
 5. The desktop shows **“LAPTOP-NAME wants to connect to this computer”** with
    **Decline** and **Show code**, even when setup is closed. **Show code** opens the
    code step for that request. **Decline** rejects it without showing a code.
@@ -420,6 +424,7 @@ To access Maestro from outside your local network (e.g., on mobile data or from 
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required
+7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
 
 <Tip>
 The Remote tab automatically activates when the tunnel connects successfully.
@@ -434,7 +439,38 @@ By default, the LAN URL changes every time the server starts: new token, new ran
 - The token and the port stay the same across restarts and app updates.
 - If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
 - If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
-- The Cloudflare tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. Bookmark the LAN URL, or put your own tunnel in front of a [custom port](#custom-port-configuration).
+- The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep the remote URL too, use [your own domain](#a-fixed-remote-address-your-own-domain).
+
+## A Fixed Remote Address (Your Own Domain)
+
+A quick tunnel is free and needs no account, but Cloudflare gives it a new `*.trycloudflare.com` name every time it starts. To keep one remote URL (for a home-screen web app on a phone or tablet, or a bookmark), run your own Cloudflare tunnel on a domain you have in Cloudflare. Maestro then runs that tunnel instead of a quick one.
+
+**With a dashboard tunnel (recommended):**
+
+1. In the Cloudflare dashboard, open **Zero Trust** → **Networks** → **Tunnels** and create a tunnel (type **Cloudflared**). Copy its token (the long `eyJ...` value in the install command).
+2. Turn on **LIVE** and **Persistent Web Link**. With Persistent Web Link, Maestro keeps the same port, and the tunnel forwards to that port.
+3. In the LIVE panel, under **Remote Control**, click **Use your own domain**. Enter a hostname (for example `maestro.example.com`) and paste the token. Click **Save**.
+4. The panel shows **Cloudflare service: `http://127.0.0.1:<port>`**. In the tunnel's **Public Hostname** tab, add your hostname with that service URL.
+5. Turn on **Remote Control**. The remote URL is now `https://maestro.example.com/<token>`, and it stays the same across restarts and updates.
+
+**With a locally managed tunnel:** run `cloudflared tunnel login`, `cloudflared tunnel create maestro`, and `cloudflared tunnel route dns maestro maestro.example.com`. Then enter the hostname and the tunnel name (`maestro`) instead of a token. Maestro tells the tunnel which port to use, so you do not need to update anything if the port changes.
+
+From a terminal:
+
+```bash
+maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
+maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
+maestro-cli live tunnel-config            # show it (the token is never printed)
+maestro-cli live tunnel-config --clear    # back to quick tunnels
+```
+
+<Note>
+The tunnel setting stays on this computer only. A shared Storage Location does not copy it to another computer: the token is a secret, and two computers that run one tunnel would split its traffic between them. If you save a new setting while Remote Control is on, the tunnel restarts on it at once.
+</Note>
+
+<Warning>
+Your hostname is public. Anyone who has the full URL, token included, can control your agents, the same as with a quick tunnel. To also require a sign-in, put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of the hostname, or turn on [Requiring a Login](#requiring-a-login).
+</Warning>
 
 ## Custom Port Configuration
 

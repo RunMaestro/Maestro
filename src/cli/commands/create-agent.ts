@@ -13,6 +13,8 @@ import {
 	type CodexTransport,
 } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
 	exitIfMaestroNotRunning,
@@ -21,6 +23,7 @@ import {
 } from '../services/session-command';
 import { resolveSshRemoteId } from '../services/storage';
 import { errorText } from '../../shared/serializeError';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -44,9 +47,11 @@ interface CreateAgentOptions {
 	env?: string[];
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	providerPath?: string;
 	codexTransport?: string;
+	controlMode?: string;
 	sshRemote?: string;
 	sshCwd?: string;
 	syncHistoryToRemote?: string;
@@ -108,6 +113,21 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		}
 	}
 
+	// Parse --cyber-access-program (Codex Daybreak). Unset (follow config.toml)
+	// is the default, so it only reaches the payload when a program was named.
+	let cyberAccessProgram: string | undefined;
+	if (options.cyberAccessProgram !== undefined) {
+		const parsed = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		const msg =
+			parsed === undefined
+				? `--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				: parsed !== null && options.type !== 'codex'
+					? '--cyber-access-program only applies to Codex agents (--type codex)'
+					: null;
+		if (msg) return failCommand(msg, options.json);
+		cyberAccessProgram = parsed ?? undefined;
+	}
+
 	// Parse context window
 	let customContextWindow: number | undefined;
 	if (options.contextWindow !== undefined) {
@@ -134,6 +154,21 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			);
 		}
 		codexTransport = normalized;
+	}
+
+	// Validate --control-mode (the New Agent dialog's Control Mode; only for a
+	// provider with native control). `current` is the default and is not sent.
+	let controlMode: HarnessControlMode | undefined;
+	if (options.controlMode !== undefined) {
+		let msg = controlModeRefusal(options.type, `"${name}"`);
+		if (!msg) {
+			try {
+				controlMode = parseControlMode(options.controlMode);
+			} catch (error) {
+				msg = error instanceof Error ? error.message : String(error);
+			}
+		}
+		if (msg) return failCommand(msg, options.json);
 	}
 
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
@@ -197,6 +232,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (customEnvVars) payload.customEnvVars = customEnvVars;
 	if (options.model) payload.customModel = options.model;
 	if (options.effort) payload.customEffort = options.effort;
+	if (cyberAccessProgram) payload.cyberAccessProgram = cyberAccessProgram;
 	if (customContextWindow !== undefined) {
 		payload.customContextWindow = customContextWindow;
 		// Typing `--context-window` is unambiguously a deliberate choice, exactly as
@@ -209,8 +245,14 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
 	if (codexTransport) payload.codexTransport = codexTransport;
 	if (sessionKind) payload.sessionKind = sessionKind;
+	if (controlMode === 'native') payload.harnessControlMode = controlMode;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
+
+	// Native control over SSH is created, as the New Agent dialog creates it, and
+	// said: every turn over SSH would be refused at spawn.
+	const notices =
+		controlMode === 'native' && sessionSshRemoteConfig ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	try {
 		const result = await sendCreateSession(payload);
@@ -225,6 +267,8 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 						type: options.type,
 						...(sessionKind ? { sessionKind } : {}),
 						background,
+						...(controlMode !== undefined ? { controlMode } : {}),
+						...(notices.length > 0 ? { notices } : {}),
 					})
 				);
 			} else {
@@ -235,6 +279,8 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				);
 				console.log(`  ID: ${result.sessionId}`);
 				console.log(`  CWD: ${cwd}`);
+				if (controlMode !== undefined) console.log(`  Control mode: ${controlMode}`);
+				for (const notice of notices) console.log(`  ${notice}`);
 			}
 		} else {
 			return failCommand(result.error || 'Failed to create agent', options.json);

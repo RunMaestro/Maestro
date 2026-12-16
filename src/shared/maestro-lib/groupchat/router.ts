@@ -1481,6 +1481,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			sessionCustomModel: matchingSession?.customModel,
 			sessionCustomArgs: matchingSession?.customArgs,
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
+			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 			readOnlyMode: readOnly,
 		};
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
@@ -3467,6 +3468,7 @@ Review the agent responses above. Either:
 		// Staged workflows
 		getWorkflowRun: (groupChatId: string) => workflows.get(groupChatId),
 		cancelWorkflow,
+		dismissWorkflow: (groupChatId: string) => workflows.dismiss(groupChatId),
 		forgetWorkflow: (groupChatId: string) => workflows.forget(groupChatId),
 		noteWorkflowParticipantRemoved,
 	};

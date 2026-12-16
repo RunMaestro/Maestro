@@ -109,6 +109,11 @@ export function cancelWorkflow(
 	return engine.cancelWorkflow(groupChatId, reason);
 }
 
+/** Hide a chat's finished workflow banner. Null when it holds no finished run. */
+export function dismissWorkflow(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+	return engine.dismissWorkflow(groupChatId);
+}
+
 /** Forget a chat's workflow run: the chat was deleted or archived. */
 export function forgetWorkflow(groupChatId: string): Promise<void> {
 	return engine.forgetWorkflow(groupChatId);

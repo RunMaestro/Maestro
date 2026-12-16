@@ -40,11 +40,18 @@ import {
 	type CueSusFactorFailMode,
 	type CueWaiverRecord,
 	type CueWaiverScope,
+	isUntrustedExternalTrigger,
 } from '../../../shared/cue/policy-contracts';
 import {
+	CUE_CHAIN_DEPTH_BOUNDS,
 	CUE_CHAIN_RUNS_BOUNDS,
 	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_HEARTBEAT_INTERVAL_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
 	CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
+	CUE_POLL_INTERVAL_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_TIER3_MIN_REASON_LENGTH,
 	DEFAULT_CUE_BOUNDARY_PRESET,
 	formatCueConfirmPhrase,
@@ -79,11 +86,10 @@ import {
 import { CUE_POLICY_AUDIT_KEY_PREFIX, CuePolicyError } from './cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from './cue-policy-receipt-store';
 import { CueWaiverStore, type CueWaiverListFilter } from './cue-waiver-store';
+import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from './cue-runtime-guards';
 
-const EXTERNAL_TRIGGER_PREFIXES = ['github.', 'webhook.', 'plugin.'] as const;
 const SUB_NAME_SAFE_REGEX = /^[^:\r\n\u0000-\u001f\u007f]{1,128}$/;
 const BROAD_WATCH_GLOBS = new Set(['*', '**', '**/*', './*', './**', './**/*']);
-const DEFAULT_SELF_EDIT_COOLDOWN_MS = 3_000;
 const MIN_WEBHOOK_SECRET_LENGTH = 16;
 
 /** Subscription shape accepted by CP1 evaluation and canonical hashing. */
@@ -274,10 +280,6 @@ export interface CuePolicyServiceOptions {
 
 function sha256Hex(data: string | Buffer): string {
 	return createHash('sha256').update(data).digest('hex');
-}
-
-function isExternalTriggerEvent(event: string): boolean {
-	return EXTERNAL_TRIGGER_PREFIXES.some((prefix) => event.startsWith(prefix));
 }
 
 function hasLexicalTraversalOrAbsolute(rawPath: string): boolean {
@@ -1606,7 +1608,10 @@ export class CuePolicyService {
 		const settingsBoundedNumericRules: BoundedNumericRuleSpec[] = [
 			settingsRule('max_concurrent', {
 				policyId: 'cue.guard.max-concurrent',
-				composedBounds: { defaultMin: 1, defaultMax: 16 },
+				composedBounds: {
+					defaultMin: CUE_MAX_CONCURRENT_BOUNDS.minAllowed,
+					defaultMax: CUE_MAX_CONCURRENT_BOUNDS.maxAllowed,
+				},
 				hardSafeFix: (minAllowed, maxAllowed) =>
 					settingsSafeFix(
 						'max_concurrent',
@@ -1659,7 +1664,10 @@ export class CuePolicyService {
 			}),
 			settingsRule('queue_size', {
 				policyId: 'cue.guard.queue-size',
-				composedBounds: { defaultMin: 0, defaultMax: 5_000 },
+				composedBounds: {
+					defaultMin: CUE_QUEUE_SIZE_BOUNDS.minAllowed,
+					defaultMax: CUE_QUEUE_SIZE_BOUNDS.maxAllowed,
+				},
 				hardSafeFix: () => settingsSafeFix('queue_size', 512, 'Reset queue_size to 512'),
 				hardBlastRadiusSummary: (v) => `Persisted queue size ${v}.`,
 				softBranches: [
@@ -1680,7 +1688,10 @@ export class CuePolicyService {
 			}),
 			settingsRule('max_chain_depth', {
 				policyId: 'cue.guard.chain-depth',
-				composedBounds: { defaultMin: 1, defaultMax: 15 },
+				composedBounds: {
+					defaultMin: CUE_CHAIN_DEPTH_BOUNDS.minAllowed,
+					defaultMax: CUE_CHAIN_DEPTH_BOUNDS.maxAllowed,
+				},
 				hardSafeFix: () => settingsSafeFix('max_chain_depth', presetConfig.max_chain_depth),
 				hardBlastRadiusSummary: (v) => `Allows chain depth up to ${v} hops.`,
 				softBranches: [
@@ -1723,7 +1734,10 @@ export class CuePolicyService {
 			}),
 			settingsRule('timeout_minutes', {
 				policyId: 'cue.guard.timeout-minutes',
-				composedBounds: { defaultMin: 1, defaultMax: 480 },
+				composedBounds: {
+					defaultMin: CUE_TIMEOUT_MINUTES_BOUNDS.minAllowed,
+					defaultMax: CUE_TIMEOUT_MINUTES_BOUNDS.maxAllowed,
+				},
 				hardSafeFix: () => settingsSafeFix('timeout_minutes', 30),
 				hardBlastRadiusSummary: (v) => `Per-run timeout set to ${v} minutes.`,
 				softBranches: [
@@ -1917,7 +1931,7 @@ export class CuePolicyService {
 			const subName = sub.name ?? '';
 			const subSessionId = isNonEmptyTarget(sub.agent_id) ? sub.agent_id : undefined;
 			const nodeKey = sub.target_node_key ?? subName;
-			const external = isExternalTriggerEvent(sub.event ?? '');
+			const external = isUntrustedExternalTrigger(sub.event ?? '');
 			const affectedAgents = [
 				...(sub.agent_id ? [sub.agent_id] : []),
 				...(Array.isArray(sub.fan_out) ? sub.fan_out : []),
@@ -2123,7 +2137,10 @@ export class CuePolicyService {
 					value: sub.interval_minutes,
 					fieldPath: 'interval_minutes',
 					line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
-					composedBounds: { defaultMin: 0.25, defaultMax: 10_080 },
+					composedBounds: {
+						defaultMin: CUE_HEARTBEAT_INTERVAL_BOUNDS.minAllowed,
+						defaultMax: CUE_HEARTBEAT_INTERVAL_BOUNDS.maxAllowed,
+					},
 					hardLimitKind: 'min',
 					hardSafeFix: () => ({
 						label: 'Set interval_minutes to 5',
@@ -2166,7 +2183,10 @@ export class CuePolicyService {
 					value: sub.poll_minutes,
 					fieldPath: 'poll_minutes',
 					line: lookupSubLine(lineIndex, subName, 'poll_minutes'),
-					composedBounds: { defaultMin: 1, defaultMax: 1_440 },
+					composedBounds: {
+						defaultMin: CUE_POLL_INTERVAL_BOUNDS.minAllowed,
+						defaultMax: CUE_POLL_INTERVAL_BOUNDS.maxAllowed,
+					},
 					hardLimitKind: 'min',
 					hardSafeFix: () => ({ label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } }),
 					hardBlastRadiusSummary: (v) => `Polls GitHub API every ${v} minutes.`,
@@ -2371,19 +2391,21 @@ export class CuePolicyService {
 							sub.allow_self_retrigger === true
 								? `Subscription "${subName}" enables allow_self_retrigger on file.changed, risking infinite edit loops.`
 								: lowCooldown
-									? `Subscription "${subName}" lowers self_edit_cooldown_ms (${sub.self_edit_cooldown_ms}ms) below 3000ms.`
+									? `Subscription "${subName}" lowers self_edit_cooldown_ms (${sub.self_edit_cooldown_ms}ms) below ${DEFAULT_SELF_EDIT_COOLDOWN_MS}ms.`
 									: `Subscription "${subName}" combines broad watch glob "${sub.watch}" with empty watch_ignore.`,
 						currentValue: sub.allow_self_retrigger ?? sub.self_edit_cooldown_ms ?? sub.watch,
 						safeFix: {
-							label: 'Disable allow_self_retrigger and restore 3000ms cooldown',
-							patch: { allow_self_retrigger: false, self_edit_cooldown_ms: 3000 },
+							label: `Disable allow_self_retrigger and restore the ${DEFAULT_SELF_EDIT_COOLDOWN_MS}ms cooldown`,
+							patch: {
+								allow_self_retrigger: false,
+								self_edit_cooldown_ms: DEFAULT_SELF_EDIT_COOLDOWN_MS,
+							},
 						},
 						blastRadius: {
 							summary: 'Agent file writes can re-trigger the file.changed watcher continuously.',
 							triggerSource: 'file.changed',
 						},
-						remediationSummary:
-							'Keep self-edit suppression enabled with >= 3000ms cooldown and default ignores, or grant a Tier 2 waiver.',
+						remediationSummary: `Keep self-edit suppression enabled with >= ${DEFAULT_SELF_EDIT_COOLDOWN_MS}ms cooldown and default ignores, or grant a Tier 2 waiver.`,
 					});
 				}
 			}

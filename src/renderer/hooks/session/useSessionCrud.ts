@@ -38,6 +38,10 @@ import { getAgentDisplayName, getPermissionModeLabel } from '../../../shared/age
 import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 import { archiveConversation, deleteConversationRecord } from '../../services/studioProviderSwitch';
+import {
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 // ============================================================================
 // Dependencies interface
@@ -95,7 +99,9 @@ export interface UseSessionCrudReturn {
 		codexTransport?: CodexTransport,
 		harnessControlMode?: HarnessControlMode,
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
-		permissionMode?: AITab['permissionMode']
+		permissionMode?: AITab['permissionMode'],
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -194,7 +200,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Codex only: which transport chat turns use. `undefined` means `exec`. */
 			codexTransport?: CodexTransport,
 			harnessControlMode?: HarnessControlMode,
-			permissionMode?: AITab['permissionMode']
+			permissionMode?: AITab['permissionMode'],
+			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -301,6 +309,11 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// means the default (app-server), so `exec` must not be dropped here.
 					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
+					// Codex only, and only a real program: anything else is Off.
+					cyberAccessProgram:
+						agentId === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+							? cyberAccessProgram
+							: undefined,
 					claudeInteractive: newAgentClaudeInteractive(agentId),
 				};
 				if (permissionMode !== undefined) {

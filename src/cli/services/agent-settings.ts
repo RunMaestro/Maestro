@@ -8,6 +8,10 @@
 import type { SessionInfo } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
+import {
+	resolveHarnessControlMode,
+	supportsNativeControl,
+} from '../../shared/maestro-lib/providers/native-control';
 
 export function readAgentSessionSettings(agent: SessionInfo) {
 	// Resolve the Claude token source to the friendly tri-state (api | tui via
@@ -29,6 +33,9 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		customEnvVars: agent.customEnvVars ?? null,
 		customModel: agent.customModel ?? null,
 		customEffort: agent.customEffort ?? null,
+		// Codex Cyber Access Program (Daybreak): `null` = Codex default, the agent's
+		// config.toml decides. Set with `update-agent --cyber-access-program`.
+		cyberAccessProgram: agent.cyberAccessProgram ?? null,
 		customContextWindow: agent.customContextWindow ?? null,
 		// Claude token source: friendly tri-state plus the raw stored pair.
 		tokenSource: agent.toolType === 'claude-code' ? tokenSource : null,
@@ -39,6 +46,11 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		// reads, plus the raw stored field. Null for non-Codex agents.
 		codexTransport: agent.toolType === 'codex' ? resolveCodexTransport(agent) : null,
 		codexTransportStored: agent.codexTransport ?? null,
+		// Control Mode (current | native) as the spawner resolves it. Null for a
+		// provider without native control, where Edit Agent does not offer it.
+		harnessControlMode: supportsNativeControl(agent.toolType)
+			? resolveHarnessControlMode(agent)
+			: null,
 		// Full SSH execution config so onboarding/verification can confirm the
 		// agent's remote, working-dir override, and history-sync state without
 		// reading raw store files.
@@ -70,6 +82,11 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	},
 	customModel: { description: 'Model override for this agent.', type: 'string' },
 	customEffort: { description: 'Reasoning effort override for this agent.', type: 'string' },
+	cyberAccessProgram: {
+		description:
+			'Codex Cyber Access Program (standard, daybreak_blue, daybreak_red); null = Codex default. Codex only.',
+		type: 'string',
+	},
 	customContextWindow: { description: 'Context window size in tokens.', type: 'number' },
 	tokenSource: {
 		description: 'Resolved Claude token source (api, interactive, dynamic). Claude Code only.',
@@ -84,6 +101,11 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	},
 	codexTransportStored: {
 		description: 'Stored Codex transport opt-in; unset means exec.',
+		type: 'string',
+	},
+	harnessControlMode: {
+		description:
+			'Control Mode (current, native). Only for providers with native control; current is the default.',
 		type: 'string',
 	},
 	sessionSshRemoteConfig: { description: 'SSH remote execution config.', type: 'object' },

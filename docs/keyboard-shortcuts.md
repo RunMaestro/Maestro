@@ -32,7 +32,7 @@ Tips and gotchas:
 
 [Quick Chat](./quick-chat) has its own system-wide hotkey, `Opt+Space` on macOS and `Alt+Space` on Windows and Linux by default. It opens a small floating chat window from any app, brings it to the front if it is behind another window, and closes it if it is in front. Change or clear it in **Settings -> Plugins -> Quick Chat -> Settings**.
 
-Inside the Quick Chat window: `Enter` sends, `Shift+Enter` adds a line, `Cmd+N` / `Ctrl+N` starts a new chat, `Cmd+O` / `Ctrl+O` opens the agent picker, `Cmd+T` / `Ctrl+T` opens the tab picker (where the next message goes), `Cmd+Y` / `Ctrl+Y` opens the recent chats to bring one back, `Cmd+S` / `Ctrl+S` keeps the chat as a tab (or makes it temporary again), `Cmd+P` / `Ctrl+P` pins the window on top (or unpins it), `Cmd+Shift+K` / `Ctrl+Shift+K` cycles the agent's thinking (hidden, shown while it works, kept), `Cmd+Shift+T` / `Ctrl+Shift+T` opens the chat as a tab in Maestro, `Cmd+=` / `Cmd+-` / `Cmd+0` (`Ctrl` off macOS) make the conversation text bigger, smaller, or back to normal, `Esc` closes the window (or, with the picker open, just the picker), `Cmd+W` / `Ctrl+W` closes the window even with the picker open, and ``Cmd+` `` / ``Cmd+Shift+` `` (macOS) switch between Quick Chat and the Maestro windows, leaving Quick Chat up. The [show Maestro hotkey](#system-wide-hotkey-summon-maestro) also closes Quick Chat on its way to the Maestro window.
+Inside the Quick Chat window: `Enter` sends, `Shift+Enter` adds a line, `Cmd+N` / `Ctrl+N` starts a new chat, `Cmd+O` / `Ctrl+O` opens the agent picker, `Cmd+T` / `Ctrl+T` opens the tab picker (where the next message goes), `Cmd+Y` / `Ctrl+Y` opens the recent chats to bring one back, `Cmd+S` / `Ctrl+S` keeps the chat as a tab (or makes it temporary again), `Cmd+P` / `Ctrl+P` pins the window on top (or unpins it), `Cmd+Shift+K` / `Ctrl+Shift+K` cycles the agent's thinking (hidden, shown while it works, kept), `Cmd+Shift+T` / `Ctrl+Shift+T` opens the chat as a tab in Maestro, `Cmd+=` / `Cmd+-` / `Cmd+0` (`Ctrl` off macOS) make the conversation text bigger, smaller, or back to normal, `Cmd+Shift+J` / `Ctrl+Shift+J` (your Jump to Bottom binding) jumps back to the latest message, `Esc` closes the window (or, with the picker open, just the picker), `Cmd+W` / `Ctrl+W` closes the window even with the picker open, and ``Cmd+` `` / ``Cmd+Shift+` `` (macOS) switch between Quick Chat and the Maestro windows, leaving Quick Chat up. The [show Maestro hotkey](#system-wide-hotkey-summon-maestro) also closes Quick Chat on its way to the Maestro window.
 
 The two system-wide hotkeys cannot share a combo. If you set one to the other's combo, the second registration fails and Maestro tells you.
 
@@ -74,6 +74,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Maestro Symphony              | `Opt+Cmd+Y`             | `Alt+Ctrl+Y`              |
 | Director's Notes              | `Cmd+Shift+O`           | `Ctrl+Shift+O`            |
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
+| Maestro Cue Safety            | `Opt+Cmd+Shift+S`       | `Alt+Ctrl+Shift+S`        |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
 | Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
@@ -101,6 +102,16 @@ When [Maestro Crew](./crew) is enabled in **Settings > Plugins**, `Ctrl+Cmd+C`
 (`Cmd+C` / `Ctrl+C`); **Crew: Open Team Dossiers** and **Crew: Dock / Float Live
 Stage** ship unbound and can be bound in **Settings > Shortcuts** or invoked
 from Quick Actions (`Cmd+K` / `Ctrl+K`).
+
+When [Native Workbench](./native-workbench) is enabled, these shortcuts open its
+surfaces:
+
+| Action                    | macOS             | Windows/Linux      |
+| ------------------------- | ----------------- | ------------------ |
+| Background Jobs & Workers | `Opt+Cmd+Shift+J` | `Alt+Ctrl+Shift+J` |
+| Roles, Modes & Agents     | `Opt+Cmd+Shift+M` | `Alt+Ctrl+Shift+M` |
+| Session Tree              | `Opt+Cmd+Shift+B` | `Alt+Ctrl+Shift+B` |
+| New Scratchpad Thread     | `Opt+Cmd+N`       | `Alt+Ctrl+N`       |
 
 ## Panel Shortcuts
 
@@ -131,7 +142,10 @@ filter, in place of their usual meanings.
 
 `Cmd+E` does not touch the chat. To switch the chat between formatted markdown
 and plain text, click the eye / page icon on any message, or bind **Toggle Chat
-Plain Text / Formatted** in Settings > Shortcuts.
+Plain Text / Formatted** in Settings > Shortcuts. In the command palette,
+**Toggle Edit/Preview** switches the chat when no file tab is active. The
+setting covers every chat at once, and each switch shows a short notice that
+names the new state and how to switch back.
 
 **Git: Pull**, **Git: Push**, **Git: Change Branch**, and **Git: Create Pull Request** ship
 unbound. They run against the active agent's repository, exactly as the branch
@@ -148,6 +162,29 @@ asking, and the on-disk-change banner is where that question belongs. Plain
 `Cmd+R` is reserved: Maestro blocks it so the window can never reload out from
 under a running agent.
 
+## Editing Several Matches at Once
+
+These work in every text box in Maestro: the message box, Group Chat, the
+Prompt Composer, Auto Run and Memory documents, the File Preview editor, and
+every field in Settings, Cue, and the wizards.
+
+| Action                               | macOS            | Windows/Linux    |
+| ------------------------------------ | ---------------- | ---------------- |
+| Select the word, then the next match | `Cmd+D`          | `Ctrl+D`         |
+| Select the previous match            | `Cmd+Shift+D`    | `Ctrl+Shift+D`   |
+| Move every cursor                    | `Left` / `Right` | `Left` / `Right` |
+| Back to one selection                | `Esc`            | `Esc`            |
+
+Double-click a word (or press `Cmd+D` with the caret in it), press `Cmd+D` for
+each next match you want, then type: every selected match changes at once, and
+one `Cmd+Z` undoes the whole edit. Backspace, Delete, paste, and cut act on
+every match too, and copying puts one match per line on the clipboard. A
+selection that is exactly one word matches whole words only.
+
+`Cmd+Shift+D` selects the previous match only while text is selected. With a
+bare caret it stays **Git: View Diff**. Clicking, `Up` / `Down`, or `Cmd+A`
+goes back to a single selection.
+
 ## File Editor
 
 These work while the File Preview editor (`Cmd+E` on a file) has focus. See
@@ -160,6 +197,7 @@ These work while the File Preview editor (`Cmd+E` on a file) has focus. See
 | Open completion list           | `Ctrl+Space`                     | `Ctrl+Space`                      |
 | Toggle comment                 | `Cmd+/`                          | `Ctrl+/`                          |
 | Add cursor at next occurrence  | `Cmd+D`                          | `Ctrl+D`                          |
+| Add cursor at previous match   | `Cmd+Shift+D` (text selected)    | `Ctrl+Shift+D` (text selected)    |
 | Add a cursor                   | `Opt+Click`                      | `Alt+Click`                       |
 | Column (rectangular) selection | `Shift+Opt+Drag`                 | `Shift+Alt+Drag`                  |
 | Back to one cursor             | `Esc`                            | `Esc`                             |
@@ -281,6 +319,14 @@ If you scroll the tab strip away while the tab header still holds focus, the nex
 In a group chat there are no AI tabs, so `Cmd+Shift+[` / `Cmd+Shift+]` walk the
 Right Bar instead, switching between the Participants and History panels. The Right
 Bar opens if it was closed.
+
+Any window with its own row of tabs takes `Cmd+Shift+[` / `Cmd+Shift+]` for those tabs
+while it is open: Settings, Maestro Cue, the Usage Dashboard, Director's Notes, Symphony,
+the Playbook Exchange, Auto Run (Spec or Goal), the Execution Queue and Draft Messages
+(Current Agent or All Agents), the Tab Switcher, Git Log (List or Graph), Git Diff (one
+file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
+pills), and the wizard's document review. When one of these opens on top of another,
+the one on top takes the keys.
 
 Inside the **Change Model and Effort** console, `Cmd+R` / `Ctrl+R` re-reads the model list, so a model you just installed shows up without leaving the console. See [Changing a Tab's Model and Effort](./general-usage#changing-a-tabs-model-and-effort).
 
@@ -556,6 +602,15 @@ The field list is focused on open, so these work without clicking first.
 | Focus the filter     | `/`                   | `/`                   |
 | Leave the filter     | `Enter`               | `Enter`               |
 | Close row detail     | `Esc`                 | `Esc`                 |
+
+### SQLite Query
+
+Available in the SQL editor of a SQLite database preview. See
+[SQLite Viewer](./sqlite-viewer).
+
+| Action        | macOS       | Windows/Linux |
+| ------------- | ----------- | ------------- |
+| Run the query | `Cmd+Enter` | `Ctrl+Enter`  |
 
 ### SQLite Cell Editor
 

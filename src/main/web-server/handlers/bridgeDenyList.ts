@@ -12,6 +12,8 @@ const METHODS: Record<string, string> = {
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
+	// Read-only: what a bug report says about the host (version, commit, OS).
+	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -67,7 +69,7 @@ const METHODS: Record<string, string> = {
 	images: 'resolve',
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
-	leaderboard: 'get getInstallationId getLongestRuns',
+	leaderboard: 'get getInstallationId getLongestRuns getStanding',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -89,13 +91,13 @@ const METHODS: Record<string, string> = {
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	sessions:
-		'getActiveSessionId getAll getBootstrap getDeferredContent setActiveSessionId setAll setMany',
+		'getActiveSessionId getAll getBootstrap getDeferredContent getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'cancelQuery checkIntegrity close countRows deleteRow disableEditing enableEditing insertRow listObjects open readColumns readObjectStats readRows readSchema readSummary runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
 		'deleteConfig getConfigs getDefaultId getSshConfigHosts saveConfig setDefaultId test',
 	stats:
@@ -147,6 +149,8 @@ const EVENTS: Record<string, string> = {
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
+	// The SQLite viewer's Log refreshes when any client or the CLI writes.
+	sqlite: 'statementLogged',
 	stats: 'updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',

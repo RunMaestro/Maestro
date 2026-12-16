@@ -25,12 +25,46 @@ class TailscaleDiscoveryError extends Error {
 	}
 }
 
-function commandError(error: unknown, stderr: string, signal: AbortSignal): Error {
+function isTimeoutAbort(signal: AbortSignal): boolean {
+	if (!signal.aborted) return false;
+	const reason = signal.reason;
+	return (
+		typeof reason === 'object' &&
+		reason !== null &&
+		'name' in reason &&
+		(reason as { name?: unknown }).name === 'TimeoutError'
+	);
+}
+
+function isExecTimeout(error: unknown): boolean {
+	return (
+		!!error &&
+		typeof error === 'object' &&
+		'killed' in error &&
+		(error as { killed?: unknown }).killed === true
+	);
+}
+
+function commandError(error: unknown, stderr: string, stdout: string, signal: AbortSignal): Error {
+	if (isTimeoutAbort(signal)) {
+		return new TailscaleDiscoveryError(
+			'unavailable',
+			'Tailscale did not respond in time.',
+			'ETIMEDOUT'
+		);
+	}
 	if (signal.aborted) return new TailscaleDiscoveryError('stopped', 'Tailscale discovery stopped');
 	const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 	const message = error instanceof Error ? error.message : '';
+	if (code === 'ETIMEDOUT' || isExecTimeout(error)) {
+		return new TailscaleDiscoveryError(
+			'unavailable',
+			'Tailscale did not respond in time.',
+			'ETIMEDOUT'
+		);
+	}
 	// Inspect only to classify; never expose daemon output, paths or credentials.
-	const diagnostic = stderr + '\n' + message;
+	const diagnostic = stderr + '\n' + stdout + '\n' + message;
 	if (
 		code === 'EACCES' ||
 		code === 'EPERM' ||
@@ -54,7 +88,7 @@ function commandError(error: unknown, stderr: string, signal: AbortSignal): Erro
 			'Tailscale service discovery is unavailable; use an invitation or manual connection'
 		);
 	if (
-		/not logged in|logged out|needslogin|login required|not running|failed to connect to local|cannot connect|connection refused|no netmap/i.test(
+		/not logged in|logged out|needslogin|login required|not running|tailscale is stopped|failed to connect to local|cannot connect|connection refused|no netmap/i.test(
 			diagnostic
 		)
 	)
@@ -68,22 +102,45 @@ function commandError(error: unknown, stderr: string, signal: AbortSignal): Erro
 	);
 }
 
+function buildTailscaleEnv(executable: string): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		TERM: process.env.TERM?.trim() || 'dumb',
+		...(process.platform === 'darwin' ? { TAILSCALE_BE_CLI: '1' } : {}),
+	};
+	if (process.platform === 'darwin' && executable === 'tailscale') {
+		const parts = (env.PATH || '').split(':').filter(Boolean);
+		for (const extra of ['/opt/homebrew/bin', '/usr/local/bin']) {
+			if (!parts.includes(extra)) parts.push(extra);
+		}
+		env.PATH = parts.join(':');
+	}
+	return env;
+}
+
 /** Existing CLI owns platform-specific daemon IPC/auth; no configuration or credential reads. */
 function readCommand(args: string[], signal: AbortSignal): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
+	const executable = tailscaleExecutable();
 	try {
 		execFile(
-			tailscaleExecutable(),
+			executable,
 			args,
-			{ signal, timeout: 5000, maxBuffer: TAILSCALE_MAX_BYTES, windowsHide: true },
+			{
+				signal,
+				timeout: 5000,
+				maxBuffer: TAILSCALE_MAX_BYTES,
+				windowsHide: true,
+				env: buildTailscaleEnv(executable),
+			},
 			(error, stdout, stderr) => {
-				if (error) reject(commandError(error, stderr, signal));
-				else if (signal.aborted) reject(commandError(undefined, '', signal));
+				if (error) reject(commandError(error, stderr, stdout, signal));
+				else if (signal.aborted) reject(commandError(undefined, '', '', signal));
 				else resolve(stdout);
 			}
 		);
 	} catch (error) {
-		reject(commandError(error, '', signal));
+		reject(commandError(error, '', '', signal));
 	}
 	return promise;
 }
@@ -142,7 +199,8 @@ export function tailscaleCandidates(
 	now = Date.now()
 ): Candidate[] {
 	const status = runningStatus(statusJson);
-	const services = parseDiscoveryJson(servicesJson);
+	const parsedServices = parseDiscoveryJson(servicesJson);
+	const services = parsedServices === null ? [] : parsedServices;
 	if (!Array.isArray(services))
 		throw new TailscaleDiscoveryError(
 			'unavailable',

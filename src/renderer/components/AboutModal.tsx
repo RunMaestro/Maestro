@@ -1,23 +1,27 @@
-import { useRef, useCallback, useState } from 'react';
-import { X, ExternalLink, Github, Trophy, Check } from 'lucide-react';
+import { useRef, useCallback, useMemo } from 'react';
+import { ExternalLink, Github, Trophy, Check } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { AchievementCard } from './AchievementCard';
-import { Modal } from './ui/Modal';
+import { theatreTimelineHeight } from './AchievementCard/utils/badgeHistory';
+import { TheatreModal } from './ui/TheatreModal';
+import { TheatreButton } from './ui/TheatreButton';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { MAESTRO_LINKS } from './ui/MaestroLinks';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
-import { GiltFrameBorder } from './ui/GiltFrame';
 import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { AboutHero } from './About/AboutHero';
 import { AboutStatsTicket } from './About/AboutStatsTicket';
-import { ABOUT_FRAME_THICKNESS, ABOUT_WIDTH, aboutDefaultSize } from './About/aboutSize';
-import { getViewportSize } from '../utils/modalSizing';
-import { useEventListener } from '../hooks/utils/useEventListener';
+import { ABOUT_WIDTH } from './About/aboutSize';
+import { ABOUT_STACK_PADDING } from './About/aboutLayout';
+import { useAboutLayout } from './About/useAboutLayout';
+import { LeaderboardStandingStrip } from './About/LeaderboardStandingStrip';
+import { longestRunRankLabel } from './About/leaderboardStandingCells';
+import { useLeaderboardStanding } from './About/useLeaderboardStanding';
 import './About/AboutTheatre.css';
 
 interface AboutModalProps {
@@ -61,126 +65,128 @@ export function AboutModal({
 		onCloseRef.current();
 	}, []);
 
-	// The default height follows the window, so the card keeps filling the
-	// screen as the window is resized. A size the user dragged to still wins.
-	const [defaultSize, setDefaultSize] = useState(() => aboutDefaultSize(getViewportSize()));
-	useEventListener('resize', () => {
-		const next = aboutDefaultSize(getViewportSize());
-		setDefaultSize((current) =>
-			current.width === next.width && current.height === next.height ? current : next
-		);
-	});
-
-	const gold = THEATRE_COLORS.goldBright;
-
-	// The velvet bar: the Maestro house links, the title, and the close X, in gilt.
-	const customHeader = (
-		<div className="about-bar">
-			<div className="flex items-center gap-1">
-				{MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
-					<HoverTooltip key={id} label={description} theme={theme}>
-						<GhostIconButton
-							onClick={() => openUrl(buildMaestroUrl(url))}
-							ariaLabel={title}
-							color={gold}
-						>
-							<Icon className="w-4 h-4" />
-						</GhostIconButton>
-					</HoverTooltip>
-				))}
-			</div>
-			<h2 className="about-mono about-bar-title">About Maestro</h2>
-			<GhostIconButton onClick={onClose} color={gold} ariaLabel="Close modal">
-				<X className="w-4 h-4" />
-			</GhostIconButton>
-		</div>
+	// The room under the cap goes to the medallion, then to the timeline.
+	const bodyRef = useRef<HTMLDivElement>(null);
+	const stackRef = useRef<HTMLDivElement>(null);
+	const cardRef = useRef<HTMLDivElement>(null);
+	const timelineHeight = useMemo(
+		() => theatreTimelineHeight(autoRunStats.badgeHistory),
+		[autoRunStats.badgeHistory]
 	);
+	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, cardRef, timelineHeight);
+	const { standing, loading: standingLoading } = useLeaderboardStanding(leaderboardRegistration);
+
+	// The velvet bar leads with the Maestro house links, in gilt.
+	const houseLinks = MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
+		<HoverTooltip key={id} label={description} theme={theme}>
+			<GhostIconButton
+				onClick={() => openUrl(buildMaestroUrl(url))}
+				ariaLabel={title}
+				color={THEATRE_COLORS.goldBright}
+			>
+				<Icon className="w-4 h-4" />
+			</GhostIconButton>
+		</HoverTooltip>
+	));
 
 	return (
-		<Modal
+		<TheatreModal
 			theme={theme}
 			title="About Maestro"
 			priority={MODAL_PRIORITIES.ABOUT}
 			onClose={handleEscape}
+			onCloseButton={onClose}
 			width={ABOUT_WIDTH}
-			defaultSize={defaultSize}
-			customHeader={customHeader}
-			showHeader={true}
+			barLeading={houseLinks}
+			cardRef={cardRef}
 			// A new key for the theatre layout: a size saved for the earlier,
 			// shorter cards would cut the ticket off behind a scrollbar.
 			resizeKey="about-theatre"
-			frame={
-				<GiltFrameBorder placement="outside" thickness={ABOUT_FRAME_THICKNESS} fitToViewport />
-			}
-			contentClassName="overflow-y-auto flex-1 min-h-0"
+			// The scrolling happens in `.about-body`, which the layout measures.
+			contentClassName="flex flex-col flex-1 min-h-0"
 			// Below these the achievement tiles and the two-column ticket start
 			// wrapping into an unreadable mess, so they are the floor.
 			minSize={{ width: 480, height: 440 }}
 		>
-			<AboutHero />
-
-			<div className="p-3.5 space-y-3">
-				<AchievementCard
-					variant="theatre"
-					theme={theme}
-					autoRunStats={autoRunStats}
-					globalStats={globalStats}
-					usageStats={usageStats}
-					handsOnTimeMs={handsOnTimeMs}
-					leaderboardRegistration={leaderboardRegistration}
-					onEscapeWithBadgeOpen={(handler) => {
-						badgeEscapeHandlerRef.current = handler;
-					}}
-				/>
-
-				<AboutStatsTicket
-					globalStats={globalStats}
-					loading={loading}
-					isComplete={isStatsComplete}
-					handsOnTimeMs={handsOnTimeMs}
-				/>
+			<div ref={bodyRef} className="about-body">
+				<AboutHero medallion={layout.medallion} />
 
 				<div
-					className={`grid ${onOpenLeaderboardRegistration ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}
+					ref={stackRef}
+					className="about-stack space-y-3"
+					style={{ padding: ABOUT_STACK_PADDING }}
 				>
-					<button
-						type="button"
-						onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
-						className="about-btn about-btn--velvet"
-						data-testid="about-github"
+					<AchievementCard
+						variant="theatre"
+						portraitSize={layout.medallion}
+						timelineOpen={layout.timelineOpen}
+						onToggleTimeline={toggleTimeline}
+						theme={theme}
+						autoRunStats={autoRunStats}
+						globalStats={globalStats}
+						usageStats={usageStats}
+						handsOnTimeMs={handsOnTimeMs}
+						leaderboardRegistration={leaderboardRegistration}
+						longestRunNote={longestRunRankLabel(standing?.longestRun)}
+						afterStats={
+							<LeaderboardStandingStrip
+								theme={theme}
+								standing={standing}
+								loading={standingLoading}
+							/>
+						}
+						onEscapeWithBadgeOpen={(handler) => {
+							badgeEscapeHandlerRef.current = handler;
+						}}
+					/>
+
+					<AboutStatsTicket
+						globalStats={globalStats}
+						loading={loading}
+						isComplete={isStatsComplete}
+						handsOnTimeMs={handsOnTimeMs}
+					/>
+
+					<div
+						className={`grid ${onOpenLeaderboardRegistration ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}
 					>
-						<Github className="w-4 h-4" />
-						GitHub
-						<ExternalLink className="w-3.5 h-3.5 opacity-70" />
-					</button>
-
-					{onOpenLeaderboardRegistration && (
-						<button
-							type="button"
-							onClick={onOpenLeaderboardRegistration}
-							className="about-btn about-btn--gold"
-							data-testid="about-leaderboard"
-							data-registered={isLeaderboardRegistered ? 'true' : undefined}
+						<TheatreButton
+							tone="velvet"
+							onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
+							data-testid="about-github"
 						>
-							<Trophy className="w-4 h-4" />
-							{isLeaderboardRegistered ? 'Leaderboard' : 'Join Leaderboard'}
-							{isLeaderboardRegistered ? (
-								<Check className="w-4 h-4" aria-label="Registered" />
-							) : (
-								<ExternalLink className="w-3.5 h-3.5 opacity-70" />
-							)}
-						</button>
-					)}
-				</div>
+							<Github className="w-4 h-4" />
+							GitHub
+							<ExternalLink className="w-3.5 h-3.5 opacity-70" />
+						</TheatreButton>
 
-				{/* Origin: the line and the flags share one row */}
-				<div className="flex items-center justify-center gap-3 pb-0.5">
-					<span className="about-mono about-footer" style={{ color: theme.colors.textDim }}>
-						Born in Austin, TX
-					</span>
-					<MaestroFlags width={34} />
+						{onOpenLeaderboardRegistration && (
+							<TheatreButton
+								tone="gold"
+								onClick={onOpenLeaderboardRegistration}
+								data-testid="about-leaderboard"
+								data-registered={isLeaderboardRegistered ? 'true' : undefined}
+							>
+								<Trophy className="w-4 h-4" />
+								{isLeaderboardRegistered ? 'Leaderboard' : 'Join Leaderboard'}
+								{isLeaderboardRegistered ? (
+									<Check className="w-4 h-4" aria-label="Registered" />
+								) : (
+									<ExternalLink className="w-3.5 h-3.5 opacity-70" />
+								)}
+							</TheatreButton>
+						)}
+					</div>
+
+					{/* Origin: the line and the flags share one row */}
+					<div className="flex items-center justify-center gap-3 pb-0.5">
+						<span className="theatre-mono about-footer" style={{ color: theme.colors.textDim }}>
+							Born in Austin, TX
+						</span>
+						<MaestroFlags width={34} />
+					</div>
 				</div>
 			</div>
-		</Modal>
+		</TheatreModal>
 	);
 }

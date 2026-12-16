@@ -460,6 +460,7 @@ describe('web handlers', () => {
 				url: 'http://localhost:8080',
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 

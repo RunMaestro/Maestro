@@ -32,6 +32,7 @@ export type {
 // Horizontal strip scrolling (edge affordances + wheel-to-horizontal)
 export { useHorizontalScroll } from './useHorizontalScroll';
 export type { HorizontalScrollState } from './useHorizontalScroll';
+export { useScrollMeasure } from './useScrollMeasure';
 
 // Live CSS-grid column count (for arrow navigation over a responsive grid)
 export { useGridColumnCount } from './useGridColumnCount';
@@ -47,7 +48,8 @@ export {
 	REVEAL_ACTIVE_ATTRIBUTE,
 } from './useRevealActiveItem';
 export type { RevealAlign, RevealAxis } from './useRevealActiveItem';
-export { useStickToBottom } from './useStickToBottom';
+export { useStickToBottom, useStickToBottomState } from './useStickToBottom';
+export type { StickToBottomOptions, StickToBottomState } from './useStickToBottom';
 
 // Edge auto-scroll while an HTML5 drag hovers a scrollable container
 export { useDragAutoScroll } from './useDragAutoScroll';

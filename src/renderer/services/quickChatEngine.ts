@@ -35,6 +35,7 @@ import {
 	type QuickChatCommandResult,
 	type QuickChatDailyRollover,
 	type QuickChatMessage,
+	type QuickChatDailyTabRef,
 	type QuickChatRoute,
 	type QuickChatNextTarget,
 	type QuickChatRecent,
@@ -97,7 +98,9 @@ import {
 	decideDailyRollover,
 	parseQuickChatDailyTabDay,
 	quickChatDailyTabName,
+	quickChatDailyTabNameForDay,
 	quickChatDay,
+	quickChatYesterday,
 	type DailyRolloverDecision,
 } from '../../shared/quickChatDaily';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
@@ -474,7 +477,8 @@ function nextTarget(session: Session | null): QuickChatNextTarget {
 	const choice = chat.choice;
 	if (choice?.kind === 'new' || choice?.kind === 'auto') return { kind: choice.kind };
 	const today = { kind: 'daily', name: quickChatDailyTabName(Date.now()) } as const;
-	if (choice?.kind === 'daily' || dailyDecision(chat, session)?.decision === 'roll') return today;
+	if (choice?.kind === 'daily') return { kind: 'daily', name: dailyChoiceTabName(choice) };
+	if (dailyDecision(chat, session)?.decision === 'roll') return today;
 	const tabId = choice?.kind === 'tab' ? choice.tabId : chat.homeTabId;
 	const tab = tabId ? session?.aiTabs.find((t) => t.id === tabId) : undefined;
 	if (!tab) {
@@ -494,6 +498,11 @@ function setTab(choice: QuickChatTabChoice): string | null {
 	if (!session) return 'No agent to chat with. Create an agent first.';
 	if (choice.kind === 'tab' && !choosableTabs(session).some((t) => t.id === choice.tabId)) {
 		return `No open tab ${choice.tabId} on ${session.name}`;
+	}
+	// Only today's tab is ever made; an earlier day's must still exist to go back to.
+	if (choice.kind === 'daily' && choice.day && choice.day !== quickChatDay(Date.now())) {
+		const name = dailyChoiceTabName(choice);
+		if (!hasDailyTab(session, name)) return `No tab ${name} on ${session.name}`;
 	}
 	// Any choice settles the new-day question: the user said where the chat goes.
 	if (isDailyMode()) chat.answeredDay = quickChatDay(Date.now());
@@ -600,9 +609,14 @@ function turnView(
 	}
 	turn.started = true;
 	const next = tab.logs.findIndex((log, index) => index > card && log.source === 'user');
+	// A host turn's message is drawn here at send (`sentToHost`), before the host
+	// reports its tab busy. Until the host's own copy replaces it, the turn runs.
+	const awaitingHost =
+		!!turn.host && !!tab.logs[card].sentToHost && Date.now() - turn.host.since < HOST_CARD_GRACE_MS;
 	// Still its turn only while nothing was sent to the tab after it. An Agent
 	// Resilience retry counting down reads idle, but the turn will run again.
-	const running = next === -1 && (tab.state === 'busy' || hasPendingRetry(session.id, tab.id));
+	const running =
+		next === -1 && (tab.state === 'busy' || awaitingHost || hasPendingRetry(session.id, tab.id));
 	turn.reply = logsToQuickChatMessages(tab.logs.slice(card + 1, next === -1 ? undefined : next), {
 		thinking: thinkingMode(),
 		running,
@@ -678,6 +692,7 @@ export function buildQuickChatSnapshot(error: string | null = null): QuickChatSn
 		persistent: isPersistent(),
 		thinking: thinkingMode(),
 		dailyRollover: dailyRollover(chatSession),
+		yesterdayTab: yesterdayTab(session),
 		busy,
 		busySince,
 		messages:
@@ -1088,10 +1103,11 @@ async function routeAndDeliver(
 			turn.nativeSessionBinding = previous?.nativeSessionBinding;
 			turn.agentSessionId = previous?.agentSessionId ?? null;
 		} else if (daily) {
-			const resolved = await resolveDailyTab(c, sessionId, turn, now);
+			const chosenDay = choice?.kind === 'daily' ? choice.day : undefined;
+			const resolved = await resolveDailyTab(c, sessionId, turn, now, chosenDay);
 			if (!stillWanted()) return homeTabId;
 			if (!resolved) {
-				fail(turn, `Could not open ${quickChatDailyTabName(now)} on this agent`);
+				fail(turn, `Could not open ${dailyChoiceTabName({ day: chosenDay }, now)} on this agent`);
 				return homeTabId;
 			}
 			({ tabId, origin } = resolved);
@@ -1136,30 +1152,58 @@ async function routeAndDeliver(
 	}
 }
 
+/** The name of the daily tab a `daily` choice stands for: its day's, else today's. */
+function dailyChoiceTabName(choice: { day?: string }, now: number = Date.now()): string {
+	return choice.day ? quickChatDailyTabNameForDay(choice.day) : quickChatDailyTabName(now);
+}
+
+/** A daily tab by name: the open one, else the newest closed one (both absent when it is gone). */
+function findDailyTab(session: Session, name: string) {
+	const open = visibleAiTabs(session.aiTabs).find((t) => t.name === name);
+	const closed = open
+		? undefined
+		: (session.unifiedClosedTabHistory ?? []).find(
+				(entry) => entry.type === 'ai' && entry.tab.name === name
+			);
+	return { open, closed };
+}
+
+/** Whether a daily tab can be reached: open, or closed and reopenable. */
+function hasDailyTab(session: Session, name: string): boolean {
+	const { open, closed } = findDailyTab(session, name);
+	return Boolean(open || closed);
+}
+
+/** Yesterday's daily tab on the agent, open or closed, for the window's tab picker. */
+function yesterdayTab(session: Session | null): QuickChatDailyTabRef | null {
+	if (!session) return null;
+	const day = quickChatYesterday(Date.now());
+	const name = quickChatDailyTabNameForDay(day);
+	return hasDailyTab(session, name) ? { day, name } : null;
+}
+
 /**
- * The day's tab, `Quick Chat <local YYYY-MM-DD>`: the open one, else the newest
- * closed one reopened, else a new one. Never a second tab for the same day while
- * one can be reached.
+ * A day's tab, `Quick Chat <local YYYY-MM-DD>`: the open one, else the newest
+ * closed one reopened, else (today's only) a new one. Never a second tab for the
+ * same day while one can be reached. `day` picks an earlier day; absent, today.
  */
 async function resolveDailyTab(
 	c: Chat,
 	sessionId: string,
 	turn: Turn,
-	now: number
+	now: number,
+	day?: string
 ): Promise<{ tabId: string; origin: QuickChatRouteOrigin } | null> {
-	const name = quickChatDailyTabName(now);
+	const name = dailyChoiceTabName({ day }, now);
 	const session = findSession(sessionId);
 	if (!session) return null;
-	const open = visibleAiTabs(session.aiTabs).find((t) => t.name === name);
+	const { open, closed } = findDailyTab(session, name);
 	if (open) {
 		turn.agentSessionId = open.agentSessionId ?? null;
 		turn.nativeSessionBinding =
 			open.nativeSessionBinding && structuredClone(open.nativeSessionBinding);
 		return { tabId: open.id, origin: 'open' };
 	}
-	const closed = (session.unifiedClosedTabHistory ?? []).find(
-		(entry) => entry.type === 'ai' && entry.tab.name === name
-	);
 	if (closed) {
 		const result = await runRemoteClosedTabCommand({
 			action: 'reopen',
@@ -1176,6 +1220,8 @@ async function resolveDailyTab(
 		}
 		// A tab that cannot come back is no reason to drop the message: start the day's tab fresh.
 	}
+	// An earlier day's tab is gone for good; never make one dated in the past.
+	if (day && day !== quickChatDay(now)) return null;
 	if (turn.phase !== 'searching') return null;
 	const live = findSession(sessionId);
 	if (!live) return null;

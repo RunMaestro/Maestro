@@ -41,7 +41,7 @@ import {
 import { useSessionStore } from '../stores/sessionStore';
 // IMPORTANT: the context-backed accessor, NOT hooks/ui/useLayerStack (which
 // creates a fresh private stack). This one reads the app's shared layer stack.
-import { useLayerStack } from '../contexts/LayerStackContext';
+import { useHasOpenModal, useLayerStack } from '../contexts/LayerStackContext';
 import { getContextColor } from '../utils/theme';
 import { computeOverLimitDisplay } from '../utils/contextUsage';
 import { formatTokensCompact, formatCost } from '../../shared/formatters';
@@ -217,6 +217,7 @@ export function ContextTimelinePanel({ theme }: ContextTimelinePanelProps) {
 	// hide itself while a real modal is open, so its high z-index can't float
 	// above lower-z dialogs (Create PR, expanded Auto Run) that own the foreground.
 	const { hasOpenModal } = useLayerStack();
+	const modalOpen = useHasOpenModal();
 
 	// The gauge opens and closes it and moving the pointer away dismisses it, so
 	// Escape is the keyboard's way out. Handled locally rather than through the layer stack for
@@ -325,7 +326,7 @@ export function ContextTimelinePanel({ theme }: ContextTimelinePanelProps) {
 	}, [ordered]);
 
 	if (!panelSessionId) return null;
-	if (hasOpenModal()) return null;
+	if (modalOpen) return null;
 
 	const label = sessionName || panelSessionId.slice(0, 8);
 

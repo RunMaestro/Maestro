@@ -9,9 +9,11 @@ import {
 	approveRun,
 	completeStage,
 	createRun,
+	dismissRun,
 	failStage,
 	getCurrentStage,
 	isRunActive,
+	isRunDismissed,
 } from '../workflow/state';
 import type {
 	GroupChatWorkflowHandoff,
@@ -135,6 +137,19 @@ describe('workflow-state-machine', () => {
 			abortReason: 'User cancelled',
 			stageStatuses: created.stageStatuses,
 		});
+	});
+
+	it('dismisses only a finished run, once', () => {
+		const running = approveRun(createRun(createPlan()));
+		expect(dismissRun(running, 10).dismissedAt).toBeUndefined();
+		expect(isRunDismissed(running)).toBe(false);
+
+		const failed = failStage(running, 'Tests failed');
+		const dismissed = dismissRun(failed, 10);
+		expect(dismissed.dismissedAt).toBe(10);
+		expect(isRunDismissed(dismissed)).toBe(true);
+		expect(failed.dismissedAt).toBeUndefined();
+		expect(dismissRun(dismissed, 20).dismissedAt).toBe(10);
 	});
 
 	it('does not mutate transition inputs or nested handoff arrays', () => {

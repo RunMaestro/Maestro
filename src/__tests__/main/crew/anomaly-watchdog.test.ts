@@ -150,7 +150,7 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 		expect(retryRes.alert).not.toBeNull();
 		expect(retryRes.alert?.severity).toBe('critical');
 		expect(retryRes.alert?.triggeredRules).toContain('inv_llm_07_retry_loop');
-		expect(retryRes.alert?.invLlm07Reason).toContain('INV-LLM-07');
+		expect(retryRes.alert?.invLlm07Reason).toContain('Retry loop: attempt 4');
 		expect(retryRes.alert?.baselineN).toBe(0);
 
 		// Stall > 20m with 0.0 VV fires on a separate persona
@@ -168,7 +168,7 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 		});
 		expect(stallRes.alert).not.toBeNull();
 		expect(stallRes.alert?.triggeredRules).toContain('inv_llm_07_slice_stall');
-		expect(stallRes.alert?.invLlm07Reason).toContain('slice stall');
+		expect(stallRes.alert?.invLlm07Reason).toContain('Slice stalled for');
 
 		// Stall does NOT fire when verifiedValueVv > 0
 		const progressRes = watchdog.evaluateTurn({

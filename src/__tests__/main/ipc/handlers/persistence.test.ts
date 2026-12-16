@@ -1270,7 +1270,11 @@ describe('persistence IPC handlers', () => {
 					);
 					Object.assign(window, {
 						maestro: {
-							process: { spawn: (payload: unknown) => call('process:spawn', payload) },
+							process: {
+								spawn: (payload: unknown) => call('process:spawn', payload),
+								// A started turn announces its message to the host's other clients.
+								broadcastUserInput: async () => undefined,
+							},
 							agents: { get: async () => ({ ...getAgentDefinition('codex'), available: true }) },
 							settings: { set: vi.fn() },
 							prompts: { get: async () => ({ success: true, content: '' }) },
@@ -2182,7 +2186,11 @@ describe('persistence IPC handlers', () => {
 							prepareQueue: (payload: unknown) => call('cross-agent:prepare-queue', payload),
 							send: (payload: unknown) => call('cross-agent:send', payload),
 						},
-						process: { spawn: (payload: unknown) => call('process:spawn', payload) },
+						process: {
+							spawn: (payload: unknown) => call('process:spawn', payload),
+							// A started turn announces its message to the host's other clients.
+							broadcastUserInput: async () => undefined,
+						},
 						agents: { get: async () => ({ ...getAgentDefinition('codex'), available: true }) },
 						settings: { set: vi.fn() },
 						prompts: { get: async () => ({ success: true, content: '' }) },
@@ -5426,6 +5434,389 @@ describe('persistence IPC handlers', () => {
 			);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', result);
 		});
+
+		it('projects clean filePreviewTabs content out of sessions:getAll while keeping dirty tabs and stored data intact', async () => {
+			const largeBody = 'L'.repeat(205 * 1024);
+			const seededSessions = Array.from({ length: 8 }, (_, idx) => ({
+				id: `agent-${idx + 1}`,
+				name: `Agent ${idx + 1}`,
+				toolType: 'claude-code',
+				cwd: `/repo/agent-${idx + 1}`,
+				projectRoot: `/repo/agent-${idx + 1}`,
+				activeTabId: `ai-${idx + 1}`,
+				aiTabs: [{ id: `ai-${idx + 1}`, logs: [{ id: `l-${idx + 1}`, text: 'hello' }] }],
+				filePreviewTabs:
+					idx < 2
+						? Array.from({ length: 5 }, (__, fileIdx) => ({
+								id: `file-${idx}-${fileIdx}`,
+								path: `/repo/agent-${idx + 1}/file-${fileIdx}.md`,
+								name: `file-${fileIdx}`,
+								extension: '.md',
+								content: largeBody,
+								scrollTop: 12,
+								searchQuery: '',
+								editMode: false,
+								lastModified: 1_700_000_000_000,
+								createdAt: 1_700_000_000_000,
+							}))
+						: idx === 2
+							? [
+									{
+										id: 'dirty-file',
+										path: '/repo/agent-3/dirty.md',
+										name: 'dirty',
+										extension: '.md',
+										content: 'original dirty content',
+										editMode: true,
+										editContent: 'unsaved edits',
+										scrollTop: 0,
+										searchQuery: '',
+										lastModified: 1_700_000_000_000,
+										createdAt: 1_700_000_000_000,
+									},
+								]
+							: [],
+			}));
+			const rawBytes = Buffer.byteLength(JSON.stringify(seededSessions), 'utf8');
+			expect(rawBytes).toBeGreaterThan(2 * 1024 * 1024);
+
+			mockSessionsStore.get.mockReturnValue(seededSessions);
+			const projected = (await invoke('sessions:getAll')) as any[];
+			const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+
+			expect(projectedBytes).toBeLessThan(350 * 1024);
+			expect(projected[0].filePreviewTabs[0]).toMatchObject({
+				id: 'file-0-0',
+				content: '',
+				contentEvicted: true,
+			});
+			expect(projected[2].filePreviewTabs[0]).toMatchObject({
+				id: 'dirty-file',
+				content: 'original dirty content',
+				editMode: true,
+				editContent: 'unsaved edits',
+			});
+			// Original stored sessions keep their full content untouched.
+			expect(seededSessions[0].filePreviewTabs[0].content.length).toBe(205 * 1024);
+
+			// Fallback IPC reader returns persisted content from the store.
+			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'file-0-0')).resolves.toEqual({
+				content: largeBody,
+				lastModified: 1_700_000_000_000,
+				path: '/repo/agent-1/file-0.md',
+			});
+			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'missing')).resolves.toBeNull();
+		});
+
+		it('preserves stored host file tab content on sparse and full saves of projected sessions while honoring explicit edits', async () => {
+			const storedSession = {
+				...BASE_SESSION,
+				id: 'proj-save-1',
+				name: 'Before',
+				filePreviewTabs: [
+					{
+						id: 'f-1',
+						path: '/repo/doc.md',
+						name: 'doc',
+						extension: '.md',
+						content: 'persisted host body',
+						scrollTop: 0,
+						searchQuery: '',
+						editMode: false,
+						lastModified: 1000,
+						createdAt: 1000,
+					},
+				],
+			};
+			const store = backSessionsStore([storedSession], 'proj-save-1');
+			const [projected] = (await invoke('sessions:getAll')) as any[];
+			expect(projected.filePreviewTabs[0]).toMatchObject({
+				id: 'f-1',
+				content: '',
+				contentEvicted: true,
+			});
+
+			// Saving a projected session (even without a baseline) must never wipe stored file content.
+			await invoke('sessions:setMany', [{ ...projected, name: 'Renamed' }], []);
+			expect(store.get()[0].name).toBe('Renamed');
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('persisted host body');
+			expect(store.get()[0].filePreviewTabs[0].contentEvicted).toBeUndefined();
+
+			// Sparse row update from projected baseline must also preserve stored host file content.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						id: 'proj-save-1',
+						filePreviewTabs: [{ id: 'f-1', scrollTop: 88, __sparseRow: true }],
+					},
+				],
+				[],
+				[
+					{
+						id: 'proj-save-1',
+						filePreviewTabs: [{ id: 'f-1', scrollTop: 0, __sparseRow: true }],
+					},
+				]
+			);
+			expect(store.get()[0].filePreviewTabs[0].scrollTop).toBe(88);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('persisted host body');
+
+			// Explicit edit after hydration updates stored host content cleanly.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...projected,
+						name: 'Renamed',
+						filePreviewTabs: [
+							{
+								...projected.filePreviewTabs[0],
+								content: 'updated by user',
+								contentEvicted: false,
+							},
+						],
+					},
+				],
+				[],
+				[{ ...projected, name: 'Renamed' }]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('updated by user');
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
+		});
+
+		it('does not let a delayed hydration save overwrite a newer peer preview body in sessions:setMany or sessions:setAll', async () => {
+			const storedSession = {
+				...BASE_SESSION,
+				id: 'proj-race-1',
+				name: 'Doc Agent',
+				filePreviewTabs: [
+					{
+						id: 'f-race',
+						path: '/repo/race.md',
+						name: 'race',
+						extension: '.md',
+						content: 'body-A',
+						scrollTop: 0,
+						searchQuery: '',
+						editMode: false,
+						lastModified: 1000,
+						createdAt: 1000,
+					},
+				],
+			};
+			const store = backSessionsStore([storedSession], 'proj-race-1');
+
+			// Client 1 receives projected tab while host holds body-A.
+			const [projectedForClient1] = (await invoke('sessions:getAll')) as any[];
+			expect(projectedForClient1.filePreviewTabs[0]).toMatchObject({
+				id: 'f-race',
+				content: '',
+				contentEvicted: true,
+			});
+
+			// Peer updates host store to newer body-B.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...storedSession,
+						filePreviewTabs: [
+							{
+								...storedSession.filePreviewTabs[0],
+								content: 'body-B',
+								lastModified: 2000,
+							},
+						],
+					},
+				],
+				[],
+				[storedSession]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Client 1 finishes hydrating stale body-A and saves via sessions:setMany (full and sparse).
+			const client1HydratedA = {
+				...projectedForClient1,
+				filePreviewTabs: [
+					{
+						...projectedForClient1.filePreviewTabs[0],
+						content: 'body-A',
+						contentEvicted: false,
+					},
+				],
+			};
+			await invoke('sessions:setMany', [client1HydratedA], [], [projectedForClient1]);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						id: 'proj-race-1',
+						filePreviewTabs: [
+							{
+								id: 'f-race',
+								content: 'body-A',
+								contentEvicted: false,
+								__sparseRow: true,
+							},
+						],
+					},
+				],
+				[],
+				[
+					{
+						id: 'proj-race-1',
+						filePreviewTabs: [
+							{
+								id: 'f-race',
+								content: '',
+								contentEvicted: true,
+								projectedContentHash: projectedForClient1.filePreviewTabs[0].projectedContentHash,
+								__sparseRow: true,
+							},
+						],
+					},
+				]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Same race through sessions:setAll must also retain peer body-B.
+			await invoke('sessions:setAll', [client1HydratedA], [projectedForClient1]);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Both-projected save from Client 1 still preserves host body-B while saving scrollTop.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...projectedForClient1,
+						filePreviewTabs: [{ ...projectedForClient1.filePreviewTabs[0], scrollTop: 64 }],
+					},
+				],
+				[],
+				[projectedForClient1]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+			expect(store.get()[0].filePreviewTabs[0].scrollTop).toBe(64);
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+			// Explicit edit after observing body-B saves cleanly.
+			const [freshProjected] = (await invoke('sessions:getAll')) as any[];
+			await invoke(
+				'sessions:setAll',
+				[
+					{
+						...freshProjected,
+						filePreviewTabs: [
+							{
+								...freshProjected.filePreviewTabs[0],
+								content: 'body-C-explicit',
+								contentEvicted: false,
+							},
+						],
+					},
+				],
+				[freshProjected]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-C-explicit');
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
+		});
+
+		it('broadcasts projectedContentHash for newly added file tabs while withholding it from already-existing tabs', async () => {
+			const existingTab = {
+				id: 'f-existing',
+				path: '/repo/existing.md',
+				name: 'existing',
+				extension: '.md',
+				content: 'existing-A',
+				scrollTop: 0,
+				searchQuery: '',
+				editMode: false,
+				lastModified: 1000,
+				createdAt: 1000,
+			};
+			const initialSession = {
+				...BASE_SESSION,
+				id: 'proj-bcast-1',
+				name: 'Broadcast Agent',
+				filePreviewTabs: [existingTab],
+			};
+			const store = backSessionsStore([initialSession], 'proj-bcast-1');
+
+			// Host adds a brand-new file tab f-new (body-A) and updates f-existing to existing-B.
+			const newTab = {
+				id: 'f-new',
+				path: '/repo/new.md',
+				name: 'new',
+				extension: '.md',
+				content: 'body-A',
+				scrollTop: 0,
+				searchQuery: '',
+				editMode: false,
+				lastModified: 2000,
+				createdAt: 2000,
+			};
+			const updatedSession = {
+				...initialSession,
+				filePreviewTabs: [
+					{ ...existingTab, content: 'existing-B', scrollTop: 12, lastModified: 2000 },
+					newTab,
+				],
+			};
+			vi.mocked(broadcastBridgeEvent).mockClear();
+			await invoke('sessions:setMany', [updatedSession], [], [initialSession]);
+
+			const lifecycleCall = vi
+				.mocked(broadcastBridgeEvent)
+				.mock.calls.find(([channel]) => channel === SESSION_LIFECYCLE_SYNC_CHANNEL);
+			expect(lifecycleCall).toBeDefined();
+			const fullUpdated = (lifecycleCall![1][0] as any).updated[0];
+			const sparseUpdated = (lifecycleCall![2]![0] as any).updated[0];
+
+			// Existing tab omits projectedContentHash; newly added tab carries it in both full and sparse payloads.
+			const fullExisting = fullUpdated.filePreviewTabs.find((t: any) => t.id === 'f-existing');
+			const fullNew = fullUpdated.filePreviewTabs.find((t: any) => t.id === 'f-new');
+			expect(fullExisting.projectedContentHash).toBeUndefined();
+			expect(fullNew).toMatchObject({
+				id: 'f-new',
+				content: '',
+				contentEvicted: true,
+				projectedContentHash: expect.any(String),
+			});
+			const sparseExisting = sparseUpdated.filePreviewTabs.find((t: any) => t.id === 'f-existing');
+			const sparseNew = sparseUpdated.filePreviewTabs.find((t: any) => t.id === 'f-new');
+			expect(sparseExisting.projectedContentHash).toBeUndefined();
+			expect(sparseNew.projectedContentHash).toBe(fullNew.projectedContentHash);
+
+			// Browser opens f-new after disk changes from body-A to body-B and saves against the broadcast baseline.
+			// Host still holds body-A for f-new, so body-B persists cleanly; meanwhile a stale hydration of
+			// existing-A on f-existing (which has no broadcast hash) must NOT overwrite existing-B.
+			const browserSaveUpdate = {
+				...fullUpdated,
+				filePreviewTabs: [
+					{ ...fullExisting, content: 'existing-A', contentEvicted: false },
+					{ ...fullNew, content: 'body-B', contentEvicted: false },
+				],
+			};
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[browserSaveUpdate],
+				[],
+				[fullUpdated]
+			);
+
+			const persisted = store.get()[0];
+			expect(persisted.filePreviewTabs.find((t: any) => t.id === 'f-new').content).toBe('body-B');
+			expect(
+				persisted.filePreviewTabs.find((t: any) => t.id === 'f-new').projectedContentHash
+			).toBeUndefined();
+			expect(persisted.filePreviewTabs.find((t: any) => t.id === 'f-existing').content).toBe(
+				'existing-B'
+			);
+		});
 	});
 
 	describe('browser session bootstrap', () => {
@@ -7734,32 +8125,57 @@ describe('persistence IPC handlers', () => {
 				);
 
 				// Reconnecting a web client during replay grace (when hasBridgeSubscribers stays true)
-				// still notifies the renderer on both 1 -> 0 and 0 -> 1 live client transitions.
-				mockSettingsStore.get.mockReturnValue(undefined);
-				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
-				mockWebServer.getWebClientCount.mockReturnValue(1);
-				appWindow.webContents.send.mockClear();
-				for (const listener of bridgeConnectedClientsListeners) listener(true);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+				// coalesces rapid flaps via a 75ms debounce and still notifies on settled 1 -> 0 and 0 -> 1 transitions.
+				vi.useFakeTimers();
+				try {
+					mockSettingsStore.get.mockReturnValue(undefined);
+					vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					appWindow.webContents.send.mockClear();
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
 
-				appWindow.webContents.send.mockClear();
-				mockWebServer.getWebClientCount.mockReturnValue(0);
-				for (const listener of bridgeConnectedClientsListeners) listener(false);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+					// Rapid mobile sleep/wake flap (1 -> 0 -> 1 within <75ms) coalesces with zero storm.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(0);
+					for (const listener of bridgeConnectedClientsListeners) listener(false);
+					vi.advanceTimersByTime(30);
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
 
-				appWindow.webContents.send.mockClear();
-				mockWebServer.getWebClientCount.mockReturnValue(1);
-				for (const listener of bridgeConnectedClientsListeners) listener(true);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+					// Settled 1 -> 0 transition fires once after 75ms.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(0);
+					for (const listener of bridgeConnectedClientsListeners) listener(false);
+					vi.advanceTimersByTime(74);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
+					vi.advanceTimersByTime(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledTimes(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
+
+					// Settled 0 -> 1 transition fires once after 75ms.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).toHaveBeenCalledTimes(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
+				} finally {
+					vi.useRealTimers();
+				}
 			} finally {
 				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
 			}

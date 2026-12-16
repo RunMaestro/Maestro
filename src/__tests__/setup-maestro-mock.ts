@@ -363,6 +363,7 @@ export function createMockMaestro() {
 		},
 		autorun: {
 			readDoc: vi.fn().mockResolvedValue({ success: true, content: '' }),
+			countTasks: vi.fn().mockResolvedValue({ success: true, counts: {}, unreadable: [] }),
 			writeDoc: vi.fn().mockResolvedValue({ success: true }),
 			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
 			saveImage: vi.fn().mockResolvedValue({ success: true, path: 'images/test.png' }),
@@ -698,6 +699,11 @@ export function createMockMaestro() {
 			resendConfirmation: vi.fn().mockResolvedValue({ success: true }),
 			sync: vi.fn().mockResolvedValue({ success: true }),
 			getInstallationId: vi.fn().mockResolvedValue('test-installation-id'),
+			getStanding: vi.fn().mockResolvedValue({
+				success: false,
+				reason: 'not-registered',
+				error: 'This install is not registered on the leaderboard',
+			}),
 		},
 		symphony: {
 			getRegistry: vi.fn().mockResolvedValue({
@@ -730,6 +736,14 @@ export function createMockMaestro() {
 			onContributionStarted: vi.fn().mockReturnValue(() => {}),
 		},
 		app: {
+			getDiagnostics: vi.fn().mockResolvedValue({
+				version: '0.0.0-test',
+				commitHash: 'testhash',
+				platform: 'darwin',
+				arch: 'arm64',
+				osVersion: '15.0',
+				electron: '0.0.0',
+			}),
 			onQuitConfirmationRequest: vi.fn().mockReturnValue(() => {}),
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),

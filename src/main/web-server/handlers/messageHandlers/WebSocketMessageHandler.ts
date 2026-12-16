@@ -5,12 +5,11 @@
  * incoming WebSocket frames route without an 800-line switch statement.
  */
 
-import { app } from 'electron';
 import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
 import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
-import { getCommitHash } from '../../../utils/build-info';
+import { getAppDiagnostics } from '../../../utils/app-diagnostics';
 import {
 	handleBridgeInvoke as dispatchBridgeInvoke,
 	handleBridgeSend as dispatchBridgeSend,
@@ -52,6 +51,7 @@ import { handleLiveCommand } from './live';
 import { handleMaestroRunCommand } from './maestroRun';
 import { MARKETPLACE_HANDLERS } from './marketplace';
 import { handleListAgentModels } from './models';
+import { handleListProviders } from './providers';
 import { MOVEMENT_HANDLERS } from './movement';
 import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
@@ -113,9 +113,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 		ctx.send(client, {
 			type: 'app_info',
 			requestId: message.requestId,
-			version: app.getVersion(),
-			commitHash: getCommitHash(),
-			platform: process.platform,
+			...getAppDiagnostics(),
 		});
 	},
 	host_capabilities: (ctx, client, message) => {
@@ -177,6 +175,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	quick_chat: handleQuickChat,
 	codex_visualization_open: handleCodexVisualizationOpen,
 	list_agent_models: handleListAgentModels,
+	list_providers: handleListProviders,
 	computer_history_command: handleComputerHistoryCommand,
 	live_command: handleLiveCommand,
 	federation_command: handleFederationCommand,

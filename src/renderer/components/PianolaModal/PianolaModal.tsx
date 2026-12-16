@@ -9,6 +9,7 @@ import type {
 	PianolaSuggestionsFile,
 	PianolaSuggestionReview,
 } from '../../../shared/pianola/storage';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyToast } from '../../stores/notificationStore';
 import { logger } from '../../utils/logger';
@@ -19,7 +20,7 @@ import { DecisionsView } from './DecisionsView';
 import { RulesView } from './RulesView';
 import { SuggestionsView } from './SuggestionsView';
 import { MemoryView } from './MemoryView';
-import type { PianolaTab, DecisionFilter } from './shared';
+import { PIANOLA_TABS, type PianolaTab, type DecisionFilter } from './shared';
 
 // Shared helpers live in ./shared (one source for the views and RuleEditor); the
 // dashboard's public surface keeps exposing them so the barrel, tests, and the
@@ -56,6 +57,13 @@ export function PianolaModal({ theme, onClose }: PianolaModalProps) {
 	const [loading, setLoading] = useState(true);
 	const [editing, setEditing] = useState<PianolaRule | null>(null);
 	const [creating, setCreating] = useState(false);
+	// Cmd/Ctrl+Shift+[ / ] walks the tabs; the rule editor owns the keys while it is open.
+	useBracketTabCycle({
+		enabled: !editing && !creating,
+		values: PIANOLA_TABS,
+		active: tab,
+		onChange: setTab,
+	});
 	// True when the rules file exists but is unparseable. We then block writes so
 	// a corrupt hand-edited file is not silently overwritten with an empty list.
 	const [rulesMalformed, setRulesMalformed] = useState(false);

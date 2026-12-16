@@ -142,6 +142,7 @@ import type {
 	ImportMarketplacePlaybookCallback,
 	ListDesktopSessionsCallback,
 	GetSessionHistoryCallback,
+	GetHostedSessionHistoryCallback,
 } from '../types';
 import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
 
@@ -307,6 +308,7 @@ export interface WebServerCallbacks {
 	importMarketplacePlaybook: ImportMarketplacePlaybookCallback | null;
 	listDesktopSessions: ListDesktopSessionsCallback | null;
 	getSessionHistory: GetSessionHistoryCallback | null;
+	getHostedSessionHistory: GetHostedSessionHistoryCallback | null;
 }
 
 /** Message handler callbacks supplied directly by WebServer rather than CallbackRegistry. */
@@ -373,7 +375,8 @@ type SyncCallbackKey =
 	| 'getGroups'
 	| 'getDebugPackageDeps'
 	| 'listDesktopSessions'
-	| 'getSessionHistory';
+	| 'getSessionHistory'
+	| 'getHostedSessionHistory';
 
 type AsyncFallbackCallbackKey = Exclude<
 	keyof WebServerCallbacks,
@@ -386,7 +389,8 @@ type NullableFallbackKey =
 	| 'getMarketplaceDocument'
 	| 'getMarketplaceReadme'
 	| 'listDesktopSessions'
-	| 'getSessionHistory';
+	| 'getSessionHistory'
+	| 'getHostedSessionHistory';
 
 export type RegistryCallbackReturn<K extends keyof WebServerCallbacks> =
 	K extends NullableFallbackKey
@@ -413,6 +417,7 @@ const SYNC_CALLBACK_FALLBACKS: {
 	getDebugPackageDeps: () => null,
 	listDesktopSessions: () => null,
 	getSessionHistory: () => null,
+	getHostedSessionHistory: () => null,
 };
 
 const ASYNC_CALLBACK_FALLBACKS: {

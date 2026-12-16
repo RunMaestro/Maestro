@@ -49,7 +49,7 @@ Creating a worktree from a thread keeps the conversation in **Threads**. Expand 
 
 On desktop, the **turns running elsewhere** count lists work in other tabs and agents. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn. **Jobs** counts background jobs and workers separately.
 
-When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it.
+When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it. On a touch screen, a tap on **Queue** always queues; long-press it for the menu.
 
 On a phone, tap **Write a message** or swipe up to open the composer. Fold it away to read the reply. The bar shows your unsent draft, or **Queue a message** while the agent is working.
 

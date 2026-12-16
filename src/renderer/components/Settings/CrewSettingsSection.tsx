@@ -1592,6 +1592,17 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 			<FlashMobRuntimeCard theme={theme} palette={palette} isOpen={isOpen} />
 
+			<SectionCard theme={theme} data-setting-id="encore-crew-sanitized-share">
+				<ToggleSettingRow
+					theme={theme}
+					title={<span className="font-medium">Sanitized Share Mode</span>}
+					description="Crew HQ exports, diagrams, and analytics replace project names with codenames and remove secrets, so you can share them. The dossier Export button becomes Export Sanitized."
+					checked={settings?.sanitizedShareMode ?? false}
+					onChange={(sanitizedShareMode) => void updateSettings({ sanitizedShareMode })}
+					ariaLabel="Sanitized Share Mode"
+				/>
+			</SectionCard>
+
 			<SectionCard theme={theme} data-setting-id="encore-crew-status-bar">
 				<ToggleSettingRow
 					theme={theme}
@@ -1610,8 +1621,9 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 							Chaos Drill Security Self-Test
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Verifies EdgeLord Floors #1-#5 in an ephemeral sandbox (read-only WAL, symlink
-							rejection, DLP redaction, INV-CREW-FUN-01 firewall, and graph caps).
+							Checks Crew&apos;s safety guards in a throwaway sandbox: telemetry opens read-only,
+							symlinked files are refused, secrets are redacted, banter never affects scores, and
+							diagrams stay within their size limits.
 						</div>
 					</div>
 					<button

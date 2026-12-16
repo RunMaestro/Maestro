@@ -19,6 +19,8 @@ import {
 	rememberedLivePort,
 	LIVE_LAST_PORT_KEY,
 	LIVE_MODE_WAS_ON_KEY,
+	REMOTE_CONTROL_WAS_ON_KEY,
+	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
 import { deleteCliServerInfo } from '../../../shared/cli-server-discovery';
@@ -69,9 +71,14 @@ function fakeServer(lan: boolean, active = false): FakeServer {
 	return server;
 }
 
-function harness(initial: FakeServer | null = null, settings: Record<string, unknown> = {}) {
+function harness(
+	initial: FakeServer | null = null,
+	settings: Record<string, unknown> = {},
+	machine: Record<string, unknown> = {}
+) {
 	let current: FakeServer | null = initial;
 	const created: FakeServer[] = [];
+	const establishedListeners: Array<(url: string) => void> = [];
 	const deps = {
 		getWebServer: vi.fn(() => current as unknown as WebServer | null),
 		setWebServer: vi.fn((server: WebServer | null) => {
@@ -103,11 +110,28 @@ function harness(initial: FakeServer | null = null, settings: Record<string, unk
 				url: null,
 				error: null,
 			})),
+			onEstablished: vi.fn((listener: (url: string) => void) => {
+				establishedListeners.push(listener);
+				return () => {};
+			}),
+		},
+		machineLocalStore: {
+			get: vi.fn((key: string) => machine[key] as boolean | undefined),
+			set: vi.fn((key: string, value: boolean) => {
+				machine[key] = value;
+			}),
 		},
 		onStateChanged: vi.fn(),
 	};
 	const controller = createLiveModeController(deps);
-	return { controller, deps, created, current: () => current };
+	return {
+		controller,
+		deps,
+		created,
+		machine,
+		current: () => current,
+		established: (url: string) => establishedListeners.forEach((listener) => listener(url)),
+	};
 }
 
 describe('createLiveModeController', () => {
@@ -123,6 +147,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 				revision: 0,
 			});
 		});
@@ -157,6 +182,7 @@ describe('createLiveModeController', () => {
 			expect(controller.getStatus()).toMatchObject({
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -190,6 +216,7 @@ describe('createLiveModeController', () => {
 				url: created[0].getSecureUrl(),
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -256,6 +283,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 
 			// The next success clears the error.
@@ -301,6 +329,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -591,7 +620,7 @@ describe('Remote Control', () => {
 		const { controller, deps } = harness(server);
 		const result = await controller.startRemoteControl();
 
-		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port);
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, null);
 		expect(result).toMatchObject({
 			success: true,
 			url: `https://abc.trycloudflare.com/${server.token}`,
@@ -630,6 +659,274 @@ describe('Remote Control', () => {
 		await Promise.all([controller.set(true), controller.startRemoteControl()]);
 		// Queued behind the Live start, so it sees the LAN server and goes ahead.
 		expect(order).toEqual(['tunnel:true']);
+	});
+});
+
+describe('Remote Control across a restart', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	// Every switch runs on one queue, so a no-op switch resolves only after the
+	// restore it queued behind has settled.
+	const flush = (controller: { set: (live: boolean) => Promise<unknown> }) => controller.set(true);
+
+	it('remembers Remote Control on this machine when it starts and forgets it when it stops', async () => {
+		const { controller, machine } = harness(fakeServer(true, true));
+
+		await controller.startRemoteControl();
+		expect(machine[REMOTE_CONTROL_WAS_ON_KEY]).toBe(true);
+
+		await controller.stopRemoteControl();
+		expect(machine[REMOTE_CONTROL_WAS_ON_KEY]).toBe(false);
+	});
+
+	it('turning Live off forgets Remote Control', async () => {
+		const { controller, machine } = harness(
+			fakeServer(true, true),
+			{},
+			{
+				[REMOTE_CONTROL_WAS_ON_KEY]: true,
+			}
+		);
+
+		await controller.set(false);
+
+		expect(machine[REMOTE_CONTROL_WAS_ON_KEY]).toBe(false);
+	});
+
+	it('a supervised reconnect remembers Remote Control and tells every window', async () => {
+		const { deps, machine, established } = harness(fakeServer(true, true));
+
+		established('https://late.trycloudflare.com');
+
+		expect(machine[REMOTE_CONTROL_WAS_ON_KEY]).toBe(true);
+		expect(deps.onStateChanged).toHaveBeenCalledTimes(1);
+	});
+
+	it('the Persistent Web Link restore at launch brings the tunnel back', async () => {
+		const { controller, deps } = harness(
+			null,
+			{ persistentWebLink: true, [LIVE_MODE_WAS_ON_KEY]: true },
+			{ [REMOTE_CONTROL_WAS_ON_KEY]: true }
+		);
+
+		expect(await controller.restorePersistent()).toEqual({ restored: true });
+		await flush(controller);
+
+		expect(deps.tunnel.start).toHaveBeenCalledTimes(1);
+	});
+
+	it('the renderer start-at-launch brings the tunnel back when auto-start was on at launch', async () => {
+		const { controller, deps } = harness(
+			null,
+			{ webInterfaceAutoStart: true },
+			{ [REMOTE_CONTROL_WAS_ON_KEY]: true }
+		);
+
+		await controller.set(true, { restoreRemoteControl: 'auto-start' });
+		await flush(controller);
+
+		expect(deps.tunnel.start).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores the auto-start request when auto-start was turned on after launch', async () => {
+		const settings: Record<string, unknown> = { webInterfaceAutoStart: false };
+		const { controller, deps } = harness(null, settings, { [REMOTE_CONTROL_WAS_ON_KEY]: true });
+		settings.webInterfaceAutoStart = true;
+
+		await controller.set(true, { restoreRemoteControl: 'auto-start' });
+		await flush(controller);
+
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+	});
+
+	it('does not start the tunnel when Remote Control was off at the last run', async () => {
+		const { controller, deps } = harness(null, { webInterfaceAutoStart: true });
+
+		await controller.set(true, { restoreRemoteControl: 'auto-start' });
+		await flush(controller);
+
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+	});
+
+	it('only the first Live start of a run decides: a plain start spends it', async () => {
+		const { controller, deps } = harness(
+			null,
+			{ webInterfaceAutoStart: true },
+			{ [REMOTE_CONTROL_WAS_ON_KEY]: true }
+		);
+
+		await controller.startServer();
+		await controller.startServer({ restoreRemoteControl: 'auto-start' });
+		await flush(controller);
+
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+	});
+
+	it('a Live off queued behind the restore leaves the tunnel off', async () => {
+		const { controller, deps } = harness(
+			null,
+			{ webInterfaceAutoStart: true },
+			{ [REMOTE_CONTROL_WAS_ON_KEY]: true }
+		);
+
+		const on = controller.set(true, { restoreRemoteControl: 'auto-start' });
+		const off = controller.set(false);
+		await Promise.all([on, off]);
+		await controller.set(false);
+
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+	});
+});
+
+describe('Named tunnel', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	const TUNNEL_TOKEN = btoa(
+		JSON.stringify({
+			a: '0123456789abcdef0123456789abcdef',
+			t: '11111111-2222-3333-4444-555555555555',
+			s: 'c2VjcmV0LXNlY3JldC1zZWNyZXQ=',
+		})
+	);
+
+	it('runs the named tunnel saved on this machine, at its fixed hostname', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(
+			server,
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' } }
+		);
+		deps.tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+
+		const result = await controller.startRemoteControl();
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, {
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+		expect(result).toMatchObject({
+			success: true,
+			url: `https://maestro.example.com/${server.token}`,
+		});
+	});
+
+	it('falls back to a quick tunnel when the saved named tunnel is malformed', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(
+			server,
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'nope' } }
+		);
+
+		await controller.startRemoteControl();
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, null);
+	});
+
+	it('saves a valid tunnel on this machine and reports it without the token', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps, machine } = harness(server);
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'https://Maestro.example.com/',
+			tunnel: TUNNEL_TOKEN,
+		});
+
+		expect(machine[REMOTE_CONTROL_NAMED_TUNNEL_KEY]).toEqual({
+			hostname: 'maestro.example.com',
+			tunnel: TUNNEL_TOKEN,
+		});
+		expect(result).toMatchObject({
+			success: true,
+			namedTunnel: {
+				hostname: 'maestro.example.com',
+				kind: 'token',
+				name: null,
+				service: `http://127.0.0.1:${server.port}`,
+			},
+		});
+		expect(result.tunnel).toBeUndefined();
+		expect(JSON.stringify(result)).not.toContain(TUNNEL_TOKEN);
+		// Not running, so nothing restarts; every window still hears the change.
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+		expect(deps.onStateChanged).toHaveBeenCalledWith(
+			expect.objectContaining({ namedTunnel: result.namedTunnel })
+		);
+	});
+
+	it('refuses bad input and leaves the saved tunnel alone', async () => {
+		const { controller, deps } = harness(fakeServer(true, true));
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'abc.trycloudflare.com',
+			tunnel: 'maestro',
+		});
+
+		expect(result.success).toBe(false);
+		expect(result.error).toMatch(/public hostname/);
+		expect(deps.machineLocalStore.set).not.toHaveBeenCalled();
+	});
+
+	it('moves a running tunnel onto the new setting at once', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(server);
+		deps.tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://old.trycloudflare.com',
+			error: null,
+		});
+		deps.tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, {
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+		expect(result.tunnel).toEqual({
+			success: true,
+			url: `https://maestro.example.com/${server.token}`,
+		});
+	});
+
+	it('clears the tunnel with null, back to quick tunnels', async () => {
+		const { controller, machine } = harness(
+			fakeServer(true, true),
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' } }
+		);
+
+		const result = await controller.setNamedTunnel(null);
+
+		expect(machine[REMOTE_CONTROL_NAMED_TUNNEL_KEY]).toBeNull();
+		expect(result).toMatchObject({ success: true, namedTunnel: null });
+		expect(controller.getStatus().namedTunnel).toBeNull();
+	});
+
+	it('summarizes the saved tunnel with no service while Live is off', () => {
+		const { controller } = harness(
+			null,
+			{},
+			{
+				[REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			}
+		);
+
+		const expected = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: null,
+		};
+		expect(controller.getNamedTunnel()).toEqual(expected);
+		expect(controller.getStatus().namedTunnel).toEqual(expected);
 	});
 });
 

@@ -589,6 +589,12 @@ export interface MessageHandlerCallbacks {
 		tabId: string,
 		options?: GetSessionHistoryOptions
 	) => SessionHistoryResult | null;
+	/** `session show` on a hosted agent's tab: its transcript from its host. Null, at once,
+	 *  when the tab is not a hosted agent's. */
+	getHostedSessionHistory: (
+		tabId: string,
+		options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+	) => Promise<SessionHistoryResult> | null;
 }
 
 /**

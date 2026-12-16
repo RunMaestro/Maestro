@@ -52,6 +52,7 @@ type MaestroAPI = Omit<PreloadMaestroApi, 'sessions'> & {
 		| 'getAll'
 		| 'getBootstrap'
 		| 'getDeferredContent'
+		| 'getFileTabContent'
 		| 'setAll'
 		| 'setMany'
 		| 'publishTranscript'
@@ -71,6 +72,15 @@ type MaestroAPI = Omit<PreloadMaestroApi, 'sessions'> & {
 			aiCommandHistory?: string[];
 			transcriptSnapshots?: SessionRuntimeSnapshot[];
 		}>;
+		getFileTabContent: (
+			sessionId: string,
+			tabId: string
+		) => Promise<{
+			content: string;
+			editContent?: string;
+			lastModified?: number;
+			path?: string;
+		} | null>;
 		setAll: (sessions: any[], baselines?: any[]) => Promise<boolean>;
 		setMany: (updates: any[], removeIds?: string[], baselines?: any[]) => Promise<boolean>;
 		publishTranscript: (

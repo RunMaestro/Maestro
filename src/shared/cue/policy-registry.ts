@@ -86,6 +86,84 @@ export const CUE_CHAIN_RUNS_BOUNDS = Object.freeze({
 	unit: 'count' as const,
 });
 
+/*
+ * Bounds of the numeric guardrail rules below. These are the ONE set of
+ * numbers for each knob: the policy rules carry them, and the cue.yaml
+ * validator, the settings parsers, and the Settings inputs import them, so a
+ * value the validator accepts is never one the policy refuses outright.
+ */
+
+/** `time.heartbeat` `interval_minutes` (`cue.guard.heartbeat-interval`). */
+export const CUE_HEARTBEAT_INTERVAL_BOUNDS = Object.freeze({
+	recommended: 5,
+	defaultValue: 5,
+	softWarnBelow: 5,
+	minAllowed: 0.25,
+	maxAllowed: 10_080,
+	unit: 'minutes' as const,
+});
+
+/** GitHub trigger `poll_minutes` (`cue.guard.poll-interval`). */
+export const CUE_POLL_INTERVAL_BOUNDS = Object.freeze({
+	recommended: 5,
+	defaultValue: 5,
+	softWarnBelow: 5,
+	minAllowed: 1,
+	maxAllowed: 1_440,
+	unit: 'minutes' as const,
+});
+
+/** `settings.max_concurrent` (`cue.guard.max-concurrent`). */
+export const CUE_MAX_CONCURRENT_BOUNDS = Object.freeze({
+	recommended: 2,
+	defaultValue: 2,
+	softWarnAbove: 4,
+	minAllowed: 1,
+	maxAllowed: 16,
+	unit: 'count' as const,
+});
+
+/** `settings.queue_size` (`cue.guard.queue-size`). */
+export const CUE_QUEUE_SIZE_BOUNDS = Object.freeze({
+	recommended: 512,
+	defaultValue: 512,
+	softWarnAbove: 1_000,
+	minAllowed: 0,
+	maxAllowed: 5_000,
+	unit: 'count' as const,
+});
+
+/** `settings.max_chain_depth` (`cue.guard.chain-depth`). */
+export const CUE_CHAIN_DEPTH_BOUNDS = Object.freeze({
+	recommended: 4,
+	defaultValue: 10,
+	softWarnAbove: 4,
+	minAllowed: 1,
+	maxAllowed: 15,
+	unit: 'count' as const,
+});
+
+/** `settings.timeout_minutes` (`cue.guard.timeout-minutes`). */
+export const CUE_TIMEOUT_MINUTES_BOUNDS = Object.freeze({
+	recommended: 30,
+	defaultValue: 30,
+	softWarnAbove: 120,
+	minAllowed: 1,
+	maxAllowed: 480,
+	unit: 'minutes' as const,
+});
+
+/**
+ * `settings.circuit_breaker_cooldown_minutes`: how long the circuit breaker
+ * keeps a subscription paused after it trips. Not a policy rule of its own.
+ */
+export const CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS = Object.freeze({
+	defaultValue: 15,
+	minAllowed: 1,
+	maxAllowed: 1_440,
+	unit: 'minutes' as const,
+});
+
 const RAW_POLICY_RULES = [
 	// -------------------------------------------------------------------------
 	// Tier 0: Immutable Safety Floors (never overridable)
@@ -233,14 +311,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 5,
-			defaultValue: 5,
-			softWarnBelow: 5,
-			minAllowed: 0.25,
-			maxAllowed: 10_080,
-			unit: 'minutes',
-		},
+		bounds: CUE_HEARTBEAT_INTERVAL_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.poll-interval',
@@ -255,14 +326,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 5,
-			defaultValue: 5,
-			softWarnBelow: 5,
-			minAllowed: 1,
-			maxAllowed: 1_440,
-			unit: 'minutes',
-		},
+		bounds: CUE_POLL_INTERVAL_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.max-concurrent',
@@ -277,14 +341,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 2,
-			defaultValue: 2,
-			softWarnAbove: 4,
-			minAllowed: 1,
-			maxAllowed: 16,
-			unit: 'count',
-		},
+		bounds: CUE_MAX_CONCURRENT_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.queue-size',
@@ -299,14 +356,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 512,
-			defaultValue: 512,
-			softWarnAbove: 1_000,
-			minAllowed: 0,
-			maxAllowed: 5_000,
-			unit: 'count',
-		},
+		bounds: CUE_QUEUE_SIZE_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.chain-depth',
@@ -321,14 +371,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 4,
-			defaultValue: 10,
-			softWarnAbove: 4,
-			minAllowed: 1,
-			maxAllowed: 15,
-			unit: 'count',
-		},
+		bounds: CUE_CHAIN_DEPTH_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.timeout-minutes',
@@ -343,14 +386,7 @@ const RAW_POLICY_RULES = [
 		requireConfirmPhrase: false,
 		requireReason: false,
 		allowRemoteGrant: true,
-		bounds: {
-			recommended: 30,
-			defaultValue: 30,
-			softWarnAbove: 120,
-			minAllowed: 1,
-			maxAllowed: 480,
-			unit: 'minutes',
-		},
+		bounds: CUE_TIMEOUT_MINUTES_BOUNDS,
 	},
 	{
 		policyId: 'cue.guard.payload-and-debounce-limits',

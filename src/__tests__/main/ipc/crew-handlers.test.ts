@@ -411,8 +411,13 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 
 		const trophies = await api.getTrophyCase({ personaId: 'edgelord' });
 		expect(trophies.personaId).toBe('edgelord');
-		expect(trophies.totalCount).toBe(5);
-		expect(trophies.trophies).toHaveLength(5);
+		// No Crew ledger snapshot is connected, so only the trophies the cached
+		// FlashMob runs can prove are offered.
+		expect(trophies.totalCount).toBe(2);
+		expect(trophies.trophies.map((t) => t.trophyId)).toEqual([
+			'clean_sweep_streak',
+			'personal_best_yield',
+		]);
 
 		// Model Efficacy & desktop-only harness profile mutations (ME-02-01)
 		const modelReport = await api.getModelEfficacy({

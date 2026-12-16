@@ -2126,9 +2126,17 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
  * `!important` guarantees the reveal regardless of utility-class source order.
  * A component that later wants a bespoke touch affordance can override this
  * with a more specific rule.
+ *
+ * A hover TOOLTIP uses the same two classes and is not a control. It always
+ * carries `pointer-events-none` (it would steal its own hover otherwise), and
+ * something a finger cannot press has nothing to reveal, so the rule skips it.
+ * Without the exclusion every tooltip was pinned open at once: on a tablet
+ * with the Left Bar folded to its strip, the hover card of EVERY agent painted
+ * in one stack over the main panel, and the Auto Run buttons wore their
+ * tooltips permanently. A phone hides the strip, which is how this survived.
  */
 @media (pointer: coarse) {
-	[class*='group-hover:opacity-100'] {
+	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
 	}
 }
@@ -2160,9 +2168,33 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'] {
 	box-shadow: none;
 }
 
-/* A full-width drawer has no edge to drag; the resize grip would only steal taps. */
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='left'] .resize-handle,
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'] .resize-handle {
+/*
+ * Tablet-width drawers (sm) take the width the user dragged them to. The base
+ * drawer rule pins every drawer at `min(85vw, 320px) !important`, which beats
+ * the inline width the resize drag writes: on an upright iPad mini the grip was
+ * there, the drag was accepted and saved, and the drawer never moved. Each side
+ * panel publishes its width as --maestro-side-panel-width (SIDE_PANEL_WIDTH_CSS_VAR
+ * in utils/sidePanelWidth.ts) and useResizablePanel keeps it live during the
+ * drag. Still capped at 85vw so a strip of the main panel stays to tap out on.
+ * Web-desktop only: a narrow Electron window keeps its fixed drawer.
+ */
+html[data-runtime='web-desktop'][data-bp='sm']
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
+	width: min(85vw, var(--maestro-side-panel-width, 320px)) !important;
+}
+
+/*
+ * A drawer whose width the stylesheet pins has no grip. That is every phone
+ * drawer (full-width on web-desktop, 320px in a narrow Electron window) and the
+ * sm drawer outside web-desktop. The grip there moved nothing and still
+ * committed a width: it only stole taps and rewrote a number the user could not
+ * see. The one drawer that does resize, web-desktop at sm, keeps its grip.
+ */
+:root[data-bp='xs'] [data-panel='left'] .resize-handle,
+:root[data-bp='xs'] [data-panel='right'] .resize-handle,
+:root[data-bp='sm']:not([data-runtime='web-desktop']) [data-panel='left'] .resize-handle,
+:root[data-bp='sm']:not([data-runtime='web-desktop']) [data-panel='right'] .resize-handle {
 	display: none;
 }
 

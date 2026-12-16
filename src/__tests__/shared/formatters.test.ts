@@ -18,6 +18,7 @@ import {
 	formatElapsedTime,
 	formatElapsedTimeColon,
 	formatCost,
+	formatCostCompact,
 	estimateTokenCount,
 	truncatePath,
 	truncateCommand,
@@ -458,6 +459,26 @@ describe('shared/formatters', () => {
 
 		it('should not add a separator below 1000', () => {
 			expect(formatCost(999.99)).toBe('$999.99');
+		});
+	});
+
+	describe('formatCostCompact', () => {
+		it('formats a cost below $100,000 exactly as formatCost does', () => {
+			for (const cost of [0, 0.004, 12.5, 40950.6, 99_999.99]) {
+				expect(formatCostCompact(cost)).toBe(formatCost(cost));
+			}
+		});
+
+		it('shortens a cost of $100,000 or more to one decimal', () => {
+			expect(formatCostCompact(100_000)).toBe('$100.0K');
+			expect(formatCostCompact(335_612)).toBe('$335.6K');
+			expect(formatCostCompact(1_234_567)).toBe('$1.2M');
+			expect(formatCostCompact(2_500_000_000)).toBe('$2.5B');
+		});
+
+		it('carries a value that rounds up into the next unit', () => {
+			expect(formatCostCompact(999_960)).toBe('$1.0M');
+			expect(formatCostCompact(999_960_000)).toBe('$1.0B');
 		});
 	});
 

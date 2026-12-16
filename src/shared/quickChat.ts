@@ -34,6 +34,7 @@
  */
 
 import { asThinkingMode, type ThinkingMode } from './types';
+import { quickChatYesterday } from './quickChatDaily';
 import {
 	parseNativeSessionBinding,
 	type NativeSessionBinding,
@@ -217,33 +218,40 @@ export interface QuickChatTabOption {
  * - `tab`: that tab, which becomes the chat's tab from then on.
  * - `new`: a new tab, which becomes the chat's tab.
  * - `auto`: let Maestro find the tab, as for a chat's first message.
- * - `daily`: today's daily tab (`Quick Chat YYYY-MM-DD`), made or reopened as needed.
+ * - `daily`: a daily tab (`Quick Chat YYYY-MM-DD`). With no `day`, today's, made or
+ *   reopened as needed. With a `day` (a local `YYYY-MM-DD`, such as yesterday's),
+ *   that day's tab, open or reopened; an earlier day's tab is never made.
  */
 export type QuickChatTabChoice =
 	| { kind: 'auto' }
 	| { kind: 'new' }
-	| { kind: 'daily' }
+	| { kind: 'daily'; day?: string }
 	| { kind: 'tab'; tabId: string };
 
 /** Where the next message will go, as the window shows it. */
 export type QuickChatNextTarget =
 	| { kind: 'auto' }
 	| { kind: 'new' }
-	/** Today's daily tab, by the name it has or will have. */
+	/** A daily tab (today's, or the earlier day the user chose), by the name it has or will have. */
 	| { kind: 'daily'; name: string }
 	/** `chosen`: the user picked it; otherwise it is the tab the chat is in. */
 	| { kind: 'tab'; tabId: string; name: string; chosen: boolean };
 
 /**
- * `new`, `auto`, `daily` (or `today`), or a tab id, as `maestro-cli quick-chat tab` and the
- * WebSocket take it. Null for an empty value.
+ * `new`, `auto`, `daily` (or `today`), `yesterday`, or a tab id, as `maestro-cli quick-chat tab`
+ * and the WebSocket take it. `yesterday` is the local day before `now`. Null for an empty value.
  */
-export function parseQuickChatTabChoice(raw: unknown): QuickChatTabChoice | null {
+export function parseQuickChatTabChoice(
+	raw: unknown,
+	now: number = Date.now()
+): QuickChatTabChoice | null {
 	if (typeof raw !== 'string' || !raw.trim()) return null;
 	const value = raw.trim();
-	if (value.toLowerCase() === 'new') return { kind: 'new' };
-	if (value.toLowerCase() === 'auto') return { kind: 'auto' };
-	if (value.toLowerCase() === 'daily' || value.toLowerCase() === 'today') return { kind: 'daily' };
+	const word = value.toLowerCase();
+	if (word === 'new') return { kind: 'new' };
+	if (word === 'auto') return { kind: 'auto' };
+	if (word === 'daily' || word === 'today') return { kind: 'daily' };
+	if (word === 'yesterday') return { kind: 'daily', day: quickChatYesterday(now) };
 	return { kind: 'tab', tabId: value };
 }
 
@@ -278,6 +286,17 @@ export interface QuickChatSnapshot {
 	 * tab or keep going; a message sent without choosing keeps going.
 	 */
 	dailyRollover: QuickChatDailyRollover | null;
+	/**
+	 * Yesterday's daily tab on the chat's agent, open or closed, so the window can
+	 * offer to go back to it; null when the agent has none.
+	 */
+	yesterdayTab: QuickChatDailyTabRef | null;
+}
+
+/** A daily tab by its day (`YYYY-MM-DD`) and name (`Quick Chat YYYY-MM-DD`). */
+export interface QuickChatDailyTabRef {
+	day: string;
+	name: string;
 }
 
 /** The new-day question the window shows (see {@link QuickChatSnapshot.dailyRollover}). */
@@ -305,6 +324,7 @@ export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
 	agents: [],
 	error: null,
 	dailyRollover: null,
+	yesterdayTab: null,
 };
 
 /** Actions the quick window (and `maestro-cli quick-chat`) can ask the engine for. */

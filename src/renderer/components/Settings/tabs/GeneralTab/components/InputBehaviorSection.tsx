@@ -126,8 +126,9 @@ export function InputBehaviorSection({ theme }: SettingsSectionProps) {
 						: 'Clicking Send always sends at once, the same as the keyboard.'}
 				</p>
 				<p className="text-xs-plus opacity-55 mt-1">
-					Only the mouse click changes. Keyboard sends and their shortcuts work the same either way,
-					and a right-click on Send opens the menu any time.
+					Only the mouse click changes. Keyboard sends and their shortcuts work the same either way.
+					On a touch screen a tap on Send always sends at once. A right-click, or a long-press on a
+					touch screen, opens the menu any time.
 				</p>
 			</div>
 

@@ -1526,7 +1526,10 @@ export async function createSafeSqliteReadSnapshotAsync(
 	let canonicalAllowedRoot: string | undefined;
 	if (options.allowedRoot) {
 		try {
-			canonicalAllowedRoot = await fs.promises.realpath(path.resolve(options.allowedRoot));
+			// Match `validateSqliteDatabasePath` / `assertPathContainedInRoot`, which
+			// canonicalize via `fs.realpathSync` so Windows 8.3 short paths (e.g.
+			// `ADMINI~1` in `os.tmpdir()`) do not diverge from `fs.promises.realpath`.
+			canonicalAllowedRoot = fs.realpathSync(path.resolve(options.allowedRoot));
 		} catch (err) {
 			return {
 				ok: false,

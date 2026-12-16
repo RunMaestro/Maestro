@@ -233,7 +233,7 @@ export function handleGroupChatWorkflow(
 		return;
 	}
 	if (!isGroupChatWorkflowAction(action)) {
-		ctx.sendError(client, 'action must be show, approve, or cancel', reply);
+		ctx.sendError(client, 'action must be show, approve, cancel, or dismiss', reply);
 		return;
 	}
 

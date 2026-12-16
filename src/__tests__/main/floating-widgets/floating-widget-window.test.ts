@@ -30,10 +30,6 @@ vi.mock('electron', async () => {
 		await import('../../helpers/mockElectron');
 	return createMockElectron({
 		BrowserWindow: createEventBrowserWindowClass(created),
-		systemPreferences: {
-			subscribeWorkspaceNotification: vi.fn(() => 1),
-			unsubscribeWorkspaceNotification: vi.fn(),
-		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -156,8 +152,14 @@ describe('floating widget window lifecycle', () => {
 
 		widget.show();
 		paint(win);
+		// Full-screen visibility is on for the show alone, so the widget lands in a
+		// full-screen app's space it is shown over but follows the user into none.
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		const showOrder = win.showInactive.mock.invocationCallOrder[0];
+		const atShow = calls.filter((_, i) => invocationCallOrder[i] < showOrder).pop();
+		expect(atShow?.[1]).toEqual({ visibleOnFullScreen: true, skipTransformProcessType: true });
 		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
-			visibleOnFullScreen: true,
+			visibleOnFullScreen: false,
 			skipTransformProcessType: true,
 		});
 	});

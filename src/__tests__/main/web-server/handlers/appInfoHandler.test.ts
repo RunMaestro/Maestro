@@ -41,7 +41,7 @@ describe('get_app_info handler', () => {
 		client = createMockClient();
 	});
 
-	it('reports version, commit hash, platform, and echoes the request id', () => {
+	it('reports version, commit hash, platform, architecture, and echoes the request id', () => {
 		handler.handleMessage(client, { type: 'get_app_info', requestId: 'req-42' });
 
 		expect(client.socket.send).toHaveBeenCalledTimes(1);
@@ -52,6 +52,9 @@ describe('get_app_info handler', () => {
 			version: '9.9.9',
 			commitHash: 'deadbeef',
 			platform: process.platform,
+			arch: process.arch,
 		});
+		// The OS version comes from the machine: present, whatever it is.
+		expect(response.osVersion).toEqual(expect.any(String));
 	});
 });

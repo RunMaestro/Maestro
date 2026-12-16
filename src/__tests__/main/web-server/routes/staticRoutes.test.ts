@@ -17,19 +17,36 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { StaticRoutes } from '../../../../main/web-server/routes/staticRoutes';
+import {
+	clearStaticRouteCaches,
+	getStaticRouteCacheStats,
+	StaticRoutes,
+} from '../../../../main/web-server/routes/staticRoutes';
+import { registerResponseCompression } from '../../../../main/web-server/asset-compression';
 import { WEB_LOGIN_PATHS } from '../../../../shared/webLogin';
 
 // Web Login. The policy itself is exercised in its own suite; here it is a
 // switch, so every pre-existing test keeps running with the gate off and the
 // gate tests below can turn it on without a users store or an Encore flag.
-const { webLogin } = vi.hoisted(() => ({
+const { webLogin, fsHooks } = vi.hoisted(() => ({
 	webLogin: {
 		required: false,
 		cli: false,
 		user: undefined as { id: string; username: string; displayName: string } | undefined,
 	},
+	fsHooks: {
+		readFile: null as ((targetPath: unknown, ...rest: unknown[]) => unknown) | null,
+	},
 }));
+
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs/promises')>();
+	return {
+		...actual,
+		readFile: (...args: Parameters<typeof actual.readFile>) =>
+			fsHooks.readFile ? fsHooks.readFile(...args) : actual.readFile(...args),
+	};
+});
 
 vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 	resolveWebRequestAuth: () => ({
@@ -587,7 +604,8 @@ describe('StaticRoutes', () => {
 				expect(manifestGzip.headers.vary).toBe('Accept-Encoding');
 				expect(gunzipSync(manifestGzip.rawPayload).toString('utf8')).toBe(manifestContent);
 
-				// BREACH guard: token-injected desktop index HTML must NEVER be compressed.
+				// BREACH guard: bare StaticRoutes without response compression leaves HTML uncompressed
+				// while still embedding a random 16-32 byte hex HTML comment mask.
 				const indexRes = await server.inject({
 					method: 'GET',
 					url: `/${securityToken}/`,
@@ -596,8 +614,175 @@ describe('StaticRoutes', () => {
 				expect(indexRes.statusCode).toBe(200);
 				expect(indexRes.headers['content-encoding']).toBeUndefined();
 				expect(indexRes.body).toContain(securityToken);
+				expect(indexRes.body).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+
+				// With registerResponseCompression wired (as in WebServer / Lite), /desktop/ HTML
+				// compresses with br/gzip + Vary while preserving the BREACH mask comment.
+				const compressedServer = Fastify();
+				registerResponseCompression(compressedServer);
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(
+					compressedServer
+				);
+				await compressedServer.ready();
+				try {
+					const desktopBr = await compressedServer.inject({
+						method: 'GET',
+						url: `/${securityToken}/desktop/`,
+						headers: { 'accept-encoding': 'br, gzip' },
+					});
+					expect(desktopBr.statusCode).toBe(200);
+					expect(desktopBr.headers['content-encoding']).toBe('br');
+					expect(desktopBr.headers.vary).toContain('Accept-Encoding');
+					const decodedHtml = brotliDecompressSync(desktopBr.rawPayload).toString('utf8');
+					expect(decodedHtml).toContain(securityToken);
+					expect(decodedHtml).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+				} finally {
+					await compressedServer.close();
+				}
+
+				// clearStaticRouteCaches drops all cached static buffers cleanly (UF-8).
+				expect(getStaticRouteCacheStats().fileEntries).toBeGreaterThan(0);
+				clearStaticRouteCaches();
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					ogImageEntries: 0,
+					ogImageBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
 			} finally {
 				await server?.close();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+
+		it('does not repopulate static route caches when in-flight async reads settle after clearStaticRouteCaches', async () => {
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-static-inflight-'));
+			const indexPath = path.join(tempRoot, 'index.html');
+			const ogPath = path.join(tempRoot, 'og-image.png');
+			const htmlBody =
+				'<!doctype html><html><head><title>Maestro</title></head><body>ok</body></html>';
+			const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			writeFileSync(indexPath, htmlBody, 'utf8');
+			writeFileSync(ogPath, pngBytes);
+
+			let releaseIndexRead!: () => void;
+			let indexReadStarted!: () => void;
+			const indexReadStartedPromise = new Promise<void>((resolve) => {
+				indexReadStarted = resolve;
+			});
+			let releaseOgRead!: () => void;
+			let ogReadStarted!: () => void;
+			const ogReadStartedPromise = new Promise<void>((resolve) => {
+				ogReadStarted = resolve;
+			});
+
+			fsHooks.readFile = (targetPath: unknown) => {
+				if (targetPath === indexPath) {
+					indexReadStarted();
+					return new Promise<string>((resolve) => {
+						releaseIndexRead = () => resolve(htmlBody);
+					});
+				}
+				if (targetPath === ogPath) {
+					ogReadStarted();
+					return new Promise<Buffer>((resolve) => {
+						releaseOgRead = () => resolve(pngBytes);
+					});
+				}
+				throw new Error(`Unexpected readFile path: ${String(targetPath)}`);
+			};
+
+			try {
+				const routes = new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken);
+				const fastify = createMockFastify();
+				routes.registerRoutes(fastify as any);
+
+				const indexReply = createMockReply();
+				const ogReply = createMockReply();
+				const pendingIndex = fastify.getRoute('GET', `/${securityToken}`)!.handler({}, indexReply);
+				const pendingOg = fastify.getRoute('GET', '/og.png')!.handler({}, ogReply);
+
+				await Promise.all([indexReadStartedPromise, ogReadStartedPromise]);
+
+				// Clear caches while both async reads are still in flight (simulating WebServer.stop()).
+				clearStaticRouteCaches();
+
+				releaseIndexRead();
+				releaseOgRead();
+				await Promise.all([pendingIndex, pendingOg]);
+
+				// Both in-flight requests still complete normally, without repopulating the cleared caches.
+				expect(indexReply.type).toHaveBeenCalledWith('text/html');
+				expect(ogReply.type).toHaveBeenCalledWith('image/png');
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					ogImageEntries: 0,
+					ogImageBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
+
+				// Subsequent requests after clear repopulate caches normally.
+				fsHooks.readFile = null;
+				const freshReply = createMockReply();
+				await fastify.getRoute('GET', `/${securityToken}`)!.handler({}, freshReply);
+				expect(getStaticRouteCacheStats().indexTemplateEntries).toBe(1);
+			} finally {
+				fsHooks.readFile = null;
+				clearStaticRouteCaches();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+
+		it('does not inflate fileCacheBytes when compressing an oversized (> 2 MiB) uncached PWA asset', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-oversized-'));
+			// Highly compressible > 2 MiB file: rejected by putFileCache, while its compressed
+			// variant is small enough to pass MAX_STATIC_CACHE_BYTES on its own.
+			const oversizedSw = `// oversized\n${'a'.repeat(2 * 1024 * 1024 + 1024)}`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), oversizedSw, 'utf8');
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const br1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br1.statusCode).toBe(200);
+				expect(br1.headers['content-encoding']).toBe('br');
+				expect(brotliDecompressSync(br1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const gz1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(gz1.statusCode).toBe(200);
+				expect(gz1.headers['content-encoding']).toBe('gzip');
+				expect(gunzipSync(gz1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const br2 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br2.statusCode).toBe(200);
+				expect(br2.headers['content-encoding']).toBe('br');
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+			} finally {
+				await server?.close();
+				clearStaticRouteCaches();
 				rmSync(tempRoot, { recursive: true, force: true });
 			}
 		});

@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	createLazyShikiObserver,
 	HIGHLIGHTED_ATTR,
+	HIGHLIGHTED_THEME_ATTR,
 } from '../../../../../renderer/components/FilePreview/shared/lazyShikiObserver';
 import { __resetForTests } from '../../../../../renderer/utils/shiki/highlighterManager';
 import { mockTheme } from '../../../../helpers/mockTheme';
@@ -169,6 +170,40 @@ describe('createLazyShikiObserver', () => {
 		handle.observe(root);
 		expect(observer.observed.length).toBe(1);
 		expect(observer.observed[0].getAttribute('class')).toBe('language-python');
+	});
+
+	it('re-observes and re-highlights elements when theme mode switches', async () => {
+		const root = makeRoot('<pre><code class="language-ts">const x = 1;</code></pre>');
+		const darkHandle = createLazyShikiObserver({
+			theme: { ...mockTheme, mode: 'dark' },
+			componentName: 'test/x',
+		});
+		darkHandle.observe(root);
+		const codeEl = root.querySelector('code')!;
+		FakeIntersectionObserver.instances[0].trigger([codeEl]);
+		await vi.waitFor(() => {
+			expect(codeEl.innerHTML).toContain('SHIKI:const x = 1;');
+		});
+		expect(codeEl.getAttribute(HIGHLIGHTED_THEME_ATTR)).toBe('github-dark');
+		darkHandle.disconnect();
+
+		// Switching to light mode must NOT skip the dark-highlighted element.
+		const lightHandle = createLazyShikiObserver({
+			theme: { ...mockTheme, mode: 'light' },
+			componentName: 'test/x',
+		});
+		lightHandle.observe(root);
+		const lightObserver = FakeIntersectionObserver.instances[1];
+		expect(lightObserver.observed).toContain(codeEl);
+
+		const prevHtml = codeEl.innerHTML;
+		lightObserver.trigger([codeEl]);
+		await vi.waitFor(() => {
+			expect(codeEl.innerHTML).not.toBe(prevHtml);
+		});
+		expect(codeEl.getAttribute(HIGHLIGHTED_ATTR)).toBe('true');
+		expect(codeEl.getAttribute(HIGHLIGHTED_THEME_ATTR)).toBe('github-light');
+		expect(codeEl.innerHTML).toContain('SHIKI:');
 	});
 
 	it('no-ops gracefully when IntersectionObserver is unavailable', () => {

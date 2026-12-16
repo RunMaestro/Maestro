@@ -185,7 +185,68 @@ describe('hostedTurns', () => {
 			text: 'hi',
 			images: ['data:image/png;base64,AA'],
 			overrides: expect.objectContaining({ model: 'opus', readOnly: true }),
+			entryId: expect.any(String),
 		});
+	});
+
+	it('draws the sent message before the host answers, under the id the host writes it with', async () => {
+		hydrateHost();
+		const session = row();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		let answer!: (value: unknown) => void;
+		act$.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+		const sent = sendHostedTurn(session, 't1', 'hello there', ['data:image/png;base64,AA']);
+		await vi.waitFor(() => expect(act$).toHaveBeenCalled(), { interval: 5 });
+		const logs = () => useSessionStore.getState().sessions[0].aiTabs[0].logs;
+		// Drawn while the host has not answered yet.
+		expect(logs()).toEqual([
+			expect.objectContaining({
+				source: 'user',
+				text: 'hello there',
+				images: ['data:image/png;base64,AA'],
+			}),
+		]);
+		const bubbleId = logs()[0].id;
+		expect(act$.mock.calls[0][2]).toMatchObject({ entryId: bubbleId });
+		answer({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } });
+		expect(await sent).toEqual({ status: 'started' });
+		expect(logs().map((entry) => entry.id)).toEqual([bubbleId]);
+	});
+
+	it.each([
+		[
+			'queued',
+			{
+				ok: true,
+				result: {
+					kind: 'send',
+					receipt: { status: 'queued', itemId: 'q1', position: 1, queueLength: 1 },
+				},
+			},
+		],
+		['refused', { ok: false, error: 'Agent is gone' }],
+	])('takes the drawn message back when the host %s it', async (_label, reply) => {
+		hydrateHost();
+		const session = row();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		act$.mockResolvedValueOnce(reply);
+		await sendHostedTurn(session, 't1', 'later', []);
+		expect(act$.mock.calls[0][2]).toMatchObject({ entryId: expect.any(String) });
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([]);
+	});
+
+	it.each([
+		['a message that already has its entry', 'hello', { entryId: 'kept-1' }],
+		['a held message', 'hello', { held: true }],
+		['a slash command', '/compact', {}],
+	])('draws no bubble for %s', async (_label, text, opts) => {
+		hydrateHost();
+		const session = row();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		await sendHostedTurn(session, 't1', text, [], opts);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([]);
+		const sentEntryId = (act$.mock.calls[0][2] as { entryId?: string }).entryId;
+		expect(sentEntryId).toBe((opts as { entryId?: string }).entryId);
 	});
 
 	it("hands a merge's context to the host tab ahead of the send, and spends it here once sent", async () => {

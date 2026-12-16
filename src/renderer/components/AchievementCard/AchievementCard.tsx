@@ -21,6 +21,11 @@ export function AchievementCard({
 	leaderboardRegistration,
 	onEscapeWithBadgeOpen,
 	variant = 'standard',
+	portraitSize,
+	timelineOpen,
+	onToggleTimeline,
+	afterStats,
+	longestRunNote,
 }: AchievementCardShellProps) {
 	const viewModel = createAchievementCardViewModel(autoRunStats);
 	const { selectedBadge, badgeContainerRef, toggleBadge } =
@@ -40,14 +45,15 @@ export function AchievementCard({
 
 	return (
 		<div
-			className={theatre ? 'relative p-3.5 rounded-lg border' : 'p-3 rounded border'}
+			// No top padding in the theatre: the medallion is centered on that edge.
+			className={theatre ? 'relative px-3.5 pb-3.5 rounded-lg border' : 'p-3 rounded border'}
 			style={
 				theatre
 					? {
-							// The gilt hairline and a velvet glow behind the portrait; the
+							// The gilt hairline and a velvet glow under the medallion; the
 							// card itself stays the theme's.
 							borderColor: `${THEATRE_COLORS.gold}88`,
-							background: `radial-gradient(ellipse at 14% 35%, ${THEATRE_COLORS.velvetTop}55, transparent 60%), ${theme.colors.bgActivity}`,
+							background: `radial-gradient(ellipse 55% 75% at 50% 0%, ${THEATRE_COLORS.velvetTop}66, transparent 70%), ${theme.colors.bgActivity}`,
 						}
 					: {
 							borderColor: theme.colors.border,
@@ -71,6 +77,7 @@ export function AchievementCard({
 				currentLevel={viewModel.currentLevel}
 				theme={theme}
 				variant={variant}
+				portraitSize={portraitSize}
 			>
 				<BadgeProgressToNext
 					theme={theme}
@@ -79,11 +86,11 @@ export function AchievementCard({
 					progressPercent={viewModel.progressPercent}
 				/>
 				{/* At the top level there is no next badge, so the celebration takes
-				    the progress bar's place beside the portrait. */}
+				    the progress bar's place by the portrait. */}
 				{viewModel.hasMaxLevel && <MaxLevelCelebration theme={theme} />}
 			</BadgeHero>
 
-			{/* In the theatre the level pips (marquee bulbs) sit under the portrait,
+			{/* In the theatre the level pips (marquee bulbs) sit under the hero,
 			    ahead of the tiles. */}
 			{theatre && progression}
 
@@ -96,12 +103,21 @@ export function AchievementCard({
 				cueSharePercent={viewModel.cueSharePercent}
 				hasCueTime={viewModel.hasCueTime}
 				longestRunFormatted={viewModel.longestRunFormatted}
+				longestRunNote={longestRunNote}
 				totalRuns={viewModel.totalRuns}
 			/>
 
+			{afterStats}
+
 			{!theatre && progression}
 
-			<BadgeHistoryTimeline theme={theme} badgeHistory={autoRunStats.badgeHistory} />
+			<BadgeHistoryTimeline
+				theme={theme}
+				badgeHistory={autoRunStats.badgeHistory}
+				variant={variant}
+				open={timelineOpen}
+				onToggle={onToggleTimeline}
+			/>
 		</div>
 	);
 }

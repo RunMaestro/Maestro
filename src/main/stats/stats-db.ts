@@ -144,6 +144,17 @@ export class StatsDB {
 	private db: Database.Database | null = null;
 	private dbPath: string;
 	private initialized = false;
+	/**
+	 * True when main startup armed deferred initialization so `stats.db` is not
+	 * opened before the primary window shell loads. Any early caller hitting
+	 * `isReady()`, `database`, `getInitializationResult()`, `vacuum()`, or
+	 * `checkIntegrity()` synchronously triggers `ensureInitialized()` on demand.
+	 */
+	private deferredInitPending = false;
+	/** True when a deferred initialization attempt failed and should not retry on every call. */
+	private deferredInitFailed = false;
+	/** Optional error handler invoked once when deferred initialization fails. */
+	private deferredInitOnError: ((error: unknown) => void) | null = null;
 	/** Set when `initialize()` had to replace a damaged database; see getInitializationResult. */
 	private initializationResult: StatsInitializationResult | null = null;
 	/** Unref'd deferred maintenance timer for daily backup and weekly VACUUM. */
@@ -162,6 +173,9 @@ export class StatsDB {
 	 * Replaces the repeated `if (!this.db) throw` guard clauses.
 	 */
 	get database(): Database.Database {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		if (!this.initialized || !this.db) throw new Error('Database not initialized');
 		return this.db;
 	}
@@ -169,6 +183,54 @@ export class StatsDB {
 	// ============================================================================
 	// Lifecycle
 	// ============================================================================
+
+	/**
+	 * Arm deferred initialization so `stats.db` is not opened synchronously
+	 * before window creation. The database opens either when the deferred startup
+	 * tick calls `ensureStatsInitialized()` or on demand when any caller accesses
+	 * `isReady()`, `database`, `getInitializationResult()`, `vacuum()`, or
+	 * `checkIntegrity()`.
+	 */
+	armDeferredInitialize(onError?: (error: unknown) => void): void {
+		if (this.initialized && this.db) return;
+		this.deferredInitPending = true;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = onError ?? null;
+	}
+
+	/**
+	 * Ensure the database is initialized once. Safe to call repeatedly or from
+	 * deferred startup and early IPC handlers alike. Returns true when ready,
+	 * false if initialization failed.
+	 */
+	ensureInitialized(): boolean {
+		if (this.initialized && this.db) {
+			this.deferredInitPending = false;
+			return true;
+		}
+		if (this.deferredInitFailed) {
+			return false;
+		}
+		const onError = this.deferredInitOnError;
+		this.deferredInitPending = false;
+		this.deferredInitOnError = null;
+		try {
+			this.initialize();
+			return true;
+		} catch (error) {
+			this.deferredInitFailed = true;
+			onError?.(error);
+			return false;
+		}
+	}
+
+	/**
+	 * Async wrapper around `ensureInitialized()` for deferred startup and
+	 * async callers awaiting stats readiness.
+	 */
+	async ensureStatsInitialized(): Promise<boolean> {
+		return this.ensureInitialized();
+	}
 
 	/**
 	 * Initialize the database - create file, tables, and indexes.
@@ -179,6 +241,9 @@ export class StatsDB {
 	 * 3. Create a fresh database
 	 */
 	initialize(): void {
+		this.deferredInitPending = false;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = null;
 		if (this.initialized) {
 			return;
 		}
@@ -309,6 +374,9 @@ export class StatsDB {
 	 */
 	close(): void {
 		this.cancelDeferredMaintenance();
+		this.deferredInitPending = false;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = null;
 		if (this.db) {
 			flushQueryEventsSync();
 			// Ensure short-lived sessions that exit before the deferred maintenance
@@ -331,6 +399,9 @@ export class StatsDB {
 	 * Check if database is initialized and ready
 	 */
 	isReady(): boolean {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		return this.initialized && this.db !== null;
 	}
 
@@ -361,6 +432,9 @@ export class StatsDB {
 	 * Run VACUUM on the database to reclaim unused space and optimize structure.
 	 */
 	vacuum(): { success: boolean; bytesFreed: number; error?: string } {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		if (!this.db) {
 			return { success: false, bytesFreed: 0, error: 'Database not initialized' };
 		}
@@ -474,6 +548,9 @@ export class StatsDB {
 	 * Check the integrity of the database using SQLite's PRAGMA integrity_check.
 	 */
 	checkIntegrity(): IntegrityCheckResult {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		if (!this.db) {
 			return { ok: false, errors: ['Database not initialized'] };
 		}
@@ -1147,6 +1224,9 @@ export class StatsDB {
 	 * notice was already shown and cleared).
 	 */
 	getInitializationResult(): StatsInitializationResult | null {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		return this.initializationResult;
 	}
 
@@ -1170,4 +1250,11 @@ export class StatsDB {
 		).get() as { earliest: number | null } | undefined;
 		return typeof row?.earliest === 'number' ? row.earliest : null;
 	}
+}
+
+/**
+ * Ensure a `StatsDB` instance has completed initialization.
+ */
+export async function ensureStatsInitialized(db: StatsDB): Promise<boolean> {
+	return db.ensureStatsInitialized();
 }

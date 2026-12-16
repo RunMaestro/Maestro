@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Theme } from '../../types';
 import {
 	highlightCodeToTokenLines,
@@ -89,6 +89,95 @@ export function CodeSyntaxPreview({
 
 	const lineCount = activeTokenLines ? activeTokenLines.length : (plainLines?.length ?? 0);
 	const gutterWidth = Math.max(2, String(lineCount).length);
+	const gutterStyle = useMemo(
+		() => ({
+			display: 'inline-block' as const,
+			minWidth: `${gutterWidth}ch`,
+			paddingRight: '1em',
+			textAlign: 'right' as const,
+			userSelect: 'none' as const,
+			opacity: 0.45,
+		}),
+		[gutterWidth]
+	);
+
+	// Group larger rich code files into 50-line containment blocks so offscreen
+	// lines skip layout and paint without paying per-line content-visibility
+	// intersection overhead on tiny snippets.
+	const CODE_CHUNK_SIZE = 50;
+	const renderLineBlock = (startIdx: number, endIdx: number, containBlock: boolean) => {
+		const blockLineCount = endIdx - startIdx;
+		const lines: ReactNode[] = [];
+		if (activeTokenLines) {
+			for (let idx = startIdx; idx < endIdx; idx++) {
+				const lineTokens = activeTokenLines[idx];
+				const lineNumber = idx + 1;
+				lines.push(
+					<span
+						key={lineNumber}
+						{...sourceLineProps(lineNumber)}
+						style={{ display: 'block', whiteSpace: 'pre', minHeight: '1.5em' }}
+					>
+						<span className="react-syntax-highlighter-line-number linenumber" style={gutterStyle}>
+							{lineNumber}
+						</span>
+						{lineTokens.map((tok, tIdx) => {
+							const style = shikiTokenStyle(tok);
+							return style ? (
+								<span key={tIdx} style={style}>
+									{tok.content}
+								</span>
+							) : (
+								tok.content
+							);
+						})}
+					</span>
+				);
+			}
+		} else {
+			const sourceLines = plainLines ?? [];
+			for (let idx = startIdx; idx < endIdx; idx++) {
+				const lineNumber = idx + 1;
+				lines.push(
+					<span
+						key={lineNumber}
+						{...sourceLineProps(lineNumber)}
+						style={{ display: 'block', whiteSpace: 'pre', minHeight: '1.5em' }}
+					>
+						<span className="react-syntax-highlighter-line-number linenumber" style={gutterStyle}>
+							{lineNumber}
+						</span>
+						{sourceLines[idx]}
+					</span>
+				);
+			}
+		}
+
+		if (!containBlock) {
+			return lines;
+		}
+		return (
+			<span
+				key={`chunk-${startIdx}`}
+				style={{
+					display: 'block',
+					contentVisibility: 'auto',
+					containIntrinsicSize: `auto ${blockLineCount * 1.5}em`,
+				}}
+			>
+				{lines}
+			</span>
+		);
+	};
+
+	const useChunkContainment = lineCount > CODE_CHUNK_SIZE;
+	const renderedChunks: ReactNode = useChunkContainment
+		? Array.from({ length: Math.ceil(lineCount / CODE_CHUNK_SIZE) }, (_, chunkIdx) => {
+				const startIdx = chunkIdx * CODE_CHUNK_SIZE;
+				const endIdx = Math.min(lineCount, startIdx + CODE_CHUNK_SIZE);
+				return renderLineBlock(startIdx, endIdx, true);
+			})
+		: renderLineBlock(0, lineCount, false);
 
 	return (
 		<div
@@ -103,63 +192,7 @@ export function CodeSyntaxPreview({
 				overflowX: 'auto',
 			}}
 		>
-			<code className={language ? `language-${language}` : undefined}>
-				{activeTokenLines
-					? activeTokenLines.map((lineTokens, idx) => {
-							const lineNumber = idx + 1;
-							return (
-								<span
-									key={lineNumber}
-									{...sourceLineProps(lineNumber)}
-									style={{ display: 'block', whiteSpace: 'pre', minHeight: '1.5em' }}
-								>
-									<span
-										className="react-syntax-highlighter-line-number linenumber"
-										style={{
-											display: 'inline-block',
-											minWidth: `${gutterWidth}ch`,
-											paddingRight: '1em',
-											textAlign: 'right',
-											userSelect: 'none',
-											opacity: 0.45,
-										}}
-									>
-										{lineNumber}
-									</span>
-									{lineTokens.map((tok, tIdx) => (
-										<span key={tIdx} style={shikiTokenStyle(tok)}>
-											{tok.content}
-										</span>
-									))}
-								</span>
-							);
-						})
-					: (plainLines ?? []).map((lineText, idx) => {
-							const lineNumber = idx + 1;
-							return (
-								<span
-									key={lineNumber}
-									{...sourceLineProps(lineNumber)}
-									style={{ display: 'block', whiteSpace: 'pre', minHeight: '1.5em' }}
-								>
-									<span
-										className="react-syntax-highlighter-line-number linenumber"
-										style={{
-											display: 'inline-block',
-											minWidth: `${gutterWidth}ch`,
-											paddingRight: '1em',
-											textAlign: 'right',
-											userSelect: 'none',
-											opacity: 0.45,
-										}}
-									>
-										{lineNumber}
-									</span>
-									{lineText}
-								</span>
-							);
-						})}
-			</code>
+			<code className={language ? `language-${language}` : undefined}>{renderedChunks}</code>
 		</div>
 	);
 }

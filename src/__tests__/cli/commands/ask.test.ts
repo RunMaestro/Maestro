@@ -192,6 +192,46 @@ describe('ask command', () => {
 		expect(peerSend.mock.calls[0][0]).not.toHaveProperty('fromSessionId');
 	});
 
+	// The Maestro system prompt tells every agent to pass `--from`: it names the asker on the host
+	// as the caller's own identity does, instead of refusing the consult.
+	it('names the --from agent to the host of a hosted agent', async () => {
+		process.env[CALLER_AGENT_ID_ENV_VAR] = 'someone-else';
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		const peerSend = vi.fn().mockResolvedValue({
+			type: 'cross_agent_ask_result',
+			success: true,
+			answer: 'ok',
+		});
+		vi.mocked(getSessionById).mockImplementation(((id: string) =>
+			id === 'resolved-kensho'
+				? { id, name: 'Kensho', toolType: 'claude-code', cwd: '/k', projectRoot: '/k' }
+				: {
+						id: 'resolved-builder',
+						name: 'Builder',
+						toolType: 'claude-code',
+						cwd: '/p',
+						projectRoot: '/p',
+						liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+					}) as never);
+		peerBridge.sendCommand = peerSend;
+		try {
+			await ask('builder', 'Where is the gate?', { from: 'kensho' });
+		} finally {
+			peerBridge.sendCommand = null;
+			vi.mocked(getSessionById).mockImplementation(() => undefined);
+		}
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
+		expect(peerSend.mock.calls[0][0]).toMatchObject({
+			type: 'cross_agent_ask',
+			askerKey: buildRemoteAskerKey({
+				machine: os.hostname(),
+				agentId: 'resolved-kensho',
+				tabId: CROSS_AGENT_ASK_TAB_ID,
+			}),
+			fromAgentName: 'Kensho',
+		});
+	});
+
 	it('rejects an empty question', async () => {
 		const sendCommand = mockClient({ success: true });
 		await ask('pedtome', '   ', {});

@@ -675,11 +675,13 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				    compact, since the header has no room for a filename. */}
 				{showSidebarOpener && <NowPlayingIndicator theme={theme} compact />}
 				<div className="flex items-center gap-2 text-sm font-medium min-w-0 overflow-hidden">
-					{/* Session name - hidden at narrow widths via CSS container query */}
+					{/* Session name - hidden at narrow widths via CSS container query.
+					    No min-width: a floor pads a short name ("rc") out to the floor and
+					    leaves a gap before the mode pill. No max-width either: a hard cap
+					    truncates a name that had space to spare. `truncate` already lets
+					    flex shrink it to zero, so it is only cut when the pills need room. */}
 					{showAgentName && (
-						<span className="header-session-name truncate min-w-[6rem] sm:max-w-[260px] xl:max-w-[360px]">
-							{activeSession.name}
-						</span>
+						<span className="header-session-name truncate">{activeSession.name}</span>
 					)}
 					{activeSession.bookmarked && (
 						<Bookmark

@@ -13,6 +13,7 @@ import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floati
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
 import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
+import type { NamedTunnelConfig } from '../../shared/liveMode';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -46,6 +47,14 @@ export interface BootstrapSettings {
 	/** Stable identity for this local host, deliberately excluded from synchronized settings. */
 	maestroRemoteInstanceId?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
+	// The user's own Cloudflare tunnel for Remote Control (fixed hostname). Kept
+	// here for the same reason, and because the token is a secret and one tunnel
+	// run from two machines would split its traffic between them.
+	remoteControlNamedTunnel?: NamedTunnelConfig | null;
 }
 
 // ============================================================================
@@ -132,12 +141,16 @@ export interface MaestroSettings {
 	// Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100).
 	// A high-water mark, not the live score - see src/shared/delegation.ts.
 	delegationMilestone: number;
+	// Cost of history before Maestro tracked it, added to the lifetime total (About, stats-lifetime).
+	lifetimeCostAdjustmentUsd: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
 	// Spell check in input areas
 	spellCheck: boolean;
 	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.
 	userJourneyEnabled: boolean;
+	// Ask before quitting or closing the main window while agents are working
+	confirmQuitWhileBusy: boolean;
 	// Usage Dashboard provider quota auto-refresh cadence, keyed by provider id
 	// ('claude-code' | 'codex'); value is the interval in ms (0 = off). Read by
 	// the main-process background scheduler (usage-refresh-scheduler.ts).

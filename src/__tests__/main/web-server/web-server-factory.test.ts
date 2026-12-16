@@ -61,6 +61,7 @@ function getCallback<T = (...args: any[]) => any>(server: unknown, key: string):
 vi.mock('../../../main/tunnel-manager', () => ({
 	tunnelManager: {
 		getStatus: vi.fn().mockReturnValue({ isRunning: false, url: null, error: null }),
+		onEstablished: vi.fn(() => () => {}),
 	},
 }));
 

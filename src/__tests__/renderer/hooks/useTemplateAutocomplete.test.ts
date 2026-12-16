@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useTemplateAutocomplete } from '../../../renderer/hooks/input/useTemplateAutocomplete';
+import { beginImeComposition } from '../../helpers/ime';
 import { TEMPLATE_VARIABLES, availableTemplateVariables } from '../../../shared/templateVariables';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
@@ -754,6 +755,7 @@ describe('useTemplateAutocomplete', () => {
 				openAutocomplete(result);
 				onChangeMock.mockClear();
 
+				beginImeComposition();
 				for (const ime of [{ nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
 					const preventDefault = vi.fn();
 					let handled = true;

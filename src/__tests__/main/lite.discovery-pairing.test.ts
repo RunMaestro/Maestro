@@ -844,6 +844,35 @@ describe('executable adapters with mocked operating-system I/O', () => {
 		manager.stop();
 		expect(manager.isSearchingTailscalePeers()).toBe(false);
 	});
+	it('reports empty instead of unavailable when Tailscale peer discovery finds zero online peers and named Services fail', async () => {
+		const manager = new DiscoveryManager(
+			() => undefined,
+			() => undefined,
+			{
+				status: async () =>
+					JSON.stringify({
+						BackendState: 'Running',
+						CurrentTailnet: { MagicDNSSuffix: 'synthetic.ts.net' },
+						Self: { ID: 'self', DNSName: 'self.synthetic.ts.net.' },
+						Peer: {},
+					}),
+				services: async () => {
+					throw Object.assign(new Error('unknown subcommand: service'), {
+						status: 'unavailable',
+					});
+				},
+			}
+		);
+		try {
+			await manager.start({ lan: false, tailscale: true, tailscalePeers: true });
+			expect(manager.snapshot().sources.tailscale).toEqual({
+				status: 'empty',
+				message: 'No other online Tailscale devices found yet.',
+			});
+		} finally {
+			manager.stop();
+		}
+	});
 	it('grants a fresh confirmation window after PIN verification without breaking grant binding', async () => {
 		const f = await fixture();
 		const id = await f.request();

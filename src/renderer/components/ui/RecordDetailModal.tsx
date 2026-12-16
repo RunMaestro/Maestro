@@ -31,6 +31,7 @@ import { highlightMatches } from '../../utils/highlightMatches';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { isImeComposing } from '../../utils/ime';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 
 const KEY_HINTS: { keys: string[]; label: string }[] = [
 	{ keys: ['←', '→'], label: 'Row' },
@@ -131,6 +132,10 @@ export function RecordDetailModal({
 
 	const canPrev = index > 0;
 	const canNext = index < total - 1;
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: canPrev ? () => onNavigate(index - 1) : undefined,
+		onNext: canNext ? () => onNavigate(index + 1) : undefined,
+	});
 
 	const copyValue = async (value: string) => {
 		if (await safeClipboardWrite(value)) flashCopiedToClipboard(value);
@@ -264,7 +269,7 @@ export function RecordDetailModal({
 			contentClassName="flex flex-col flex-1 min-h-0"
 			testId={`${testIdPrefix}-modal`}
 		>
-			<div className="flex flex-col flex-1 min-h-0" onKeyDown={handleKeyDown}>
+			<div className="flex flex-col flex-1 min-h-0" onKeyDown={handleKeyDown} {...swipeNavigation}>
 				{/* Filter */}
 				<div
 					className="px-4 py-3 border-b shrink-0 flex items-center gap-2"

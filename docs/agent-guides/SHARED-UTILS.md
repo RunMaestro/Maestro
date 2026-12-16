@@ -827,14 +827,14 @@ Rendering rule: no surface may display the raw structured output as if it were t
 
 Singleton `logger` instance (class `Logger extends EventEmitter`):
 
-| Method                    | Signature                                            | Purpose                                                                                   |
-| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                              |
-| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                             |
-| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                |
-| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                           |
-| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                        |
-| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled on Windows. Path: `%APPDATA%/Maestro/logs/maestro-debug.log`. |
+| Method                    | Signature                                            | Purpose                                                                                                                                               |
+| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                                                                                          |
+| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                                                                                         |
+| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                                                                            |
+| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                                                                                       |
+| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                                                                                    |
+| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled in the desktop main process on every platform. Path: `<app data>/Maestro/logs/maestro-debug-YYYY-MM-DD.log`, kept 7 days. |
 
 ### Renderer Logger (`src/renderer/utils/logger.ts`)
 
@@ -885,10 +885,9 @@ Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 ### Shell Detection (`src/main/utils/shellDetector.ts`)
 
-| Function                   | Signature                    | Purpose                                                                                          |
-| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `detectShells()`           | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
-| `getShellCommand(shellId)` | `(string) => string`         | Map shell ID to executable name.                                                                 |
+| Function         | Signature                    | Purpose                                                                                          |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `detectShells()` | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
 
 ### SSH Spawn Wrapper (`src/main/utils/ssh-spawn-wrapper.ts`)
 

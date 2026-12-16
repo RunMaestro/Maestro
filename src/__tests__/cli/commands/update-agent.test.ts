@@ -361,6 +361,127 @@ describe('update-agent command', () => {
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
+	describe('--cyber-access-program (Codex Daybreak)', () => {
+		const mockCodexAgent = (toolType = 'codex') =>
+			vi.mocked(getSessionById).mockReturnValue({ id: 'full-session-id', toolType } as never);
+
+		it('sends the program as a typed config field for a Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak-blue' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'update_session_config',
+					configPatch: { cyberAccessProgram: 'daybreak_blue' },
+				}),
+				'update_session_config_result'
+			);
+		});
+
+		it.each([
+			['default', null],
+			['off', 'standard'],
+			['standard', 'standard'],
+		])('maps %s to %s (default clears the field)', async (input, expected) => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: input });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: expected } }),
+				'update_session_config_result'
+			);
+		});
+
+		it('rejects an unknown program before contacting the app', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_green' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--cyber-access-program expects')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('rejects a Daybreak program on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_red' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('rejects standard on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'standard' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('allows default (clear) on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'default' });
+
+			expect(formatError).not.toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: null } }),
+				'update_session_config_result'
+			);
+		});
+	});
+
 	describe('--codex-transport', () => {
 		const codexAgent = () =>
 			vi
@@ -439,6 +560,184 @@ describe('update-agent command', () => {
 				expect.stringContaining('only applies to Codex agents')
 			);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+	});
+
+	describe('--control-mode', () => {
+		const agentOf = (toolType: string, sshEnabled = false, savedMode?: string) =>
+			vi.mocked(getSessionById).mockReturnValue({
+				id: 'full-session-id',
+				toolType,
+				...(savedMode ? { harnessControlMode: savedMode } : {}),
+				...(sshEnabled
+					? {
+							sessionSshRemoteConfig: {
+								enabled: true,
+								remoteId: 'box',
+								workingDirOverride: '/srv',
+							},
+						}
+					: {}),
+			} as never);
+
+		const connect = () => {
+			const sendCommand = vi.fn().mockResolvedValue({ success: true });
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return sendCommand;
+		};
+
+		const lastJson = () => JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+
+		it('sends native on a provider with native control, and prints it', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'Native' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'update_session_config',
+					sessionId: 'full-session-id',
+					configPatch: { harnessControlMode: 'native' },
+				}),
+				'update_session_config_result'
+			);
+			expect(consoleSpy).toHaveBeenCalledWith('  Control mode: native');
+			expect(processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('sends current as given; the app stores it as unset, as Edit Agent does', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'current', json: true });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { harnessControlMode: 'current' } }),
+				'update_session_config_result'
+			);
+			expect(lastJson()).toMatchObject({
+				success: true,
+				config: { harnessControlMode: 'current' },
+			});
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('refuses an unknown value before contacting the app', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'sdk' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--control-mode expects current or native, got "sdk"')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('refuses a provider without native control', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('codex');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--control-mode only applies to agents with native control')
+			);
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('"full-session-id" is a codex agent')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('saves native on an SSH agent, as Edit Agent does, and says turns there are refused', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code', true);
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', json: true });
+
+			expect(lastJson()).toMatchObject({
+				success: true,
+				config: { harnessControlMode: 'native' },
+				notices: [expect.stringContaining('Native control is local-only')],
+			});
+		});
+
+		it('says nothing when the same command turns SSH off', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code', true);
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'none', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('says it when the same command turns SSH on', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'box' });
+
+			expect(consoleSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Native control is local-only')
+			);
+		});
+
+		it('says it when SSH is turned on for an agent already saved as native', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson()).toMatchObject({
+				success: true,
+				notices: [expect.stringContaining('Native control is local-only')],
+			});
+		});
+
+		it('says nothing on an update that changes neither the mode nor SSH', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { model: 'nous/welcome', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('says nothing when a native SSH agent is switched to current', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'current', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('ignores a stale native value on a provider without native control', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('codex', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
 		});
 	});
 

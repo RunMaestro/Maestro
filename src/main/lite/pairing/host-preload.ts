@@ -2,10 +2,23 @@ import { ipcRenderer } from 'electron';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import type { LocalRequest } from './protocol';
 import type { DirectAccessState } from './direct-tailnet';
+interface CloudflareAccessState {
+	enabled: boolean;
+	ready: boolean;
+	checking: boolean;
+	starting: boolean;
+	installed: boolean;
+	running: boolean;
+	origin?: string;
+	error?: string;
+	message: string;
+}
+
 interface State {
 	enabled: boolean;
 	direct: DirectAccessState;
 	lan?: DirectAccessState & { interfaceAddress?: string };
+	cloudflare?: CloudflareAccessState;
 	advertising: boolean;
 	requests: LocalRequest[];
 	devices: Array<{ id: string; name: string; createdAt: number }>;
@@ -106,20 +119,25 @@ window.addEventListener('DOMContentLoaded', () => {
 						? 'updates-heading'
 						: selectedRequest
 							? 'request-title-' + selectedRequest
-							: latest?.direct.ready || latest?.lan?.ready || latest?.enabled
+							: latest?.direct.ready ||
+								  latest?.lan?.ready ||
+								  latest?.cloudflare?.ready ||
+								  latest?.enabled
 								? 'waiting-heading'
 								: 'access-heading';
 		el(heading)?.focus();
 	}
 
-	/** Show pairing progress for the active request or a ready direct or HTTPS transport. */
+	/** Show pairing progress for the active request or a ready direct, Cloudflare, or HTTPS transport. */
 	function renderFlow(state: State): void {
 		const current = state.requests.find((row) => row.requestId === selectedRequest);
 		const connecting = page === 'connect';
+		const cloudflareReady = !!state.cloudflare?.ready;
 		const ready =
 			state.direct.ready ||
 			state.lan?.ready ||
-			(state.enabled && !state.direct.enabled && !state.lan?.enabled);
+			cloudflareReady ||
+			(state.enabled && !state.direct.enabled && !state.lan?.enabled && !state.cloudflare?.enabled);
 		el('manage-page').hidden = page !== 'manage';
 		el('attended-options').hidden = page !== 'https';
 		el('updates').hidden = page !== 'updates';
@@ -130,7 +148,7 @@ window.addEventListener('DOMContentLoaded', () => {
 		button('manage-access').hidden =
 			!connecting || (!!current && OPEN_REQUEST_STATES.includes(current.state));
 		el('flow-progress').hidden = !connecting;
-		setText(el('page-title'), connecting ? 'Connect another device' : 'Device access');
+		setText(el('page-title'), connecting ? 'Remote Desktop Access' : 'Manage remote access');
 		const progress =
 			current?.state === 'pin-issued'
 				? 'Step 3 of 4 · Enter the code'
@@ -143,10 +161,40 @@ window.addEventListener('DOMContentLoaded', () => {
 							: current
 								? 'Request closed'
 								: ready
-									? 'Step 1 of 4 · Choose this computer'
+									? cloudflareReady
+										? 'Step 1 of 4 · Share the invitation'
+										: 'Step 1 of 4 · Choose this computer'
 									: 'Get ready';
 		setText(el('flow-progress'), progress);
 		setText(el('how-to-name'), state.name);
+		setText(
+			el('waiting-heading'),
+			cloudflareReady
+				? 'Share this invitation with your other computer'
+				: 'Connect from your other computer'
+		);
+		el('waiting-direct-copy').hidden = cloudflareReady;
+		el('waiting-cloudflare-panel').hidden = !cloudflareReady;
+		if (cloudflareReady) {
+			if (input('cf-invitation').value !== (state.invitation?.text ?? ''))
+				input('cf-invitation').value = state.invitation?.text ?? '';
+			const cfImage = el('cf-invitation-qr') as HTMLImageElement;
+			if (state.invitation) {
+				if (cfImage.getAttribute('src') !== state.invitation.qr) cfImage.src = state.invitation.qr;
+				cfImage.hidden = false;
+			} else {
+				cfImage.removeAttribute('src');
+				cfImage.hidden = true;
+			}
+			setText(
+				el('cf-invitation-expiry'),
+				state.invitation
+					? 'Expires at ' + clock.format(state.invitation.expiresAt) + '.'
+					: 'Invitation expired. Choose New invitation to create a fresh one.'
+			);
+			button('cf-copy-invitation').disabled = pending > 0 || !state.invitation;
+			button('cf-refresh-invitation').disabled = pending > 0;
+		}
 		const others = state.requests.filter(
 			(row) => OPEN_REQUEST_STATES.includes(row.state) && row.requestId !== selectedRequest
 		);
@@ -154,14 +202,33 @@ window.addEventListener('DOMContentLoaded', () => {
 		setText(button('next-request'), 'Next request (' + others.length + ')');
 	}
 
-	/** Render direct access controls using only interfaces eligible for private LAN connections. */
+	/** Render direct access controls for Tailscale, private LAN, and managed Cloudflare Tunnel transports. */
 	function renderAccess(state: State): void {
 		const transport = el('access-transport') as HTMLSelectElement;
 		if (state.lan?.enabled) transport.value = 'lan';
 		else if (state.direct.enabled) transport.value = 'tailscale';
+		else if (state.cloudflare?.enabled) transport.value = 'cloudflare';
 		transport.disabled =
-			pending > 0 || state.enabled || state.direct.enabled || !!state.lan?.enabled;
+			pending > 0 ||
+			state.enabled ||
+			state.direct.enabled ||
+			!!state.lan?.enabled ||
+			!!state.cloudflare?.enabled;
 		const lan = transport.value === 'lan';
+		const cf = transport.value === 'cloudflare';
+		const cloudflare: CloudflareAccessState = state.cloudflare ?? {
+			enabled: false,
+			ready: false,
+			checking: false,
+			starting: false,
+			installed: state.endpoints.length > 0,
+			running: state.endpoints.length > 0,
+			origin: state.endpoints[0],
+			message:
+				state.endpoints.length > 0
+					? 'Cloudflare tunnel is running. Turn on access to create an invitation for Maestro Lite.'
+					: 'Install cloudflared to create an HTTPS Cloudflare tunnel for Maestro Lite.',
+		};
 		const direct = lan
 			? (state.lan ?? {
 					enabled: false,
@@ -190,45 +257,89 @@ window.addEventListener('DOMContentLoaded', () => {
 		network.disabled = pending > 0 || !!state.lan?.enabled;
 		el('lan-network-label').hidden = !lan;
 		el('lan-access-help').hidden = !lan;
-		setText(el('access-mode'), lan ? 'Access over local network (LAN)' : 'Access over Tailscale');
-		const mode = direct.enabled
-			? direct.ready
-				? 'on'
-				: 'blocked'
-			: direct.origin || (lan && !!network.value)
-				? 'off'
-				: direct.checking
-					? 'checking'
-					: 'unavailable';
+		el('cloudflare-access-help').hidden = !cf;
+		setText(
+			el('access-mode'),
+			cf
+				? 'Access over Cloudflare Tunnel'
+				: lan
+					? 'Access over local network (LAN)'
+					: 'Access over Tailscale'
+		);
+		const cfHost = (() => {
+			if (!cloudflare.origin) return '';
+			try {
+				return new URL(cloudflare.origin).host;
+			} catch {
+				return cloudflare.origin;
+			}
+		})();
+		const mode = cf
+			? cloudflare.enabled
+				? cloudflare.ready
+					? 'on'
+					: 'blocked'
+				: cloudflare.running && cloudflare.origin
+					? 'off'
+					: cloudflare.checking || cloudflare.starting
+						? 'checking'
+						: 'unavailable'
+			: direct.enabled
+				? direct.ready
+					? 'on'
+					: 'blocked'
+				: direct.origin || (lan && !!network.value)
+					? 'off'
+					: direct.checking
+						? 'checking'
+						: 'unavailable';
 		const copy: Record<typeof mode, [string, string, string]> = {
 			checking: [
-				lan ? 'Checking the local network…' : 'Checking Tailscale on this computer…',
+				cf
+					? cloudflare.starting
+						? 'Starting Cloudflare tunnel…'
+						: 'Checking Cloudflare tunnel on this computer…'
+					: lan
+						? 'Checking the local network…'
+						: 'Checking Tailscale on this computer…',
 				'',
 				'',
 			],
 			unavailable: [
-				lan
-					? 'No private local network is available on this computer.'
-					: "Tailscale isn't ready on this computer.",
+				cf
+					? cloudflare.installed
+						? 'Cloudflare tunnel is off.'
+						: 'cloudflared is not installed on this computer.'
+					: lan
+						? 'No private local network is available on this computer.'
+						: "Tailscale isn't ready on this computer.",
 				'Off',
 				'',
 			],
 			off: [
-				lan
-					? 'Turn on access so Maestro Lite can find this computer on your local network. Each new device needs a pairing code and your approval.'
-					: 'Turn on access so Maestro Lite on your other devices can find this computer over Tailscale. Each new device needs a pairing code and your approval.',
+				cf
+					? cfHost
+						? `Cloudflare tunnel is running (${cfHost}). Turn on access to create an invitation for another Maestro or Maestro Lite.`
+						: 'Turn on access to create an invitation for another Maestro or Maestro Lite.'
+					: lan
+						? 'Turn on access so another Maestro or Maestro Lite can find this computer on your local network. Each new device needs a pairing code and your approval.'
+						: 'Turn on access so another Maestro or Maestro Lite on your other devices can find this computer over Tailscale. Each new device needs a pairing code and your approval.',
 				'Off',
 				'',
 			],
 			on: [
-				lan
-					? 'On. Devices on your local network can find this computer and ask to pair.'
-					: 'On. Devices on your Tailscale network can find this computer and ask to pair.',
+				cf
+					? 'On. Devices with an invitation can request pairing over your Cloudflare tunnel.'
+					: lan
+						? 'On. Devices on your local network can find this computer and ask to pair.'
+						: 'On. Devices on your Tailscale network can find this computer and ask to pair.',
 				'On',
 				'on',
 			],
 			blocked: [
-				"Access is on, but other devices can't reach this computer right now.",
+				cf
+					? "Access is on, but the Cloudflare tunnel isn't available right now."
+					: "Access is on, but other devices can't reach this computer right now.",
 				'Unavailable',
 				'warn',
 			],
@@ -237,14 +348,20 @@ window.addEventListener('DOMContentLoaded', () => {
 		setText(
 			el('access-heading'),
 			mode === 'checking'
-				? 'Checking this computer'
+				? cf && cloudflare.starting
+					? 'Starting Cloudflare tunnel'
+					: 'Checking this computer'
 				: mode === 'blocked'
 					? 'Reconnect this computer'
 					: mode === 'unavailable'
-						? lan
-							? 'Connect to a local network first'
-							: 'Connect Tailscale first'
-						: 'Make this computer available'
+						? cf
+							? cloudflare.installed
+								? 'Start Cloudflare tunnel first'
+								: 'Install cloudflared first'
+							: lan
+								? 'Connect to a local network first'
+								: 'Connect Tailscale first'
+						: 'Allow another Maestro to control this computer'
 		);
 		setText(el('status'), status);
 		setText(el('access-badge'), badge);
@@ -253,21 +370,54 @@ window.addEventListener('DOMContentLoaded', () => {
 		const showReason =
 			mode === 'unavailable' || mode === 'blocked' || (lan && direct.ready && !state.advertising);
 		el('direct-status').hidden = !showReason;
-		setText(el('direct-status'), showReason ? direct.message : '');
+		setText(
+			el('direct-status'),
+			showReason ? (cf ? cloudflare.error || cloudflare.message : direct.message) : ''
+		);
 		el('direct-setup').hidden = mode !== 'off';
 		button('enable-direct').hidden = mode !== 'off';
 		button('enable-direct').disabled = pending > 0 || mode !== 'off';
-		button('open-tailscale').hidden = lan || !showReason;
+		setText(
+			button('enable-direct'),
+			cf ? 'Turn on access and show invitation' : 'Turn on access and continue'
+		);
+		button('open-tailscale').hidden = lan || cf || !showReason;
 		button('open-tailscale').classList.toggle('primary', mode === 'unavailable');
+		const showStartTunnel =
+			cf &&
+			(cloudflare.starting ||
+				((mode === 'unavailable' || mode === 'blocked') && cloudflare.installed));
+		button('start-tunnel').hidden = !showStartTunnel;
+		button('start-tunnel').disabled = pending > 0 || cloudflare.starting;
+		setText(
+			button('start-tunnel'),
+			cloudflare.starting ? 'Starting Cloudflare tunnel…' : 'Start Cloudflare tunnel'
+		);
+		button('start-tunnel').classList.toggle(
+			'primary',
+			mode === 'unavailable' && cloudflare.installed
+		);
+		const showInstallCloudflared = cf && mode === 'unavailable' && !cloudflare.installed;
+		button('install-cloudflared').hidden = !showInstallCloudflared;
+		button('install-cloudflared').disabled = pending > 0;
+		button('install-cloudflared').classList.toggle('primary', showInstallCloudflared);
 		button('refresh').hidden = !showReason;
-		button('refresh').classList.toggle('primary', mode === 'blocked');
+		button('refresh').classList.toggle('primary', mode === 'blocked' && !showStartTunnel);
 		button('disable-direct').hidden = !state.direct.enabled;
 		button('disable-direct').disabled = pending > 0;
 		button('disable-lan').hidden = !state.lan?.enabled;
 		button('disable-lan').disabled = pending > 0;
+		button('disable-cloudflare').hidden = !state.cloudflare?.enabled;
+		button('disable-cloudflare').disabled = pending > 0;
 		el('direct-hint').hidden = mode !== 'on';
+		setText(
+			el('direct-hint'),
+			cf
+				? 'Closing this window keeps access on while the Cloudflare tunnel runs. Turning it off disconnects devices.'
+				: 'Closing this window keeps access on. Turning it off disconnects devices.'
+		);
 
-		if (direct.enabled) {
+		if (cf ? cloudflare.enabled : direct.enabled) {
 			input('direct-consent').checked = false;
 			el('direct-consent-error').hidden = true;
 		}
@@ -310,7 +460,7 @@ window.addEventListener('DOMContentLoaded', () => {
 				state.interfaces.map((i) => ({ value: i.address, label: i.name + ' (' + i.address + ')' }))
 			);
 		}
-		const directOn = state.direct.enabled || !!state.lan?.enabled;
+		const directOn = state.direct.enabled || !!state.lan?.enabled || !!state.cloudflare?.enabled;
 		const httpsOn = state.enabled && !directOn;
 		el('https-on').hidden = !httpsOn;
 		(el('enable') as HTMLFormElement).hidden = httpsOn;
@@ -607,7 +757,7 @@ window.addEventListener('DOMContentLoaded', () => {
 		selectedRequest = requests[(index + 1) % requests.length]?.requestId;
 		showPage('connect');
 	};
-	/** Require checked human consent before enabling the selected private transport and LAN interface. */
+	/** Require checked human consent before enabling the selected transport. */
 	function enablePrivateAccess(): void {
 		if (pending) return;
 		if (!input('direct-consent').checked) {
@@ -616,8 +766,11 @@ window.addEventListener('DOMContentLoaded', () => {
 			input('direct-consent').focus();
 			return;
 		}
-		if ((el('access-transport') as HTMLSelectElement).value === 'lan')
+		const selectedTransport = (el('access-transport') as HTMLSelectElement).value;
+		if (selectedTransport === 'lan')
 			void action('enable-lan', { consent: true, interfaceAddress: input('lan-network').value });
+		else if (selectedTransport === 'cloudflare')
+			void action('enable-cloudflare', { consent: true });
 		else void action('enable-direct', { consent: true });
 	}
 	button('enable-direct').onclick = enablePrivateAccess;
@@ -633,6 +786,21 @@ window.addEventListener('DOMContentLoaded', () => {
 		if (!pending) void action('disable-lan');
 	}
 	button('disable-lan').onclick = disableLanAccess;
+	button('disable-cloudflare').onclick = () => {
+		if (!pending) void action('disable-cloudflare');
+	};
+	button('start-tunnel').onclick = () => {
+		if (!pending) void action('start-tunnel');
+	};
+	button('install-cloudflared').onclick = () => {
+		if (!pending) void action('open-cloudflared-install');
+	};
+	button('cf-copy-invitation').onclick = async () => {
+		if (await action('copy-invitation')) el('announcer').textContent = 'Invitation copied.';
+	};
+	button('cf-refresh-invitation').onclick = () => {
+		if (!pending) void action('invite', { name: input('name').value });
+	};
 	/** Invalidate prior consent when the exposure transport changes and redraw the access guidance. */
 	function changeAccessTransport(): void {
 		input('direct-consent').checked = false;

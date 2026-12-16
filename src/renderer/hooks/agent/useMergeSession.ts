@@ -447,7 +447,7 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
 					sources: options.createNewSession ? [sourceContext, targetContext] : [sourceContext],
 					targetAgent: sourceSession.toolType,
 					targetProjectRoot: sourceSession.projectRoot,
-					...groomingIdentityOf(sourceSession),
+					...groomingIdentityOf(sourceSession, sourceTab),
 				};
 
 				const groomingResult = await groomingServiceRef.current.groomContexts(

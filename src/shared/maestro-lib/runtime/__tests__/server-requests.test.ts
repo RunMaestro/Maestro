@@ -298,6 +298,27 @@ describe('import_agent', () => {
 		expect(await runtime.tabs.transcript(agentId, 't1')).toEqual({ ok: true, value: logs });
 	});
 
+	it.each([
+		['hermes', 'native', 'native'],
+		['hermes', 'current', undefined],
+		['codex', 'native', undefined],
+	])(
+		'create_session for %s with Control Mode %s stores %s, as New Agent does',
+		async (toolType, harnessControlMode, expected) => {
+			const reply = await handle({
+				type: 'create_session',
+				name: 'Made headless',
+				toolType,
+				cwd: workDir,
+				harnessControlMode,
+			});
+			expect(reply).toMatchObject({ type: 'create_session_result', success: true });
+			const agent = await runtime.agents.get((reply as { sessionId: string }).sessionId);
+			if (!agent.ok) throw new Error(agent.error.message);
+			expect(agent.value.harnessControlMode).toBe(expected);
+		}
+	);
+
 	it('refuses a working directory that does not exist on the host, and creates nothing', async () => {
 		const missing = path.join(workDir, 'gone');
 		const reply = await handle(

@@ -9,6 +9,7 @@
  * - Cleanup handles all resources properly
  */
 
+import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Track event handlers
@@ -127,7 +128,10 @@ vi.mock('../../../shared/platformDetection', () => ({
 describe('app-lifecycle/quit-handler', () => {
 	let mockMainWindow: {
 		isDestroyed: ReturnType<typeof vi.fn>;
-		webContents: { send: ReturnType<typeof vi.fn>; isDestroyed: ReturnType<typeof vi.fn> };
+		webContents: EventEmitter & {
+			send: ReturnType<typeof vi.fn>;
+			isDestroyed: ReturnType<typeof vi.fn>;
+		};
 	};
 	let mockProcessManager: {
 		killAll: ReturnType<typeof vi.fn>;
@@ -171,7 +175,10 @@ describe('app-lifecycle/quit-handler', () => {
 
 		mockMainWindow = {
 			isDestroyed: vi.fn().mockReturnValue(false),
-			webContents: { send: vi.fn(), isDestroyed: vi.fn().mockReturnValue(false) },
+			webContents: Object.assign(new EventEmitter(), {
+				send: vi.fn(),
+				isDestroyed: vi.fn().mockReturnValue(false),
+			}),
 		};
 		mockProcessManager = {
 			killAll: vi.fn(),
@@ -304,6 +311,107 @@ describe('app-lifecycle/quit-handler', () => {
 			handler();
 
 			expect(mockLogger.info).toHaveBeenCalledWith('Quit cancelled by renderer', 'Window');
+		});
+	});
+
+	describe('main window close guard', () => {
+		async function setupWithClosableWindow() {
+			const close = vi.fn();
+			deps.getMainWindow.mockReturnValue({ ...mockMainWindow, close });
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			return { quitHandler, close };
+		}
+
+		it('asks the renderer before closing, then closes only the window once confirmed', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			const first = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(first);
+			expect(first.preventDefault).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			// The close that confirmation re-issued goes through.
+			const confirmed = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(confirmed);
+			expect(confirmed.preventDefault).not.toHaveBeenCalled();
+
+			// The pass is one-shot: a later close (a reopened window) asks again.
+			const later = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(later);
+			expect(later.preventDefault).toHaveBeenCalled();
+		});
+
+		it('keeps the window open when the user cancels', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+			ipcHandlers.get('app:quitCancelled')!();
+			expect(close).not.toHaveBeenCalled();
+
+			const retry = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(retry);
+			expect(retry.preventDefault).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(2);
+		});
+
+		it('quits when a quit arrives while a window close is pending', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(mockQuit).toHaveBeenCalled();
+			expect(close).not.toHaveBeenCalled();
+		});
+
+		it.each(['render-process-gone', 'did-start-loading'])(
+			'asks again after the renderer is lost to %s while its modal is open',
+			async (rendererEvent) => {
+				const { quitHandler } = await setupWithClosableWindow();
+
+				beforeQuitHandler!({ preventDefault: vi.fn() });
+				// The modal is up: the dead-renderer timeout is disarmed.
+				ipcHandlers.get('app:quitConfirmationPending')!();
+				mockMainWindow.webContents.emit(rendererEvent);
+
+				// Without the reset this quit would be swallowed as a duplicate.
+				const retry = { preventDefault: vi.fn() };
+				beforeQuitHandler!(retry);
+				expect(retry.preventDefault).toHaveBeenCalled();
+				expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(2);
+				expect(mockQuit).not.toHaveBeenCalled();
+				expect(quitHandler.isQuitConfirmed()).toBe(false);
+			}
+		);
+
+		it('stops watching the renderer once the user answers', async () => {
+			await setupWithClosableWindow();
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(1);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(1);
+
+			ipcHandlers.get('app:quitCancelled')!();
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(0);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(0);
+		});
+
+		it('lets the window close during a confirmed quit', async () => {
+			const { quitHandler } = await setupWithClosableWindow();
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			const event = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(event);
+			expect(event.preventDefault).not.toHaveBeenCalled();
 		});
 	});
 

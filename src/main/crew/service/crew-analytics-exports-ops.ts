@@ -526,9 +526,25 @@ export function getTrophyCaseOp(ctx: CrewServiceContext, req: CrewTrophiesReques
 	const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 	const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
 
+	// Trophies are earned from FlashMob runs Maestro has cached (board verdicts + wave telemetry).
+	// Bring the cache up to date first; the sync is a no-op when nothing changed.
+	ctx.syncLocalRunLedger(false, requestedEnclaveId);
+	const localRuns = ctx.cacheDb.isOpen()
+		? ctx.cacheDb.listLocalPersonaRuns({
+				limit: 2000,
+				enclaveId: requestedEnclaveId,
+				excludeWorkspaceHashes:
+					requestedEnclaveId === null
+						? ctx.collectWithheldRegulatedWorkspaceHashes(ledger)
+						: undefined,
+				activeLedgerSourceKey: ctx.getActiveLedgerSourceKey(),
+			})
+		: [];
+
 	return evaluatePersonaTrophyCase({
 		personaId: req.personaId,
 		ledger,
+		localRuns,
 		workspaces: allowedWorkspaces.map((w) => ({
 			workspaceHash: w.workspaceHash,
 			workspaceLabel: w.workspaceLabel,

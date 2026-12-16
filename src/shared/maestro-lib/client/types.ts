@@ -234,6 +234,11 @@ export interface AgentCreateInput {
 	newSessionMessage?: string;
 	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/**
+	 * Control Mode, as New Agent offers it. Only `'native'` is stored, and only for a provider with
+	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
+	 */
+	harnessControlMode?: HarnessControlMode;
 }
 
 /**

@@ -21,7 +21,7 @@ import {
 } from '../../../shared/ompWorkbench';
 import { logger } from '../../utils/logger';
 import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, filterYoloArgs } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
 	resolveClaudeSpawnMode,
@@ -30,7 +30,7 @@ import {
 	type ClaudeSpawnDecision,
 } from '../../agents/resolveClaudeSpawnMode';
 import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { AgentError, ToolType } from '../../../shared/types';
 import {
 	parseAgentErrorEffortRejection,
@@ -121,6 +121,19 @@ export interface TabNamingConfig {
 	 * the agent's chat spawn; see `resolveAgentBinary`.
 	 */
 	sessionCustomPath?: string;
+	/**
+	 * The model the agent's chat turns run on (the tab's, then the agent's; see
+	 * `codifyTurnSettings`). Used only on a provider with no cheap tier, where the
+	 * naming turn would otherwise run on the provider's own default model.
+	 */
+	sessionCustomModel?: string;
+	/**
+	 * The agent's own custom arguments (`Session.customArgs`). They travel with
+	 * `sessionCustomModel`: when the naming turn runs on the chat's model it also
+	 * takes the chat's arguments, so a model flag in the provider's arguments
+	 * cannot contradict the agent's model (Grok refuses two selections).
+	 */
+	sessionCustomArgs?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -237,6 +250,14 @@ export async function generateTabName(
 				: undefined;
 		// Over SSH the agent's own path names a file on the remote, used as given.
 		const ownRemoteBinary = sshRemote ? sessionCustomPath : undefined;
+		// The model the agent's chat turns use, by the same rule as its binary, and
+		// never over a utility model the user chose for these turns.
+		const sessionCustomModel = helperTurnChatModel({
+			chatModel: config.sessionCustomModel,
+			agentType: config.agentType,
+			effectiveAgentType,
+			utilityModelId,
+		});
 
 		// Build the prompt: combine the tab naming prompt with the user's message.
 		// The message is fenced as data and the instruction is restated AFTER it:
@@ -285,10 +306,11 @@ export async function generateTabName(
 		// synopsis is (see cheapTurnSettings). The whole job is turning one
 		// sentence into 2-4 words, and running it on whatever the agent is
 		// configured with means paying opus rates for a tab title on every
-		// first message. `undefined` from either resolver means the provider
-		// isn't mapped, and applyAgentConfigOverrides then falls through to
-		// the agent's own configured value - so an unmapped provider keeps
-		// exactly the behaviour it had before.
+		// first message. A provider with no cheap model (Codex among them) runs
+		// on the model its chat turns use instead. Without it the turn fell to
+		// the provider's own default (for Codex, the model in config.toml),
+		// which the account may refuse, and every tab name failed. An unmapped
+		// effort still falls through to the agent's configured value.
 		// File turns must use the selected utility provider's ladder, never a
 		// model or effort inherited from a different triggering provider.
 		const cheapSettings = cheapTurnSettings(
@@ -299,13 +321,29 @@ export async function generateTabName(
 		// this one, the retry below runs again with the effort left to the
 		// agent - a tab named at the wrong effort beats a tab with no name.
 		const cheapNaming = skipCheapEffort ? { ...cheapSettings, effort: undefined } : cheapSettings;
+		// On the chat's model, the turn takes the chat's arguments with it, as the
+		// chat turn and a side question do.
+		const chatModel = cheapNaming.model === undefined ? sessionCustomModel : undefined;
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
-			sessionCustomModel: agent.promptFile && utilityModelId ? utilityModelId : cheapNaming.model,
+			sessionCustomModel:
+				agent.promptFile && utilityModelId ? utilityModelId : (cheapNaming.model ?? chatModel),
+			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
+				? { sessionCustomArgs: config.sessionCustomArgs }
+				: {}),
 			sessionCustomEffort: cheapNaming.effort,
 		});
 		finalArgs = configResolution.args;
+		// A naming turn reads an untrusted message, so a read-only one keeps no permission bypass
+		// from the chat's arguments or the provider's (Codex's would undo `--sandbox read-only`).
+		// The agent's own read-only flags stay: Gemini CLI's is `-y`, which the bypass list names too.
+		if (readOnlyMode) {
+			const readOnlyFlags = new Set(agent.readOnlyArgs ?? []);
+			finalArgs = finalArgs.filter(
+				(arg) => readOnlyFlags.has(arg) || filterYoloArgs([arg], agent).length > 0
+			);
+		}
 
 		// Disable all tools for tab naming. A tab name is a pure text transform
 		// of the user's first message - the agent must NOT investigate the

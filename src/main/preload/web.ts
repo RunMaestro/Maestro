@@ -152,7 +152,8 @@ export function createLiveApi() {
 		/** Live mode as main sees it (the LIVE pill reads this on mount). */
 		getState: () => ipcRenderer.invoke('live:getState') as Promise<LiveModeStatus>,
 		/** Turn Live mode on or off. Idempotent; the same switch `maestro-cli live` runs. */
-		set: (live: boolean) => ipcRenderer.invoke('live:set', live) as Promise<LiveModeSetResult>,
+		set: (live: boolean, options?: { restoreRemoteControl?: boolean }) =>
+			ipcRenderer.invoke('live:set', live, options) as Promise<LiveModeSetResult>,
 		startServer: () => ipcRenderer.invoke('live:startServer'),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),

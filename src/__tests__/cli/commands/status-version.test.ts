@@ -109,6 +109,24 @@ describe('status and version', () => {
 			expect(await run(() => version('2.0.0'))).toBeUndefined();
 			expect(logs).toEqual(['maestro-cli   2.0.0', 'Maestro app   1.2.3 (abc123)']);
 		});
+
+		it('version names the OS and architecture when the app reports them', async () => {
+			sendCommand.mockResolvedValue({
+				type: 'app_info',
+				version: '1.2.3',
+				commitHash: 'abc123',
+				platform: 'darwin',
+				arch: 'arm64',
+				osVersion: '15.2',
+				electron: '39.1.0',
+			});
+			expect(await run(() => version('2.0.0'))).toBeUndefined();
+			expect(logs[2]).toBe('System        macOS 15.2 (darwin arm64), Electron 39.1.0');
+
+			logs.length = 0;
+			expect(await run(() => version('2.0.0', { json: true }))).toBeUndefined();
+			expect(JSON.parse(logs[0])).toMatchObject({ arch: 'arm64', osVersion: '15.2' });
+		});
 	});
 
 	describe('with a headless host', () => {

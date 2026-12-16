@@ -13,9 +13,23 @@ import {
 	registerAgentsHandlers,
 	clearRemoteCodexCommandCache,
 	AgentsHandlerDependencies,
-	REMOTE_WHICH_COMMAND,
 } from '../../../../main/ipc/handlers/agents';
+import { REMOTE_WHICH_COMMAND } from '../../../../main/agents/provider-detection';
 import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-slash-command-probe';
+import {
+	antigravitySkillPrompt,
+	clearAntigravitySkillsCache,
+} from '../../../../main/agents/antigravity-skills';
+
+/**
+ * agy answering through the mocked execFileNoThrow, locally or as the ssh command:
+ * `--version` reports 1.5.24, anything else (the `/skills` probe) gets `result`.
+ */
+function answerAgy(result: { stdout: string; stderr: string; exitCode: number }) {
+	vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) =>
+		args?.includes('--version') ? { stdout: '1.5.24\n', stderr: '', exitCode: 0 } : result
+	);
+}
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
 import { getSshRemoteById } from '../../../../main/stores';
@@ -54,20 +68,34 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
+// One definitions list for the barrel AND the definitions module. Provider
+// detection (`main/agents/provider-detection.ts`) imports `./definitions`
+// directly, so a barrel-only mock lets the real list through, and on a
+// Windows host the real Terminal binary is `powershell.exe`, not `bash`.
+const { MOCK_AGENT_DEFINITIONS } = vi.hoisted(() => ({
+	MOCK_AGENT_DEFINITIONS: [
+		{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
+		{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
+		{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
+		{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
+		{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
+		{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
+		{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
+	],
+}));
+
+vi.mock('../../../../main/agents/definitions', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/agents/definitions')>()),
+	AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
+}));
+
 // Mock agents module (capabilities exports)
 vi.mock('../../../../main/agents', async () => {
 	const opencodeConfig = await import('../../../../main/agents/opencode-config');
 	const codexConfig = await import('../../../../main/agents/codex-config');
 	return {
 		getAgentCapabilities: vi.fn(),
-		AGENT_DEFINITIONS: [
-			{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
-			{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
-			{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
-			{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
-			{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
-			{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
-		],
+		AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
 		DEFAULT_CAPABILITIES: {
 			supportsResume: false,
 			supportsReadOnlyMode: false,
@@ -173,6 +201,7 @@ describe('agents IPC handlers', () => {
 			setCustomPaths: vi.fn(),
 			discoverModels: vi.fn(),
 			discoverGrokOptions: vi.fn(),
+			getLookupAttempt: vi.fn(),
 		};
 
 		// Create mock config store
@@ -193,6 +222,7 @@ describe('agents IPC handlers', () => {
 		registerAgentsHandlers(deps);
 		clearRemoteCodexCommandCache();
 		clearClaudeSlashCommandCache();
+		clearAntigravitySkillsCache();
 	});
 
 	afterEach(() => {
@@ -300,6 +330,10 @@ describe('agents IPC handlers', () => {
 				'claude:usage:refresh-all',
 				'agents:getCodexUsageSnapshots',
 				'agents:getCodexUsageAccountKeys',
+				// Codex models_cache.json access programs (Daybreak compatibility).
+				'agents:getCodexModelAccess',
+				// Is a Codex account signed in right now (gates the re-auth login).
+				'agents:checkCodexSignIn',
 				// Codex rate-limit reset credits: READ the list, WRITE one back.
 				'agents:getCodexResetCredits',
 				'agents:consumeCodexResetCredit',
@@ -651,6 +685,145 @@ describe('agents IPC handlers', () => {
 				expect(claude.available).toBe(available);
 				expect(claude.path).toBe(expectedPath);
 			});
+
+			// Issue #2338: a probe that never ran must not mark providers not_installed.
+			describe('failed probes (issue #2338)', () => {
+				const SECRET = 'sk-remote-env-secret';
+
+				beforeEach(() => {
+					vi.mocked(buildSshCommand).mockResolvedValue({
+						command: 'ssh',
+						args: [
+							'-o',
+							'BatchMode=yes',
+							'dev@dev.example.com',
+							`ANTHROPIC_API_KEY='${SECRET}' cmd`,
+						],
+					});
+				});
+
+				let markNotInstalled: ReturnType<typeof vi.spyOn>;
+				let markFailed: ReturnType<typeof vi.spyOn>;
+				beforeEach(() => {
+					capabilitySnapshots.__resetForTests();
+					markNotInstalled = vi.spyOn(capabilitySnapshots, 'markNotInstalled');
+					markFailed = vi.spyOn(capabilitySnapshots, 'markFailed');
+				});
+
+				afterEach(() => {
+					markNotInstalled.mockRestore();
+					markFailed.mockRestore();
+				});
+
+				it('reports ssh exit 255 (host key verification) as a probe error, not not_installed', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: 'Host key verification failed.\n',
+					});
+
+					const result = await handlers.get('agents:detect')!({} as any, 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBe(
+						'Unable to connect to "dev.example.com" over SSH. Host key verification failed.'
+					);
+					expect(markNotInstalled).not.toHaveBeenCalledWith('claude-code', 'remote-1');
+					expect(markFailed).toHaveBeenCalledWith('claude-code', claude.error, 'remote-1');
+				});
+
+				it('never surfaces the SSH argv echo when stderr is the execFile fallback', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: `Command failed: ssh -o BatchMode=yes dev@dev.example.com ANTHROPIC_API_KEY='${SECRET}' cmd`,
+					});
+
+					const result = await handlers.get('agents:detect')!({} as any, 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.error).toBe('Unable to connect to "dev.example.com" over SSH.');
+					expect(JSON.stringify(result)).not.toContain(SECRET);
+				});
+
+				it('reports a non-ssh exit (127) without remote stderr', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 127,
+						stdout: '',
+						stderr: `bash: line 1: ANTHROPIC_API_KEY='${SECRET}': command not found`,
+					});
+
+					const result = await handlers.get('agents:detect')!({} as any, 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBe('Provider probe on "dev.example.com" failed (exit code 127).');
+					expect(JSON.stringify(result)).not.toContain(SECRET);
+				});
+
+				it('still marks a provider not_installed when the probe completes with exit 1', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 1,
+						stdout: '',
+						stderr: `Command failed: ssh dev@dev.example.com ANTHROPIC_API_KEY='${SECRET}' cmd`,
+					});
+
+					const result = await handlers.get('agents:detect')!({} as any, 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBeUndefined();
+					expect(markNotInstalled).toHaveBeenCalledWith('claude-code', 'remote-1');
+				});
+
+				it('does not let one failed probe hide a later completed one', async () => {
+					// Remote detection is one round trip for every provider, so a failed
+					// probe errors them all; the next probe that completes clears it.
+					vi.mocked(execFileNoThrow)
+						.mockResolvedValueOnce({
+							exitCode: 255,
+							stdout: '',
+							stderr: 'Host key verification failed.',
+						})
+						.mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+
+					const failed = await handlers.get('agents:detect')!({} as any, 'remote-1');
+					for (const agent of failed.filter((a: any) => a.id !== 'terminal')) {
+						expect(agent.error).toContain('Host key verification failed.');
+					}
+
+					const completed = await handlers.get('agents:detect')!({} as any, 'remote-1');
+					for (const agent of completed) expect(agent.error).toBeUndefined();
+				});
+
+				it('agents:get reports exit 255 as a probe error and marks the snapshot failed', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: 'Host key verification failed.\n',
+					});
+
+					const claude = await handlers.get('agents:get')!({} as any, 'claude-code', 'remote-1');
+
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBe(
+						'Unable to connect to "dev.example.com" over SSH. Host key verification failed.'
+					);
+					expect(markNotInstalled).not.toHaveBeenCalled();
+					expect(markFailed).toHaveBeenCalledWith('claude-code', claude.error, 'remote-1');
+				});
+
+				it('agents:get still marks not_installed when the probe completes with exit 1', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+
+					const claude = await handlers.get('agents:get')!({} as any, 'claude-code', 'remote-1');
+
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBeUndefined();
+					expect(markNotInstalled).toHaveBeenCalledWith('claude-code', 'remote-1');
+				});
+			});
 		});
 	});
 
@@ -868,22 +1041,52 @@ describe('agents IPC handlers', () => {
 			expect(result.debugInfo).toBeNull();
 		});
 
-		it('should return detailed debug info when specific agent requested', async () => {
-			mockAgentDetector.detectAgents.mockResolvedValue([
+		it('should report the PATH and lookup result from the detection attempt', async () => {
+			const mockAgents = [
 				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
-			]);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'claude: not found',
+			];
+			// Detection searched a login-shell PATH the process PATH does not hold.
+			const loginShellPath = ['/Users/me/.login-shell/bin', process.env.PATH || ''].join(
+				path.delimiter
+			);
+			expect(loginShellPath).not.toBe(process.env.PATH);
+
+			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			mockAgentDetector.getLookupAttempt.mockReturnValue({
+				command: 'which',
+				searchedPath: loginShellPath,
 				exitCode: 1,
+				stderr: 'claude not found (from detection)',
 			});
 			const result = await invoke('agents:refresh', 'claude-code');
 			expect(mockAgentDetector.clearCache).toHaveBeenCalled();
-			expect(result.debugInfo).toMatchObject({
-				agentId: 'claude-code',
-				available: false,
-				error: expect.stringContaining('failed'),
-			});
+			expect(mockAgentDetector.getLookupAttempt).toHaveBeenCalledWith('claude-code');
+			expect(result.debugInfo).not.toBeNull();
+			expect(result.debugInfo.agentId).toBe('claude-code');
+			expect(result.debugInfo.available).toBe(false);
+			expect(result.debugInfo.envPath).toBe(loginShellPath);
+			expect(result.debugInfo.whichCommand).toBe('which');
+			expect(result.debugInfo.error).toBe(
+				'which claude failed (exit code 1): claude not found (from detection)'
+			);
+			// No second which/where lookup.
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it('should say so when detection never reached a lookup', async () => {
+			const mockAgents = [
+				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
+			];
+
+			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			mockAgentDetector.getLookupAttempt.mockReturnValue(undefined);
+
+			const handler = handlers.get('agents:refresh');
+			const result = await handler!({} as any, 'claude-code');
+
+			expect(result.debugInfo.envPath).toBe(process.env.PATH || '');
+			expect(result.debugInfo.error).toContain('Detection did not reach');
+			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return debug info without error for available agent', async () => {
@@ -2845,6 +3048,102 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
 			});
 
+			it('runs the Antigravity /skills probe on the remote, in the folder there', async () => {
+				answerAgy({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({
+							status: 'SUCCESS',
+							command: {
+								name: 'skills',
+								data: {
+									skills: [{ name: 'deploy', path: '/srv/test/.agents/skills/deploy/SKILL.md' }],
+								},
+							},
+						}) + '\n',
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1');
+
+				expect(result).toEqual([
+					{
+						name: 'deploy',
+						prompt: antigravitySkillPrompt('deploy', '/srv/test/.agents/skills/deploy/SKILL.md'),
+					},
+				]);
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-1' }),
+					expect.objectContaining({
+						command: 'agy',
+						args: ['-p', '/skills', '--output-format', 'json'],
+						cwd: '/srv/test',
+					})
+				);
+				// Nothing ran on this machine: only ssh was started.
+				for (const [command] of vi.mocked(execFileNoThrow).mock.calls) {
+					expect(command).toBe('ssh');
+				}
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			});
+
+			it("runs the remote Antigravity probe with the global shell vars beneath the agent's own", async () => {
+				// A turn on the remote gets the global shell vars, then the agent's vars
+				// over them (wrap-spawn-for-ssh.ts); the probe must look where it looks.
+				let shellEnvVars: Record<string, string> = {
+					GEMINI_CLI_HOME: '/srv/account-a',
+					SHARED: 'global',
+				};
+				const settingsStore = {
+					get: vi.fn((key: string, fallback?: unknown) =>
+						key === 'shellEnvVars' ? shellEnvVars : fallback
+					),
+					set: vi.fn(),
+				};
+				handlers.clear();
+				registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+				answerAgy({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({
+							status: 'SUCCESS',
+							command: {
+								name: 'skills',
+								data: { skills: [{ name: 'deploy', path: '/srv/a/deploy/SKILL.md' }] },
+							},
+						}) + '\n',
+					stderr: '',
+				});
+				const skillProbes = () =>
+					vi
+						.mocked(buildSshCommand)
+						.mock.calls.filter(([, options]) => options.args?.includes('/skills'));
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1', {
+					SHARED: 'agent',
+				});
+
+				expect(skillProbes()).toHaveLength(1);
+				expect(skillProbes()[0][1].env).toEqual({
+					GEMINI_CLI_HOME: '/srv/account-a',
+					SHARED: 'agent',
+				});
+
+				// Other global shell vars can be another account: the cached list is not reused.
+				shellEnvVars = { GEMINI_CLI_HOME: '/srv/account-b', SHARED: 'global' };
+				await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1', {
+					SHARED: 'agent',
+				});
+
+				expect(skillProbes()).toHaveLength(2);
+				expect(skillProbes()[1][1].env).toEqual({
+					GEMINI_CLI_HOME: '/srv/account-b',
+					SHARED: 'agent',
+				});
+			});
+
 			it('runs the Claude /help probe on the remote, in the folder there', async () => {
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,
@@ -3055,6 +3354,197 @@ describe('agents IPC handlers', () => {
 
 			const handler = handlers.get('agents:discoverSlashCommands');
 			await expect(handler!({} as any, 'codex', '/test')).rejects.toThrow('EACCES');
+		});
+
+		const agySkills = (skills: Array<{ name: string; description?: string; path: string }>) =>
+			JSON.stringify({
+				conversation_id: '',
+				status: 'SUCCESS',
+				num_turns: 0,
+				command: { name: 'skills', data: { skills } },
+			}) + '\n';
+
+		it('lists Antigravity skills from `agy -p /skills`, each expanding to its slash text and file', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+				command: 'agy',
+			});
+			answerAgy({
+				stdout: agySkills([
+					{
+						name: 'release-notes',
+						description: 'Draft release notes',
+						path: '/test/.agents/skills/release-notes/SKILL.md',
+					},
+				]),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			const result = await handler!({} as any, 'antigravity', '/test');
+
+			expect(result).toEqual([
+				{
+					name: 'release-notes',
+					description: 'Draft release notes',
+					prompt: antigravitySkillPrompt(
+						'release-notes',
+						'/test/.agents/skills/release-notes/SKILL.md'
+					),
+				},
+			]);
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/usr/local/bin/agy',
+				['-p', '/skills', '--output-format', 'json'],
+				'/test',
+				expect.objectContaining({ timeout: 30_000 })
+			);
+		});
+
+		it("probes Antigravity with the agent's custom path", async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			answerAgy({
+				stdout: agySkills([]),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test', '/opt/agy')).toEqual([]);
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/opt/agy',
+				expect.any(Array),
+				'/test',
+				expect.anything()
+			);
+		});
+
+		it('returns null for Antigravity when agy gives no skill list', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			answerAgy({
+				stdout: JSON.stringify({ status: 'SUCCESS', response: 'Here are my skills', num_turns: 1 }),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+		});
+
+		// The agent runs with its custom path even when no agy is on PATH, so its
+		// skills must not depend on the detector finding one.
+		it("probes Antigravity with the agent's own vars", async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test', undefined, undefined, {
+				GEMINI_CLI_HOME: '/alt',
+			});
+
+			const probe = vi
+				.mocked(execFileNoThrow)
+				.mock.calls.find(([, args]) => args?.[0] === '-p') as any[];
+			expect(probe[3].env).toEqual(expect.objectContaining({ GEMINI_CLI_HOME: '/alt' }));
+		});
+
+		// Like Codex discovery: the global shell vars apply even with no agent vars.
+		it('probes Antigravity with the global shell vars', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			const settingsStore = {
+				get: vi.fn((key: string, fallback?: unknown) =>
+					key === 'shellEnvVars' ? { GEMINI_CLI_HOME: '/shell' } : fallback
+				),
+				set: vi.fn(),
+			};
+			handlers.clear();
+			registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test');
+
+			const probe = vi
+				.mocked(execFileNoThrow)
+				.mock.calls.find(([, args]) => args?.[0] === '-p') as any[];
+			expect(probe[3].env).toEqual(expect.objectContaining({ GEMINI_CLI_HOME: '/shell' }));
+		});
+
+		it('probes an agy found only at the custom path', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'antigravity', available: false });
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test', '/opt/agy')).toEqual([]);
+			expect(checkCustomPath).toHaveBeenCalledWith('/opt/agy');
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/opt/agy',
+				['-p', '/skills', '--output-format', 'json'],
+				'/test',
+				expect.anything()
+			);
+		});
+
+		it('keeps the detected agy when the custom path does not exist', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(checkCustomPath).mockResolvedValue({ exists: false } as any);
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test', '/missing/agy');
+			for (const [command] of vi.mocked(execFileNoThrow).mock.calls) {
+				expect(command).toBe('/usr/local/bin/agy');
+			}
+		});
+
+		it('never sends /skills to an agy too old to answer it without a turn', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) =>
+				args?.includes('--version')
+					? { stdout: '1.0.9\n', stderr: '', exitCode: 0 }
+					: { stdout: agySkills([]), stderr: '', exitCode: 0 }
+			);
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+			expect(vi.mocked(execFileNoThrow).mock.calls.map(([, args]) => args)).toEqual([
+				['--version'],
+			]);
+		});
+
+		it('does not probe an Antigravity that is not installed', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'antigravity', available: false });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it.each([

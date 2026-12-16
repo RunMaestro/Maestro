@@ -39,9 +39,8 @@ import {
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
-import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../../../services/systemSleep';
 import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
-import { listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
+import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
 import { getBasename } from '../../../../shared/formatters';
 import { generateId } from '../../../utils/ids';
 import { getClientInstanceId } from '../../../utils/clientInstance';
@@ -691,9 +690,10 @@ export function useBatchRunner({
 				kind: 'spec-driven',
 			};
 
-			// Per-loop tracking for loop summary. The span is sleep-aware so a
-			// laptop that slept mid-loop doesn't report the sleep as loop duration.
-			let loopSpan = beginSleepAwareSpan();
+			// Per-loop tracking for loop summary. The loop's time reads off the
+			// run's own clock (the one the running time comes from), so machine
+			// sleep and time parked on an error stay out of it.
+			let loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 			let loopTasksCompleted = 0;
 			let loopTotalInputTokens = 0;
 			let loopTotalOutputTokens = 0;
@@ -748,7 +748,7 @@ export function useBatchRunner({
 						createLoopSummaryEntry({
 							loopIteration,
 							loopTasksCompleted,
-							loopSpan,
+							loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 							loopTotalInputTokens,
 							loopTotalOutputTokens,
 							loopTotalCost,
@@ -902,9 +902,14 @@ export function useBatchRunner({
 
 					let docTasksCompleted = 0;
 					let skipCurrentDocumentAfterError = false;
-					// The programme's act for this document: its active time and turns.
-					const actSpan = beginSleepAwareSpan();
+					// The programme's act for this document: its active time, its turns,
+					// and what the agent said each finished task did (the notes). The time
+					// is read off the run's own clock, the one its running time comes from,
+					// so an act stops counting while the run is parked on an error (a
+					// usage limit can park it for hours) and never outgrows the run.
+					const actClockStartMs = timeTracking.getElapsedTime(sessionId);
 					let actTurns = 0;
+					const actHighlights: string[] = [];
 
 					// Process tasks in this document until none remain
 					while (remainingTasks > 0) {
@@ -1206,6 +1211,9 @@ export function useBatchRunner({
 							docTasksCompleted += tasksCompletedThisRun;
 							totalCompletedTasks += tasksCompletedThisRun;
 							loopTasksCompleted += tasksCompletedThisRun;
+							if (success && tasksCompletedThisRun > 0 && shortSummary) {
+								actHighlights.push(shortSummary);
+							}
 
 							// Record this agent TURN in the stats database (if stats tracking
 							// is active). Every invocation is recorded, including turns that
@@ -1532,6 +1540,7 @@ export function useBatchRunner({
 					// an error the user skipped past, and the act names the first undone task.
 					if (actTurns > 0) {
 						let undoneTasks: string[] = [];
+						let heading: string | undefined;
 						try {
 							const { content: actEndContent } = await readDocAndCountTasks(
 								folderPath,
@@ -1539,6 +1548,7 @@ export function useBatchRunner({
 								sshRemoteId
 							);
 							undoneTasks = listUncheckedTaskTexts(actEndContent);
+							heading = firstMarkdownHeading(actEndContent);
 						} catch (readError) {
 							logger.warn('[BatchProcessor] Failed to read document for programme:', undefined, {
 								document: docEntry.filename,
@@ -1546,9 +1556,11 @@ export function useBatchRunner({
 							});
 						}
 						programmeLedger.recordDocument(docEntry.filename, {
-							elapsedMs: sleepAwareElapsedMs(actSpan),
+							elapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - actClockStartMs),
 							tasksCompleted: docTasksCompleted,
 							undoneTasks,
+							heading,
+							highlights: actHighlights,
 						});
 					}
 
@@ -1713,7 +1725,7 @@ export function useBatchRunner({
 					createLoopSummaryEntry({
 						loopIteration,
 						loopTasksCompleted: completedLoopTasks,
-						loopSpan,
+						loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 						loopTotalInputTokens,
 						loopTotalOutputTokens,
 						loopTotalCost,
@@ -1725,7 +1737,7 @@ export function useBatchRunner({
 				);
 
 				// Reset per-loop tracking for next iteration
-				loopSpan = beginSleepAwareSpan();
+				loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 				loopTasksCompleted = 0;
 				loopTotalInputTokens = 0;
 				loopTotalOutputTokens = 0;

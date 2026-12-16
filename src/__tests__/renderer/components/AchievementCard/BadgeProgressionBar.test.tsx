@@ -1,9 +1,15 @@
 import { createRef } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { mockTheme } from './_fixtures';
+import { level5Stats, mockTheme } from './_fixtures';
 import { BadgeProgressionBar } from '../../../../renderer/components/AchievementCard/components/BadgeProgressionBar';
 import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
+import { BadgeHistoryTimeline } from '../../../../renderer/components/AchievementCard/components/BadgeHistoryTimeline';
+import {
+	theatreTimelineHeight,
+	theatreTimelinePanelHeight,
+	THEATRE_TIMELINE_GAP,
+} from '../../../../renderer/components/AchievementCard/utils/badgeHistory';
 import { CONDUCTOR_BADGES } from '../../../../renderer/constants/conductorBadges';
 import type { AchievementCardVariant } from '../../../../renderer/components/AchievementCard/types';
 
@@ -149,7 +155,7 @@ describe('BadgeProgressionBar theatre variant', () => {
 });
 
 describe('BadgeHero theatre variant', () => {
-	it('names the level being conducted beside the painting', () => {
+	it('names the level being conducted under the painting', () => {
 		render(
 			<BadgeHero
 				currentBadge={CONDUCTOR_BADGES[5]}
@@ -164,6 +170,24 @@ describe('BadgeHero theatre variant', () => {
 		expect(screen.getByText(CONDUCTOR_BADGES[5].name)).toBeInTheDocument();
 	});
 
+	it('hangs half of the medallion above the card, at the size it is given', () => {
+		render(
+			<BadgeHero
+				currentBadge={CONDUCTOR_BADGES[5]}
+				currentLevel={6}
+				theme={mockTheme}
+				variant="theatre"
+				portraitSize={168}
+			/>
+		);
+
+		expect(screen.getByTestId('badge-hero-medallion')).toHaveStyle({
+			width: '168px',
+			height: '168px',
+			marginTop: '-84px',
+		});
+	});
+
 	it('shows No Badge Yet at level 0', () => {
 		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} variant="theatre" />);
 
@@ -171,5 +195,62 @@ describe('BadgeHero theatre variant', () => {
 		expect(screen.getByText('Level 0 of 11')).toBeInTheDocument();
 		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
 		expect(screen.getByAltText('No badge yet: an empty orchestra')).toBeInTheDocument();
+	});
+});
+
+describe('BadgeHistoryTimeline', () => {
+	const history = level5Stats.badgeHistory;
+
+	it('opens and closes on its own when no owner holds its state', () => {
+		render(<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} />);
+		const toggle = screen.getByTestId('badge-timeline-toggle');
+
+		expect(screen.queryByTestId('badge-timeline')).toBeNull();
+		fireEvent.click(toggle);
+		expect(
+			within(screen.getByTestId('badge-timeline')).getByText('Apprentice')
+		).toBeInTheDocument();
+		fireEvent.click(toggle);
+		expect(screen.queryByTestId('badge-timeline')).toBeNull();
+	});
+
+	it('follows its owner, and hands a click back instead of acting on it', () => {
+		const onToggle = vi.fn();
+		const { rerender } = render(
+			<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} open onToggle={onToggle} />
+		);
+
+		expect(screen.getByTestId('badge-timeline')).toBeInTheDocument();
+		fireEvent.click(screen.getByTestId('badge-timeline-toggle'));
+		expect(onToggle).toHaveBeenCalledTimes(1);
+		expect(screen.getByTestId('badge-timeline')).toBeInTheDocument();
+
+		rerender(
+			<BadgeHistoryTimeline
+				theme={mockTheme}
+				badgeHistory={history}
+				open={false}
+				onToggle={onToggle}
+			/>
+		);
+		expect(screen.queryByTestId('badge-timeline')).toBeNull();
+	});
+
+	it('prints the theatre panel at the height About was told it would take', () => {
+		render(
+			<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} variant="theatre" open />
+		);
+
+		// Five levels: three rows in the first column, two in the second.
+		const panel = screen.getByTestId('badge-timeline');
+		const height = theatreTimelinePanelHeight(history!.length);
+		expect(panel).toHaveStyle({ height: `${height}px`, marginTop: `${THEATRE_TIMELINE_GAP}px` });
+		expect(panel.style.gridTemplateRows).toBe('repeat(3, 20px)');
+		expect(theatreTimelineHeight(history)).toBe(height + THEATRE_TIMELINE_GAP);
+	});
+
+	it('adds no height when there is no timeline to open', () => {
+		expect(theatreTimelineHeight([{ level: 1, unlockedAt: 1 }])).toBe(0);
+		expect(theatreTimelineHeight(undefined)).toBe(0);
 	});
 });

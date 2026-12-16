@@ -9,6 +9,7 @@
 import { useCallback, useMemo } from 'react';
 import { AlertOctagon, ExternalLink, ShieldAlert } from 'lucide-react';
 import type { CuePermissionMode } from '../../../../shared/cue/policy-contracts';
+import { CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS } from '../../../../shared/cue/policy-registry';
 import type { Theme } from '../../../types';
 import {
 	CUE_COLOR,
@@ -472,7 +473,8 @@ export function AgentConfigPanel({
 							</span>
 							<input
 								type="number"
-								min={1}
+								min={CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.fan_in_timeout_minutes.minAllowed}
+								max={CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.fan_in_timeout_minutes.maxAllowed}
 								value={data.fanInTimeoutMinutes ?? ''}
 								placeholder="global default"
 								onChange={(e) =>

@@ -19,7 +19,6 @@ import {
 	Music,
 	Command,
 	Zap,
-	UserRoundCog,
 	Music2,
 	LogOut,
 	MessageCircle,
@@ -27,17 +26,14 @@ import {
 	Link2,
 	Network,
 	ScanSearch,
-	MonitorSmartphone,
 	Sparkles,
 	Terminal,
 	Layers,
-	Ticket,
 	PencilLine,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { notifyToast } from '../../stores/notificationStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
@@ -50,7 +46,6 @@ import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability'
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { useAddableHostedAgentCount } from '../../hooks/federation/useAgentLift';
 
 /** Stable fallback so the selector never hands React a fresh array. */
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
@@ -73,7 +68,6 @@ export function HamburgerMenuContent({
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
-	const autoRunDisabled = useSettingsStore((s) => s.autoRunDisabled);
 	const quickChatHotkey =
 		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
 	// A phone has no keyboard and no room for a guided tour's anchored
@@ -81,8 +75,6 @@ export function HamburgerMenuContent({
 	// (The chord badges beside every other row are hidden by CSS via
 	// data-shortcut-hint.)
 	const phone = usePhoneLayout();
-	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
-	const addableHostedAgentCount = useAddableHostedAgentCount();
 	// Only a browser that actually signed in has somewhere to sign out to. On
 	// the desktop there is no session and no login page, so the row is absent
 	// rather than disabled. The cookie outlives the feature, so the row also
@@ -118,7 +110,7 @@ export function HamburgerMenuContent({
 	}, [encoreFeatures.maestroCue]);
 
 	return (
-		<div className="p-1 max-h-[calc(100vh-72px)] overflow-y-auto scrollbar-thin">
+		<div className="p-1">
 			{onNewAgentSession && (
 				<button
 					onClick={() => {
@@ -157,41 +149,6 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
-				</button>
-			)}
-			{hostedAgentsOn && !isWebDesktop() && (
-				<button
-					type="button"
-					onClick={() => {
-						useModalStore.getState().openModal('linkStation');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Link Station...
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Show a host’s agents in your Left Bar
-						</div>
-					</div>
-				</button>
-			)}
-			{addableHostedAgentCount > 0 && (
-				<button
-					type="button"
-					onClick={() => {
-						useModalStore.getState().openModal('addHostedAgent');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Plus className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Add Hosted Agent...
-					</div>
 				</button>
 			)}
 			<button
@@ -250,26 +207,6 @@ export function HamburgerMenuContent({
 				</div>
 				<ShortcutHint theme={theme} keys={shortcuts.didYouKnow?.keys ?? []} />
 			</button>
-			{!autoRunDisabled && (
-				<button
-					onClick={() => {
-						openUiSurface('auto-run-programme');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Ticket className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Auto Run Programme
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							The last finished Auto Run, printed
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.autoRunProgramme?.keys ?? []} />
-				</button>
-			)}
 			<button
 				onClick={() => {
 					openUiSurface('draft-messages');
@@ -327,34 +264,6 @@ export function HamburgerMenuContent({
 					<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
 				</button>
 			)}
-			{!isWebDesktop() && (
-				<button
-					onClick={() => {
-						setMenuOpen(false);
-						void window.maestro.webserver.openLitePairing().catch((err: unknown) => {
-							notifyToast({
-								color: 'red',
-								title: 'Device Pairing Unavailable',
-								message:
-									err instanceof Error
-										? err.message
-										: 'Could not open Maestro Lite device pairing.',
-							});
-						});
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<MonitorSmartphone className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Connect Another Device
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Pair Maestro Lite over Tailscale or LAN
-						</div>
-					</div>
-				</button>
-			)}
 			<button
 				onClick={() => {
 					openModal('settings');
@@ -408,24 +317,6 @@ export function HamburgerMenuContent({
 					</div>
 				</div>
 				<ShortcutHint theme={theme} keys={shortcuts.processMonitor?.keys ?? []} />
-			</button>
-			<button
-				onClick={() => {
-					useModalStore.getState().openModal('accountSwitcher');
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<UserRoundCog className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Switch Account
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Run this agent on another provider login
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.switchAccount?.keys ?? []} />
 			</button>
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
 			{/* Features, in alphabetical order. Keep new entries sorted by label. */}

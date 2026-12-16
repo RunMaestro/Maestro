@@ -1,6 +1,6 @@
 /**
  * @file live.test.ts
- * @description Tests for `maestro-cli live status|on|off|tunnel`, the CLI half of the Left Bar LIVE pill.
+ * @description Tests for `maestro-cli live status|on|off|tunnel|tunnel-config`, the CLI half of the Left Bar LIVE pill.
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
@@ -19,12 +19,17 @@ import {
 	liveOn,
 	liveStatus,
 	liveTunnel,
+	liveTunnelConfig,
 	LIVE_POLL_INTERVAL_MS,
 	LIVE_SWITCH_TIMEOUT_MS,
 	REMOTE_CONTROL_TIMEOUT_MS,
 } from '../../../cli/commands/live';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import type { LiveCommandResult, LiveModeStatus } from '../../../shared/liveMode';
+import type {
+	LiveCommandResult,
+	LiveModeStatus,
+	NamedTunnelSummary,
+} from '../../../shared/liveMode';
 
 const URL = 'http://192.168.1.5:9000/token';
 const REMOTE_URL = 'https://abc.trycloudflare.com/token';
@@ -306,6 +311,91 @@ describe('live command', () => {
 		it('rejects a state other than on or off before connecting', async () => {
 			await expect(liveTunnel('maybe', { json: true })).rejects.toThrow('__exit__1');
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('tunnel-config', () => {
+		const SUMMARY: NamedTunnelSummary = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: 'http://127.0.0.1:9000',
+		};
+
+		it('live status names the saved named tunnel', async () => {
+			mockDesktop([{ success: true, status: { ...ON, namedTunnel: SUMMARY } }]);
+
+			await liveStatus({});
+
+			expect(printed()).toContain('Named tunnel: https://maestro.example.com (tunnel "maestro")');
+		});
+
+		it('shows the saved tunnel when given no options', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: SUMMARY, status: ON }]);
+
+			await liveTunnelConfig({ json: true });
+
+			expect(sent.map((s) => s.payload)).toEqual([
+				{ type: 'live_command', action: 'tunnel-config-get' },
+			]);
+			expect(lastJson()).toEqual({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('saves a hostname and tunnel name, with a long timeout', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: SUMMARY, status: ON }]);
+
+			await liveTunnelConfig({ hostname: 'maestro.example.com', name: 'maestro', json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+			// A running tunnel restarts on save, which can take as long as a start.
+			expect(sent[0].timeoutMs).toBe(REMOTE_CONTROL_TIMEOUT_MS);
+			expect(lastJson()).toMatchObject({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('clears the tunnel with --clear', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: null, status: ON }]);
+
+			await liveTunnelConfig({ clear: true, json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: null,
+			});
+		});
+
+		it('needs a hostname and exactly one tunnel source before connecting', async () => {
+			await expect(liveTunnelConfig({ name: 'maestro', json: true })).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({ hostname: 'maestro.example.com', json: true })
+			).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({
+					hostname: 'maestro.example.com',
+					name: 'maestro',
+					token: 'eyJabc',
+					json: true,
+				})
+			).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({ clear: true, hostname: 'maestro.example.com', json: true })
+			).rejects.toThrow('__exit__1');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays the app refusing the input', async () => {
+			mockDesktop([
+				{ success: false, error: 'Enter the public hostname', namedTunnel: null, status: ON },
+			]);
+
+			await expect(
+				liveTunnelConfig({ hostname: 'x.trycloudflare.com', name: 'maestro', json: true })
+			).rejects.toThrow('__exit__1');
+			expect(String(lastJson().error)).toContain('public hostname');
 		});
 	});
 });

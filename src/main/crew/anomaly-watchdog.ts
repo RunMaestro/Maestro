@@ -586,7 +586,7 @@ export class CrewAnomalyWatchdog {
 			triggeredRules.push('inv_llm_07_retry_loop');
 			severity = 'critical';
 			invLlm07Reasons.push(
-				`INV-LLM-07 retry loop: attempt ${derivedAttemptCount} exceeded max ${WATCHDOG_INV_LLM_07_MAX_ATTEMPTS} attempts with 0.0 VV`
+				`Retry loop: attempt ${derivedAttemptCount} passed the limit of ${WATCHDOG_INV_LLM_07_MAX_ATTEMPTS} attempts with no verified value`
 			);
 		}
 
@@ -610,9 +610,7 @@ export class CrewAnomalyWatchdog {
 			triggeredRules.push('inv_llm_07_slice_stall');
 			severity = 'critical';
 			const mins = Math.round(validStallMs / 60_000);
-			invLlm07Reasons.push(
-				`INV-LLM-07 slice stall: active slice stalled ${mins}m (> 20m) with 0.0 VV`
-			);
+			invLlm07Reasons.push(`Slice stalled for ${mins}m (over 20m) with no verified value`);
 		}
 
 		// Update active-slice stall tracker: cancel when verified value is produced, otherwise
@@ -953,7 +951,7 @@ export class CrewAnomalyWatchdog {
 			workspaceId: tracker.workspaceId,
 			severity,
 			triggeredRules,
-			invLlm07Reason: `INV-LLM-07 slice stall: active slice stalled ${mins}m (> 20m) with 0.0 VV`,
+			invLlm07Reason: `Slice stalled for ${mins}m (over 20m) with no verified value`,
 			baselineN: tracker.baseline.count,
 			baselineP50Billable: tracker.baseline.p50,
 			baselineEffectiveIqr: tracker.baseline.effectiveIqr,

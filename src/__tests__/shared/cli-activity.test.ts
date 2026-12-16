@@ -34,6 +34,7 @@ import {
 	getCliActivityForSession,
 	isSessionBusyWithCli,
 	getSessionIdsBusyWithCli,
+	invalidateCliBusyCache,
 } from '../../shared/cli-activity';
 import { readProcessStartToken } from '../../shared/processIdentity';
 import { resolveUserDataDir } from '../../shared/userDataDir';
@@ -434,6 +435,36 @@ describe('cli-activity', () => {
 
 		it('returns an empty set when nothing is registered', () => {
 			expect(getSessionIdsBusyWithCli()).toEqual(new Set());
+		});
+
+		it('caches busy session IDs across repeated calls within the 300 ms TTL window and invalidates on mutation', () => {
+			writeActivities([activityFor('a', 1), activityFor('b', 2)]);
+			const kill = mockKill(() => true);
+			const readSpy = fs.readFileSync as unknown as ReturnType<typeof vi.fn>;
+			readSpy.mockClear();
+
+			expect(getSessionIdsBusyWithCli()).toEqual(new Set(['a', 'b']));
+			expect(getSessionIdsBusyWithCli()).toEqual(new Set(['a', 'b']));
+			expect(getSessionIdsBusyWithCli()).toEqual(new Set(['a', 'b']));
+			// Only 1 read and 2 process probes across 3 calls within the TTL window.
+			expect(readSpy.mock.calls.filter(([p]) => p === activityFile)).toHaveLength(1);
+			expect(kill).toHaveBeenCalledTimes(2);
+
+			// Mutation invalidates the cache immediately.
+			unregisterCliActivity('a');
+			readSpy.mockClear();
+			expect(getSessionIdsBusyWithCli()).toEqual(new Set(['b']));
+			expect(readSpy.mock.calls.filter(([p]) => p === activityFile)).toHaveLength(1);
+
+			// Explicit bypassCache / invalidateCliBusyCache forces a fresh read.
+			readSpy.mockClear();
+			expect(getSessionIdsBusyWithCli({ bypassCache: true })).toEqual(new Set(['b']));
+			expect(readSpy.mock.calls.filter(([p]) => p === activityFile)).toHaveLength(1);
+
+			invalidateCliBusyCache();
+			readSpy.mockClear();
+			expect(getSessionIdsBusyWithCli()).toEqual(new Set(['b']));
+			expect(readSpy.mock.calls.filter(([p]) => p === activityFile)).toHaveLength(1);
 		});
 	});
 

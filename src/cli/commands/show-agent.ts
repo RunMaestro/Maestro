@@ -4,10 +4,18 @@
 // shape: its History is the host's (with the project's shared History), the same entries the
 // desktop's mirrored History column shows.
 
+import os from 'os';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { HistoryEntry, SessionInfo } from '../../shared/types';
 import { agentGroupLookup } from '../../shared/groupHierarchy';
-import { getSessionById, readHistory, readGroups, readPrimaryAgentId } from '../services/storage';
+import {
+	getSessionById,
+	readHistory,
+	readGroups,
+	readPrimaryAgentId,
+	readAgentConfig,
+	readSettings,
+} from '../services/storage';
 import { formatAgentDetail, formatError } from '../output/formatter';
 import { readAgentSessionSettings } from '../services/agent-settings';
 import {
@@ -18,6 +26,37 @@ import {
 	type PeerTarget,
 } from '../services/peer-resolver';
 import { ExitCode } from '../exit-codes';
+import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { describeCodexModelIssue } from '../../shared/codexCyberAccess';
+import { readCodexAccountAccess } from '../../main/agents/codex-model-access';
+
+/**
+ * The model warning the Edit Agent modal would show for a Codex agent, read
+ * from the agent's own account cache (`$CODEX_HOME/models_cache.json`): the
+ * model is missing (retired) or does not accept the agent's Daybreak program.
+ * `null` when there is nothing to warn about or nothing can be known (SSH).
+ */
+function codexModelWarning(agent: SessionInfo): string | null {
+	if (agent.toolType !== 'codex' || agent.sessionSshRemoteConfig?.enabled) return null;
+	const agentConfig = readAgentConfig('codex');
+	const codexHome = resolveAgentAccountDir(
+		{ toolType: 'codex', customEnvVars: agent.customEnvVars },
+		{
+			agentLevelEnvVars: agentConfig.customEnvVars as Record<string, string> | undefined,
+			globalShellEnvVars: readSettings().shellEnvVars as Record<string, string> | undefined,
+			env: process.env,
+			homeDir: os.homedir(),
+		}
+	);
+	if (!codexHome) return null;
+	const model =
+		agent.customModel || (typeof agentConfig.model === 'string' ? agentConfig.model : '');
+	return describeCodexModelIssue(
+		readCodexAccountAccess(codexHome),
+		model,
+		agent.cyberAccessProgram ?? null
+	);
+}
 
 interface ShowAgentOptions {
 	json?: boolean;
@@ -118,6 +157,9 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			// Editable per-agent settings (the Edit Agent modal fields) so callers
 			// can read the full config without parsing raw store files.
 			...readAgentSessionSettings(agent),
+			// The warning for a Codex model that is retired or does not accept the
+			// agent's Daybreak program on this account (read from the local cache).
+			codexModelWarning: codexModelWarning(agent),
 			stats: historyStats(history),
 			recentHistory: recentHistoryRows(history),
 		};

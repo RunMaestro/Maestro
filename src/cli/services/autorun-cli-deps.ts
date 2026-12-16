@@ -114,6 +114,8 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 							},
 							{
 								...autoRunTurnOptions(session),
+								// The agent's Codex Cyber Access Program (Daybreak), on the task turn.
+								cyberAccessProgram: session.cyberAccessProgram,
 								appendSystemPrompt,
 								// A TUI task gets Auto Run's idle budget, not maestro-p's 300s.
 								maestroPMaxWaitSeconds: autoRunMaestroPMaxWaitSeconds({
@@ -142,7 +144,11 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 								source: 'cli:goal',
 								prompt: request.prompt,
 							},
-							{ ...goalTurnOptions(session), appendSystemPrompt }
+							{
+								...goalTurnOptions(session),
+								cyberAccessProgram: session.cyberAccessProgram,
+								appendSystemPrompt,
+							}
 						);
 					case 'goal-handoff':
 						return turn(

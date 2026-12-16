@@ -239,7 +239,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		effortStatus,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, discoveryContext);
+	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession);
 	const manualGrokOptions = agentId === 'grok';
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,

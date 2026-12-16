@@ -30,7 +30,7 @@ export type ShikiTokenLines = readonly (readonly ShikiToken[])[];
 
 export const TOKEN_CACHE_MAX_ENTRIES = 128;
 export const TOKEN_CACHE_MAX_BYTES = 12 * 1024 * 1024;
-const TOKEN_CACHE_MAX_CODE_LEN = 65_536;
+export const TOKEN_CACHE_MAX_CODE_LEN = 512 * 1024;
 
 interface CacheEntry {
 	lines: ShikiTokenLines;
@@ -123,15 +123,66 @@ function writeCachedTokenLines(key: string | null, lines: ShikiTokenLines): void
 	tokenCacheBytes += bytes;
 }
 
-function compactTokens(rawLines: ThemedToken[][]): ShikiTokenLines {
-	return rawLines.map((line) =>
-		line.map((tok) => {
+function isWhitespaceOnly(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code !== 32 && code !== 9 && code !== 13 && code !== 10 && code !== 12 && code !== 11) {
+			return false;
+		}
+	}
+	return text.length > 0;
+}
+
+/**
+ * Compact Shiki tokens into lightweight `{ content, color?, fontStyle? }` runs
+ * while coalescing adjacent tokens that share identical styling and folding
+ * plain whitespace-only tokens into neighboring plain-fontStyle tokens so
+ * indentation and spacing do not inflate the DOM with thousands of extra spans.
+ */
+export function compactTokens(
+	rawLines: readonly (readonly Pick<ThemedToken, 'content' | 'color' | 'fontStyle'>[])[]
+): ShikiTokenLines {
+	return rawLines.map((line) => {
+		const compacted: ShikiToken[] = [];
+		for (let i = 0; i < line.length; i++) {
+			const tok = line[i];
+			if (!tok.content) continue;
+			const color = tok.color || undefined;
+			const fontStyle = tok.fontStyle || undefined;
+			const prev = compacted.length > 0 ? compacted[compacted.length - 1] : undefined;
+
+			// 1. Exact style match: coalesce directly.
+			if (prev && prev.color === color && prev.fontStyle === fontStyle) {
+				prev.content += tok.content;
+				continue;
+			}
+
+			// 2. Plain whitespace-only token (no underline/bold/italic): fold into
+			//    the previous token when it also has no fontStyle (foreground color
+			//    is invisible on spaces and preserves monospace advance width).
+			if (!fontStyle && isWhitespaceOnly(tok.content)) {
+				if (prev && !prev.fontStyle) {
+					prev.content += tok.content;
+					continue;
+				}
+			}
+
+			// 3. Leading plain whitespace-only token followed by a plain-fontStyle
+			//    token: absorb the leading whitespace into the next token so
+			//    indented lines don't pay an extra leading span.
+			if (prev && !prev.fontStyle && !fontStyle && isWhitespaceOnly(prev.content)) {
+				prev.content += tok.content;
+				prev.color = color;
+				continue;
+			}
+
 			const entry: ShikiToken = { content: tok.content };
-			if (tok.color) entry.color = tok.color;
-			if (tok.fontStyle) entry.fontStyle = tok.fontStyle;
-			return entry;
-		})
-	);
+			if (color) entry.color = color;
+			if (fontStyle) entry.fontStyle = fontStyle;
+			compacted.push(entry);
+		}
+		return compacted;
+	});
 }
 
 /**

@@ -37,6 +37,7 @@ import type { BootstrapSettings } from '../../stores/types';
 import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
+import { getAppDiagnostics } from '../../utils/app-diagnostics';
 import { evaluateHostDeletePathSafety } from './ompWorkbench';
 
 /** Answered while startup has not registered the Live mode controller yet. */
@@ -506,6 +507,28 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			error: status?.remoteControlError ?? null,
 		};
 	});
+
+	// The user's own Cloudflare tunnel (fixed Remote Control address), through
+	// the same controller `maestro-cli live tunnel-config` reaches. The read never
+	// returns the token.
+	ipcMain.handle(
+		'tunnel:getNamedTunnel',
+		async () => getLiveModeController()?.getNamedTunnel() ?? null
+	);
+
+	ipcMain.handle(
+		'tunnel:setNamedTunnel',
+		async (_event, input: { hostname: string; tunnel: string } | null) => {
+			const liveMode = getLiveModeController();
+			if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, namedTunnel: null };
+			return liveMode.setNamedTunnel(input);
+		}
+	);
+
+	// ============ App Handlers ============
+
+	// Version, build commit, OS and architecture (About Maestro's version plate)
+	ipcMain.handle('app:getDiagnostics', async () => getAppDiagnostics());
 
 	// ============ DevTools Handlers ============
 

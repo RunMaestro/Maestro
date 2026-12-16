@@ -8,12 +8,20 @@
  * - Resending confirmation emails
  * - Fetching leaderboard data
  * - Syncing stats from server
+ * - Reading the user's standing (rank and neighbors)
  */
 
 import { ipcMain, App } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import {
+	LEADERBOARD_API_BASE,
+	M4ESTR0_API_BASE,
+	leaderboardUserAgent,
+	syncLeaderboardStats,
+} from '../../leaderboard/sync';
+import { readLeaderboardStanding } from '../../leaderboard/standing';
 import type { MaestroSettings } from './persistence';
 import type {
 	AuthStatusResponse,
@@ -26,6 +34,12 @@ import type {
 	LongestRunsGetResponse,
 	ResendConfirmationResponse,
 } from '../../../shared/ipcContractTypes';
+import type { LeaderboardStandingResponse } from '../../../shared/leaderboardStanding';
+import { getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	leaderboardDelegationFields,
+	type LeaderboardDelegationFields,
+} from '../../../shared/delegation';
 
 export type {
 	AuthStatusResponse,
@@ -38,13 +52,6 @@ export type {
 	LongestRunsGetResponse,
 	ResendConfirmationResponse,
 };
-
-// ==========================================================================
-// Constants
-// ==========================================================================
-
-const LEADERBOARD_API_BASE = 'https://runmaestro.ai/api';
-const M4ESTR0_API_BASE = 'https://runmaestro.ai/api/m4estr0';
 
 // ==========================================================================
 // Types
@@ -61,6 +68,41 @@ export interface LeaderboardHandlerDependencies {
 // ==========================================================================
 // Helper Functions
 // ==========================================================================
+
+/**
+ * This install's lifetime delegation split for a submission, or an empty
+ * object when it is unavailable.
+ *
+ * Read here rather than in each renderer builder so every path that POSTs a
+ * submission (Auto Run, Cue, registration, manual sync, outbox retry) carries
+ * it from one implementation, the same way `installId` is added. The Cue half
+ * comes from the persisted `autoRunStats.cueTimeMs` through
+ * `withLifetimeCueTime`, which is what the Overview card's Delegation Score
+ * reads, so the two numbers agree for a one-install user.
+ *
+ * A stats read failure (DB not ready, corrupt, closed) must never fail a
+ * submission: it is logged and the fields are omitted.
+ */
+export function readLeaderboardDelegationFields(
+	settingsStore: Store<MaestroSettings>
+): LeaderboardDelegationFields | Record<string, never> {
+	try {
+		const fields = leaderboardDelegationFields(
+			getDelegationTotals('all'),
+			settingsStore.get('autoRunStats')?.cueTimeMs
+		);
+		return fields ?? {};
+	} catch (error) {
+		logger.warn(
+			'Leaderboard delegation totals unavailable; submitting without them',
+			'Leaderboard',
+			{
+				error: error instanceof Error ? error.message : String(error),
+			}
+		);
+		return {};
+	}
+}
 
 // ==========================================================================
 // Handler Registration
@@ -97,9 +139,15 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 				});
 
 				// Prepare submission data with server-expected field names
-				// Server expects 'installId' not 'installationId'
+				// Server expects 'installId' not 'installationId'. The delegation
+				// pair is cleared and then set from this install's stats, so a
+				// caller value can never travel without its partner (JSON drops
+				// the undefined keys).
 				const submissionData = {
 					...data,
+					interactiveTimeMs: undefined,
+					delegatedTimeMs: undefined,
+					...readLeaderboardDelegationFields(settingsStore),
 					installId: installationId,
 				};
 
@@ -391,102 +439,17 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 	// Sync user stats from server (for new device installations)
 	ipcMain.handle(
 		'leaderboard:sync',
-		async (
-			_event,
-			data: { email: string; authToken: string }
-		): Promise<LeaderboardSyncResponse> => {
-			try {
-				logger.info('Syncing leaderboard stats from server', 'Leaderboard', {
-					email: data.email.substring(0, 3) + '***',
-				});
+		(_event, data: { email: string; authToken: string }): Promise<LeaderboardSyncResponse> =>
+			syncLeaderboardStats(data, leaderboardUserAgent(app.getVersion()))
+	);
 
-				const response = await fetchWithTimeout(`${M4ESTR0_API_BASE}/sync`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						'User-Agent': `Maestro/${app.getVersion()}`,
-					},
-					body: JSON.stringify({
-						email: data.email,
-						authToken: data.authToken,
-					}),
-				});
-
-				const result = (await response.json()) as {
-					success: boolean;
-					found?: boolean;
-					message?: string;
-					error?: string;
-					errorCode?: string;
-					data?: LeaderboardSyncResponse['data'];
-				};
-
-				if (response.ok && result.success) {
-					if (result.found && result.data) {
-						logger.info('Leaderboard sync successful', 'Leaderboard', {
-							badgeLevel: result.data.badgeLevel,
-							cumulativeTimeMs: result.data.cumulativeTimeMs,
-						});
-						return {
-							success: true,
-							found: true,
-							data: result.data,
-						};
-					} else {
-						logger.info('Leaderboard sync: user not found', 'Leaderboard');
-						return {
-							success: true,
-							found: false,
-							message: result.message || 'No existing registration found',
-						};
-					}
-				} else if (response.status === 401) {
-					logger.warn('Leaderboard sync: invalid token', 'Leaderboard');
-					return {
-						success: false,
-						found: false,
-						error: result.error || 'Invalid authentication token',
-						errorCode: 'INVALID_TOKEN',
-					};
-				} else if (response.status === 403) {
-					logger.warn('Leaderboard sync: email not confirmed', 'Leaderboard');
-					return {
-						success: false,
-						found: false,
-						error: result.error || 'Email not yet confirmed',
-						errorCode: 'EMAIL_NOT_CONFIRMED',
-					};
-				} else if (response.status === 400) {
-					return {
-						success: false,
-						found: false,
-						error: result.error || 'Missing required fields',
-						errorCode: 'MISSING_FIELDS',
-					};
-				} else {
-					return {
-						success: false,
-						found: false,
-						error: result.error || `Server error: ${response.status}`,
-					};
-				}
-			} catch (error) {
-				// Handle timeout specifically
-				if (error instanceof Error && error.name === 'AbortError') {
-					logger.error('Leaderboard sync timed out', 'Leaderboard');
-					return {
-						success: false,
-						found: false,
-						error: 'Request timed out',
-					};
-				}
-				logger.error('Error syncing from leaderboard server', 'Leaderboard', error);
-				return {
-					success: false,
-					found: false,
-					error: error instanceof Error ? error.message : 'Unknown error',
-				};
-			}
-		}
+	// The registered conductor's rank, and who is directly ahead and behind
+	ipcMain.handle(
+		'leaderboard:getStanding',
+		(): Promise<LeaderboardStandingResponse> =>
+			readLeaderboardStanding({
+				registration: settingsStore.get('leaderboardRegistration'),
+				userAgent: leaderboardUserAgent(app.getVersion()),
+			})
 	);
 }
