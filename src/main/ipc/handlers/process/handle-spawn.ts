@@ -166,9 +166,14 @@ export function cancelPendingDesktopSpawns(processId: string): boolean {
 	return true;
 }
 
+/** Error thrown when a spawn is refused because a restart is committed in main. */
+export const RESTART_COMMITTED_SPAWN_ERROR =
+	'Maestro is restarting; new turns cannot start right now.';
+
 /** Dependencies injected into the `process:spawn` orchestration handler. */
 export interface SpawnHandlerDependencies {
 	assertQueueOwner?: () => void;
+	isRestartCommitted?: () => boolean;
 	getProcessManager: () => ProcessManager | null;
 	getAgentDetector: () => AgentDetector | null;
 	agentConfigsStore: Store<AgentConfigsData>;
@@ -1690,6 +1695,9 @@ async function handleProcessSpawnImpl(
 	};
 	const assertSpawnAllowed = () => {
 		signal.throwIfAborted();
+		if (deps.isRestartCommitted?.()) {
+			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+		}
 		deps.assertQueueOwner?.();
 		admissionGuard();
 		// Exceptions after entering native spawn are uncertain; retain the fence.

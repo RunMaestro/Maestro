@@ -20,7 +20,10 @@ vi.stubGlobal('window', {
 	},
 });
 
-import { collectActiveOperations } from '../../../renderer/utils/collectActiveOperations';
+import {
+	collectActiveOperations,
+	getActiveTerminalTasks,
+} from '../../../renderer/utils/collectActiveOperations';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
@@ -156,6 +159,25 @@ describe('collectActiveOperations', () => {
 		const ops = await collectActiveOperations();
 		expect(ops.activeGroupChatCount).toBe(0);
 		expect(ops.hasActiveOperations).toBe(false);
+	});
+
+	it('bypasses process cache and fails closed on childProcessesUnknown when failClosed is true', async () => {
+		mockGetActiveProcesses.mockResolvedValue([
+			{ sessionId: 'sess-term', isTerminal: true, childProcessesUnknown: true },
+		]);
+
+		// Best-effort caller keeps cache (no bypassCache arg) and treats unknown as none.
+		const ops = await collectActiveOperations();
+		expect(mockGetActiveProcesses).toHaveBeenCalledWith();
+		expect(ops.activeTerminalTasks).toEqual([]);
+		expect(ops.hasActiveOperations).toBe(false);
+
+		// failClosed caller bypasses cache and throws when terminal children are unknown.
+		mockGetActiveProcesses.mockClear();
+		await expect(
+			getActiveTerminalTasks(useSessionStore.getState().sessions, { failClosed: true })
+		).rejects.toThrow('Could not inspect terminal child processes');
+		expect(mockGetActiveProcesses).toHaveBeenCalledWith({ bypassCache: true });
 	});
 
 	// The mirror-image bug: the old loop read only the moderator state, so a

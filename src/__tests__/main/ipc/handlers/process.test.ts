@@ -5084,5 +5084,63 @@ describe('process IPC handlers', () => {
 			);
 			expect(allowed).toBeDefined();
 		});
+
+		it('refuses a spawn that passed entry check when restart commits before final admission', async () => {
+			let committed = false;
+			mockAgentDetector.getAgent.mockImplementationOnce(async () => {
+				// Restart commits while agent detection is awaiting.
+				committed = true;
+				return {
+					id: 'claude-code',
+					name: 'Claude Code',
+					command: 'claude',
+					args: [],
+					available: true,
+					path: '/usr/local/bin/claude',
+				};
+			});
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => committed,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnHandler = handlers.get('process:spawn')!;
+
+			await expect(
+				spawnHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-ai-tab1',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('refuses process:spawnTerminalTab while a restart is committed', async () => {
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => true,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnTerminalTabHandler = handlers.get('process:spawnTerminalTab')!;
+
+			await expect(
+				spawnTerminalTabHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-term',
+						cwd: '/project',
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+		});
 	});
 });

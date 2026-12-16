@@ -40,7 +40,11 @@ import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
-import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
+import {
+	handleProcessSpawn,
+	cancelPendingDesktopSpawns,
+	RESTART_COMMITTED_SPAWN_ERROR,
+} from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
@@ -332,7 +336,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
 		if (deps.isRestartCommitted?.()) {
-			throw new Error('Maestro is restarting; new turns cannot start right now.');
+			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
 		}
 		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
@@ -541,6 +545,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				sessionsStore: deps.sessionsStore,
 				interactiveReplayController: deps.interactiveReplayController,
 				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
+				isRestartCommitted: deps.isRestartCommitted,
 			});
 			invalidateActiveProcessesCache();
 			return spawned;
@@ -719,8 +724,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							entry.outlivesQuit = true;
 						}
 						if (includeChildProcesses && p.isTerminal && p.pid) {
-							const children = await getChildProcesses(p.pid);
-							if (children.length > 0) {
+							const children = await getChildProcesses(p.pid, { reportUnknown: true });
+							if (children === null) {
+								entry.childProcessesUnknown = true;
+							} else if (children.length > 0) {
 								entry.childProcesses = children;
 							}
 						}
@@ -852,6 +859,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -974,6 +984,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						let settledSuccessfully = false;
 						try {
 							const command = await resolveSshPath();
+							if (deps.isRestartCommitted?.()) {
+								throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+							}
 							const result = processManager.spawn({
 								sessionId: config.sessionId,
 								reuseTerminal: true,
@@ -1036,6 +1049,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return { success: false, pid: 0 };
 				}
 
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
 				const settled = await settleTerminalPid(
 					processManager,
 					config.sessionId,

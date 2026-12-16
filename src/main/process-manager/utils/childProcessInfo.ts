@@ -34,11 +34,78 @@ export function isPidAlive(pid: number | undefined): boolean {
 }
 
 /**
+ * Parse `wmic process ... get ProcessId,CommandLine /format:csv` stdout into
+ * child process entries.
+ */
+export function parseWmicCsv(stdout: string): ChildProcessInfo[] {
+	const children: ChildProcessInfo[] = [];
+	const lines = stdout.trim().split('\n');
+	for (const line of lines) {
+		// CSV format: Node,CommandLine,ProcessId
+		const parts = line.trim().split(',');
+		if (parts.length >= 3) {
+			const pid = parseInt(parts[parts.length - 1], 10);
+			const command = parts.slice(1, -1).join(',').trim();
+			if (!isNaN(pid) && command) {
+				children.push({ pid, command });
+			}
+		}
+	}
+	return children;
+}
+
+/**
+ * Parse PowerShell `Get-CimInstance Win32_Process ... | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`
+ * output. Empty stdout means zero matching children; a single object or array of
+ * objects is normalized to `ChildProcessInfo[]`. Returns `null` on malformed JSON.
+ */
+export function parsePowerShellCimJson(stdout: string): ChildProcessInfo[] | null {
+	const trimmed = stdout.trim();
+	if (!trimmed) return [];
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	} catch {
+		return null;
+	}
+	const items = Array.isArray(parsed) ? parsed : [parsed];
+	const children: ChildProcessInfo[] = [];
+	for (const item of items) {
+		if (!item || typeof item !== 'object') continue;
+		const rec = item as Record<string, unknown>;
+		const pid = typeof rec.ProcessId === 'number' ? rec.ProcessId : Number(rec.ProcessId);
+		const command = typeof rec.CommandLine === 'string' ? rec.CommandLine.trim() : '';
+		if (Number.isInteger(pid) && pid > 0 && command) {
+			children.push({ pid, command });
+		}
+	}
+	return children;
+}
+
+/**
  * Get the direct child processes of a given PID.
  * Returns an array of { pid, command } for each child process.
- * On failure (process exited, permission denied, etc.), returns an empty array.
+ * On Windows, tries `wmic` first and falls back to PowerShell CIM (`Get-CimInstance`)
+ * on Windows 11 builds where `wmic` is absent.
+ *
+ * When `options.reportUnknown` is true and enumeration fails (e.g. both `wmic`
+ * and PowerShell fail on Windows), returns `null` so fail-closed callers can
+ * treat child-process state as unknown rather than idle. Otherwise returns `[]`.
  */
-export function getChildProcesses(parentPid: number): Promise<ChildProcessInfo[]> {
+export function getChildProcesses(parentPid: number): Promise<ChildProcessInfo[]>;
+export function getChildProcesses(
+	parentPid: number,
+	options: { reportUnknown: true }
+): Promise<ChildProcessInfo[] | null>;
+export function getChildProcesses(
+	parentPid: number,
+	options?: { reportUnknown?: boolean }
+): Promise<ChildProcessInfo[] | null> {
+	const reportUnknown = options?.reportUnknown === true;
+	if (!Number.isInteger(parentPid) || parentPid <= 0) {
+		return Promise.resolve(reportUnknown ? null : []);
+	}
+	const safePid = Math.trunc(parentPid);
 	return new Promise((resolve) => {
 		if (isWindows()) {
 			// wmic: get child processes by parent PID
@@ -47,31 +114,40 @@ export function getChildProcesses(parentPid: number): Promise<ChildProcessInfo[]
 				[
 					'process',
 					'where',
-					`ParentProcessId=${parentPid}`,
+					`ParentProcessId=${safePid}`,
 					'get',
 					'ProcessId,CommandLine',
 					'/format:csv',
 				],
-				{ timeout: 3000 },
+				{ timeout: 3000, windowsHide: true },
 				(error, stdout) => {
-					if (error || !stdout) {
-						resolve([]);
+					if (!error) {
+						resolve(parseWmicCsv(stdout || ''));
 						return;
 					}
-					const children: ChildProcessInfo[] = [];
-					const lines = stdout.trim().split('\n');
-					for (const line of lines) {
-						// CSV format: Node,CommandLine,ProcessId
-						const parts = line.trim().split(',');
-						if (parts.length >= 3) {
-							const pid = parseInt(parts[parts.length - 1], 10);
-							const command = parts.slice(1, -1).join(',').trim();
-							if (!isNaN(pid) && command) {
-								children.push({ pid, command });
+					// Windows 11 builds without wmic: fall back to PowerShell CIM.
+					execFile(
+						'powershell.exe',
+						[
+							'-NoProfile',
+							'-NonInteractive',
+							'-Command',
+							`Get-CimInstance Win32_Process -Filter "ParentProcessId=${safePid}" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`,
+						],
+						{ timeout: 3000, windowsHide: true },
+						(psError, psStdout) => {
+							if (psError) {
+								resolve(reportUnknown ? null : []);
+								return;
 							}
+							const parsed = parsePowerShellCimJson(psStdout || '');
+							if (parsed === null) {
+								resolve(reportUnknown ? null : []);
+								return;
+							}
+							resolve(parsed);
 						}
-					}
-					resolve(children);
+					);
 				}
 			);
 		} else {
@@ -79,14 +155,14 @@ export function getChildProcesses(parentPid: number): Promise<ChildProcessInfo[]
 			// -o pid=,comm= gives us PID and command name without headers
 			execFile(
 				'ps',
-				['--ppid', String(parentPid), '-o', 'pid=,comm='],
+				['--ppid', String(safePid), '-o', 'pid=,comm='],
 				{ timeout: 3000 },
 				(error, stdout) => {
 					if (error || !stdout) {
 						// macOS ps doesn't support --ppid, try alternate form
-						execFile('ps', ['-o', 'pid=,comm=', '-p', String(parentPid)], { timeout: 3000 }, () => {
+						execFile('ps', ['-o', 'pid=,comm=', '-p', String(safePid)], { timeout: 3000 }, () => {
 							// Fall back to pgrep + ps approach for macOS
-							getChildProcessesDarwin(parentPid).then(resolve);
+							getChildProcessesDarwin(safePid).then(resolve);
 						});
 						return;
 					}

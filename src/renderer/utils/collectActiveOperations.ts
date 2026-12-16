@@ -48,8 +48,17 @@ export async function getActiveTerminalTasks(
 	sessions: ReturnType<typeof useSessionStore.getState>['sessions'],
 	options?: { failClosed?: boolean }
 ): Promise<string[]> {
+	const failClosed = options?.failClosed === true;
 	try {
-		const activeProcesses = await window.maestro.process.getActiveProcesses();
+		const activeProcesses = failClosed
+			? await window.maestro.process.getActiveProcesses({ bypassCache: true })
+			: await window.maestro.process.getActiveProcesses();
+		if (
+			failClosed &&
+			activeProcesses.some((p) => p.isTerminal && p.childProcessesUnknown === true)
+		) {
+			throw new Error('Could not inspect terminal child processes');
+		}
 		return activeProcesses
 			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
 			.flatMap((p) => {
@@ -61,7 +70,7 @@ export async function getActiveTerminalTasks(
 				});
 			});
 	} catch (error) {
-		if (options?.failClosed) throw error;
+		if (failClosed) throw error;
 		// If we can't fetch processes, treat as no terminal tasks.
 		return [];
 	}

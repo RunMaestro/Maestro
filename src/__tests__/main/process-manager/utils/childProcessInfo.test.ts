@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockExecFile = vi.fn();
+let mockIsWindows = true;
+
+vi.mock('child_process', () => ({
+	execFile: (...args: unknown[]) => mockExecFile(...args),
+}));
+
+vi.mock('../../../../shared/platformDetection', () => ({
+	isWindows: () => mockIsWindows,
+}));
+
+import {
+	getChildProcesses,
+	parsePowerShellCimJson,
+	parseWmicCsv,
+} from '../../../../main/process-manager/utils/childProcessInfo';
+
+describe('childProcessInfo', () => {
+	beforeEach(() => {
+		mockExecFile.mockReset();
+		mockIsWindows = true;
+	});
+
+	it('parses wmic CSV output on Windows', async () => {
+		const wmicSample =
+			'Node,CommandLine,ProcessId\r\n' +
+			'WORKSTATION,node.exe C:\\repo\\build.js --watch,4201\r\n' +
+			'WORKSTATION,"npm.cmd" run test,4202\r\n';
+		expect(parseWmicCsv(wmicSample)).toEqual([
+			{ pid: 4201, command: 'node.exe C:\\repo\\build.js --watch' },
+			{ pid: 4202, command: '"npm.cmd" run test' },
+		]);
+
+		mockExecFile.mockImplementationOnce(
+			(
+				cmd: string,
+				_args: string[],
+				_opts: unknown,
+				cb: (err: Error | null, stdout: string) => void
+			) => {
+				expect(cmd).toBe('wmic');
+				cb(null, wmicSample);
+			}
+		);
+
+		const result = await getChildProcesses(1000, { reportUnknown: true });
+		expect(result).toEqual([
+			{ pid: 4201, command: 'node.exe C:\\repo\\build.js --watch' },
+			{ pid: 4202, command: '"npm.cmd" run test' },
+		]);
+	});
+
+	it('falls back to PowerShell CIM on Windows when wmic fails (single object, array, and empty)', async () => {
+		expect(
+			parsePowerShellCimJson('{"ProcessId":5100,"CommandLine":"cargo build --release"}')
+		).toEqual([{ pid: 5100, command: 'cargo build --release' }]);
+		expect(
+			parsePowerShellCimJson(
+				'[{"ProcessId":5100,"CommandLine":"cargo build"},{"ProcessId":5101,"CommandLine":"rustc"}]'
+			)
+		).toEqual([
+			{ pid: 5100, command: 'cargo build' },
+			{ pid: 5101, command: 'rustc' },
+		]);
+		expect(parsePowerShellCimJson('   \r\n')).toEqual([]);
+
+		mockExecFile
+			.mockImplementationOnce(
+				(
+					cmd: string,
+					_args: string[],
+					_opts: unknown,
+					cb: (err: Error | null, stdout: string) => void
+				) => {
+					expect(cmd).toBe('wmic');
+					cb(Object.assign(new Error('spawn wmic ENOENT'), { code: 'ENOENT' }), '');
+				}
+			)
+			.mockImplementationOnce(
+				(
+					cmd: string,
+					args: string[],
+					_opts: unknown,
+					cb: (err: Error | null, stdout: string) => void
+				) => {
+					expect(cmd).toBe('powershell.exe');
+					expect(args).toContain('-NoProfile');
+					expect(args).toContain('-NonInteractive');
+					cb(null, '{"ProcessId":5100,"CommandLine":"cargo build --release"}');
+				}
+			);
+
+		const result = await getChildProcesses(1000, { reportUnknown: true });
+		expect(result).toEqual([{ pid: 5100, command: 'cargo build --release' }]);
+	});
+
+	it('returns null with reportUnknown (and [] by default) when both wmic and PowerShell fail', async () => {
+		const failBoth = () => {
+			mockExecFile
+				.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+					cb(new Error('wmic ENOENT'))
+				)
+				.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+					cb(new Error('powershell failed'))
+				);
+		};
+
+		failBoth();
+		expect(await getChildProcesses(1000, { reportUnknown: true })).toBeNull();
+
+		failBoth();
+		expect(await getChildProcesses(1000)).toEqual([]);
+	});
+});
