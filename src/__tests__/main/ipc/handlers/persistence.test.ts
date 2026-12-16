@@ -441,6 +441,58 @@ describe('persistence IPC handlers', () => {
 			expect(result).toBe(true);
 		});
 
+		it('refuses a key that is not a string (electron-store reads an object as a batch)', async () => {
+			const handler = handlers.get('settings:set');
+			const bridgeEvent = { type: 'bridge', senderFrame: null } as any;
+
+			await expect(
+				handler!(bridgeEvent, { encoreFeatures: { webLogin: false } }, undefined)
+			).rejects.toThrow(/key string/);
+			expect(mockSettingsStore.set).not.toHaveBeenCalled();
+		});
+
+		// Switching Web Login is account administration, and the desktop is the
+		// administrator: a signed-in browser must not be able to turn the gate off.
+		describe('desktop-only Encore flags from a web client', () => {
+			const bridgeEvent = { type: 'bridge', senderFrame: null } as any;
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { webLogin: true, directorNotes: false } : undefined
+				);
+			});
+
+			it('keeps webLogin at its stored value in a whole-object write', async () => {
+				const handler = handlers.get('settings:set');
+				const result = await handler!(bridgeEvent, 'encoreFeatures', {
+					webLogin: false,
+					directorNotes: true,
+				});
+
+				expect(result).toBe(true);
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('encoreFeatures', {
+					webLogin: true,
+					directorNotes: true,
+				});
+			});
+
+			it('refuses a dotted write to webLogin', async () => {
+				const handler = handlers.get('settings:set');
+
+				await expect(handler!(bridgeEvent, 'encoreFeatures.webLogin', false)).rejects.toThrow(
+					/only be changed from the Maestro desktop/
+				);
+				expect(mockSettingsStore.set).not.toHaveBeenCalled();
+			});
+
+			it('lets the desktop window switch webLogin', async () => {
+				const handler = handlers.get('settings:set');
+				await handler!({} as any, 'encoreFeatures', { webLogin: false });
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('encoreFeatures', { webLogin: false });
+			});
+		});
+
 		// usageStats holds lifetime high-water marks. The merge lives here, not
 		// in the renderer, because the caller's own copy cannot be trusted: a
 		// renderer mid-hydration still holds zeros, and a second window holds a

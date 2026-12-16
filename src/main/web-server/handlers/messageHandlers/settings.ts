@@ -4,6 +4,8 @@
  * Extracted from WebSocketMessageHandler.ts. Handles: get_settings, set_setting.
  */
 
+import { screenWebSettingWrite } from '../../../../shared/webLogin';
+import { getSettingsStore } from '../../../stores/getters';
 import type { SettingValue } from '../../types';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
@@ -60,7 +62,7 @@ export function handleSetSetting(
 	message: WebClientMessage
 ): void {
 	const key = message.key as string;
-	const value = message.value as SettingValue;
+	let value = message.value as SettingValue;
 
 	if (!key || typeof key !== 'string') {
 		ctx.sendError(client, 'Missing or invalid setting key');
@@ -75,6 +77,19 @@ export function handleSetSetting(
 	if (value === undefined) {
 		ctx.sendError(client, 'Missing setting value');
 		return;
+	}
+
+	// `maestro-cli encore` writes Encore flags through this message and counts as
+	// the desktop. A browser may not switch desktop-only flags (Web Login).
+	if (!client.cli) {
+		const screened = screenWebSettingWrite(key, value, () =>
+			getSettingsStore().get('encoreFeatures')
+		);
+		if (!screened.ok) {
+			ctx.sendError(client, screened.error);
+			return;
+		}
+		value = screened.value as SettingValue;
 	}
 
 	if (!ctx.callbacks.setSetting) {

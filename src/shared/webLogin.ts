@@ -17,6 +17,8 @@
  * logged-in browser can never mint or remove another account.
  */
 
+import { resolveEncoreFeatures } from './encoreFeatureDefaults';
+
 /** Public shape of an account - never carries the password hash. */
 export interface WebUserPublic {
 	id: string;
@@ -110,4 +112,60 @@ export function normalizeWebDisplayName(raw: string | undefined, username: strin
 	const trimmed = (raw ?? '').trim();
 	if (trimmed.length === 0) return username;
 	return trimmed.slice(0, WEB_LOGIN_DISPLAY_NAME_MAX);
+}
+
+/**
+ * Encore flags a web client may never change. Switching Web Login is account
+ * administration, and the desktop is the administrator (see the header): a
+ * signed-in browser that could turn the gate off would keep its access after
+ * the desktop disables its account. `maestro-cli` counts as the desktop.
+ */
+export const DESKTOP_ONLY_ENCORE_FLAGS = ['webLogin'] as const;
+
+export type DesktopOnlyEncoreFlag = (typeof DESKTOP_ONLY_ENCORE_FLAGS)[number];
+
+export function isDesktopOnlyEncoreFlag(flag: unknown): flag is DesktopOnlyEncoreFlag {
+	return (DESKTOP_ONLY_ENCORE_FLAGS as readonly unknown[]).includes(flag);
+}
+
+/** The error a web client gets for trying to switch a desktop-only flag. */
+export function desktopOnlyEncoreFlagError(flag: DesktopOnlyEncoreFlag): string {
+	return `Encore feature "${flag}" can only be changed from the Maestro desktop`;
+}
+
+const ENCORE_FEATURES_KEY = 'encoreFeatures';
+
+export type WebSettingWrite = { ok: true; value: unknown } | { ok: false; error: string };
+
+/**
+ * What a settings write from a web client may store. Every web path that
+ * writes settings (`settings:set` over the bridge, the `set_setting` message)
+ * runs this one rule, so they cannot drift.
+ *
+ * A whole-object `encoreFeatures` write keeps every desktop-only flag at its
+ * stored value rather than failing: the renderer writes all flags at once, so
+ * refusing would also drop the unrelated toggle a browser made with a stale
+ * copy. A dotted write (`encoreFeatures.webLogin`) names the flag outright and
+ * is refused. The stored flags are read only for an `encoreFeatures` write.
+ */
+export function screenWebSettingWrite(
+	key: string,
+	value: unknown,
+	readEncoreFeatures: () => unknown
+): WebSettingWrite {
+	if (key === ENCORE_FEATURES_KEY) {
+		const next: Record<string, unknown> =
+			value !== null && typeof value === 'object' && !Array.isArray(value)
+				? { ...(value as Record<string, unknown>) }
+				: {};
+		const current = resolveEncoreFeatures(readEncoreFeatures());
+		for (const flag of DESKTOP_ONLY_ENCORE_FLAGS) next[flag] = current[flag];
+		return { ok: true, value: next };
+	}
+	if (key.startsWith(`${ENCORE_FEATURES_KEY}.`)) {
+		const flag = key.slice(ENCORE_FEATURES_KEY.length + 1).split('.')[0];
+		if (isDesktopOnlyEncoreFlag(flag))
+			return { ok: false, error: desktopOnlyEncoreFlagError(flag) };
+	}
+	return { ok: true, value };
 }

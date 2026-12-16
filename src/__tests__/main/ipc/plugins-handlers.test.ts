@@ -320,6 +320,26 @@ describe('plugins:first-party-set-enabled routes the marketplace toggle through 
 		await expect(handler!(event, 42, true)).rejects.toThrow('InvalidFirstPartyFlag');
 	});
 
+	// Switching Web Login is account administration; the desktop is the
+	// administrator, so a web client reaching this channel over the bridge is
+	// refused before the flag is ever looked up.
+	it('refuses webLogin from a web client but not from the desktop', async () => {
+		register(true);
+		bridgeSetup();
+		const handler = handlers.get('plugins:first-party-set-enabled');
+		const bridgeEvent = { type: 'bridge', senderFrame: null };
+
+		await expect(handler!(bridgeEvent, 'webLogin', false)).rejects.toThrow(
+			/only be changed from the Maestro desktop/
+		);
+		// The desktop reaches the normal validation (no bridge registered here).
+		await expect(handler!(event, 'webLogin', false)).rejects.toThrow('FirstPartyBridgeUnavailable');
+		// Other Encore features stay toggleable from the web.
+		await expect(handler!(bridgeEvent, 'pianola', true)).resolves.toMatchObject({
+			enabled: true,
+		});
+	});
+
 	it('rejects a non-boolean enabled value', async () => {
 		register(true);
 		bridgeSetup();

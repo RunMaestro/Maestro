@@ -93,6 +93,7 @@ Maestro always runs a local web server so `maestro-cli` can control the app. Eve
 - Turning Live Mode on restarts the server on every interface so a phone on your LAN can connect. The LAN URL is plain HTTP, so anyone who can watch your network traffic while Live Mode is on can read the token.
 - Browser requests from a page the server did not serve are refused, so a web page that learns the URL cannot use it.
 - The Cloudflare tunnel feature publishes the same server on a public HTTPS URL.
+- Web Login (an Encore Feature) adds a sign-in on top of the token. A signed-in account has the same full control, so give accounts only to people you would trust at your keyboard. Only the desktop app or `maestro-cli` can manage accounts or switch Web Login on or off.
 
 Users should:
 

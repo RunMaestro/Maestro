@@ -23,6 +23,8 @@ import type { PluginPublishedGrouping } from '../../plugins/plugin-grouping-regi
 import { PLUGIN_ID_PATTERN } from '../../../shared/plugins/plugin-manifest';
 import { setPanelHtmlProvider } from '../../plugins/plugin-panel-host';
 import { getFirstPartyBridge, type FirstPartyBridgeState } from '../../plugins/first-party-bridge';
+import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
+import { desktopOnlyEncoreFlagError, isDesktopOnlyEncoreFlag } from '../../../shared/webLogin';
 import {
 	FIRST_PARTY_PLUGINS,
 	type FirstPartyEncoreFlag,
@@ -306,7 +308,13 @@ export function registerPluginsHandlers(deps: PluginsHandlerDependencies): void 
 
 	ipcMain.handle(
 		'plugins:first-party-set-enabled',
-		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> =>
-			wrappedFirstPartySetEnabled(event, flag, enabled)
+		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> => {
+			// A web client may toggle Encore features, but not a desktop-only one:
+			// switching Web Login is account administration (see shared/webLogin.ts).
+			if (isBridgeInvokeEvent(event) && isDesktopOnlyEncoreFlag(flag)) {
+				throw new Error(desktopOnlyEncoreFlagError(flag));
+			}
+			return wrappedFirstPartySetEnabled(event, flag, enabled);
+		}
 	);
 }
