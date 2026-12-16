@@ -285,6 +285,10 @@ interface QuitHandlerState {
 	isRequestingConfirmation: boolean;
 	/** Whether the renderer has entered the pre-quit save phase (prevents duplicate deadline resets) */
 	isSavingForQuit: boolean;
+	/** `webContents.id` of the renderer that started the active save phase, if known. */
+	saveOwnerWebContentsId: number | null;
+	/** True only when the active save phase was started by a deferred restart preparation. */
+	saveIsRestartPrep: boolean;
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
@@ -474,6 +478,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		quitConfirmed: false,
 		isRequestingConfirmation: false,
 		isSavingForQuit: false,
+		saveOwnerWebContentsId: null,
+		saveIsRestartPrep: false,
 		confirmationTimeout: null,
 		installingUpdate: false,
 		cleanupStarted: false,
@@ -535,6 +541,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		clearConfirmationTimeout();
 		state.isRequestingConfirmation = false;
 		state.isSavingForQuit = false;
+		state.saveOwnerWebContentsId = null;
+		state.saveIsRestartPrep = false;
 		state.queuedIntentDuringSave = null;
 	}
 
@@ -589,6 +597,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
 				state.isSavingForQuit = false;
+				state.saveOwnerWebContentsId = null;
+				state.saveIsRestartPrep = false;
 				state.queuedIntentDuringSave = null;
 				state.relaunchOnExit = true;
 				state.restartCommitted = true;
@@ -624,7 +634,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// Re-arm (or start, for Quit when idle after cancelQuit()) the safety timeout
 			// to the longer save deadline instead of disarming it so a renderer crash or
 			// freeze during the save still lets the app quit.
-			ipcMain.on('app:quitSavePending', () => {
+			ipcMain.on('app:quitSavePending', (event, options?: { restartPrep?: boolean }) => {
 				if (state.quitConfirmed || state.cleanupStarted || state.isSavingForQuit) return;
 				logger.info(
 					state.isRequestingConfirmation
@@ -634,6 +644,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				);
 				state.isRequestingConfirmation = true;
 				state.isSavingForQuit = true;
+				state.saveOwnerWebContentsId = event?.sender?.id ?? null;
+				state.saveIsRestartPrep = options?.restartPrep === true;
 				armConfirmationTimeout(
 					QUIT_SAVE_TIMEOUT_MS,
 					'Quit save timed out - renderer did not confirm, forcing quit'
@@ -644,8 +656,24 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// safety checks (Cue, terminal scan, checkpoint commit). Replace the
 			// forced-quit save timeout with a restart-prep deadline whose expiry
 			// disarms the pending state instead of closing Maestro without relaunching.
-			ipcMain.on('app:restartPrepPending', () => {
-				if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+			// Only accepted for a restart-preparation save from the same sender so an
+			// ordinary user quit save or another window cannot have its deadline altered.
+			ipcMain.on('app:restartPrepPending', (event) => {
+				if (
+					state.quitConfirmed ||
+					state.cleanupStarted ||
+					!state.isSavingForQuit ||
+					!state.saveIsRestartPrep
+				) {
+					return;
+				}
+				if (
+					state.saveOwnerWebContentsId !== null &&
+					event?.sender?.id !== state.saveOwnerWebContentsId
+				) {
+					logger.warn('Ignoring app:restartPrepPending from non-owner sender', 'Window');
+					return;
+				}
 				logger.info(
 					'Restart preparation pending - replacing forced-quit save deadline with abort deadline',
 					'Window'
@@ -658,9 +686,24 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 			// Deferred restart aborted during its session flush (user canceled,
 			// flush failed, or new work arrived). Disarm the save deadline so main
-			// does not force-quit after QUIT_SAVE_TIMEOUT_MS.
-			ipcMain.on('app:quitSaveCancelled', () => {
-				if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+			// does not force-quit after QUIT_SAVE_TIMEOUT_MS. Only accepted for a
+			// restart-preparation save from the same sender; never cancels a user quit.
+			ipcMain.on('app:quitSaveCancelled', (event) => {
+				if (
+					state.quitConfirmed ||
+					state.cleanupStarted ||
+					!state.isSavingForQuit ||
+					!state.saveIsRestartPrep
+				) {
+					return;
+				}
+				if (
+					state.saveOwnerWebContentsId !== null &&
+					event?.sender?.id !== state.saveOwnerWebContentsId
+				) {
+					logger.warn('Ignoring app:quitSaveCancelled from non-owner sender', 'Window');
+					return;
+				}
 				const queuedIntent = state.queuedIntentDuringSave;
 				logger.info('Quit save cancelled by renderer - disarming save deadline', 'Window');
 				resetPendingQuitState();
@@ -896,6 +939,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		state.detachRendererWatch = null;
 		state.isRequestingConfirmation = false;
 		state.isSavingForQuit = false;
+		state.saveOwnerWebContentsId = null;
+		state.saveIsRestartPrep = false;
 		state.queuedIntentDuringSave = null;
 	}
 

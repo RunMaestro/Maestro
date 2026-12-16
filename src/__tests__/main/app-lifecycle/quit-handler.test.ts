@@ -1531,8 +1531,8 @@ describe('app-lifecycle/quit-handler', () => {
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 
-			ipcHandlers.get('app:quitSavePending')!();
-			ipcHandlers.get('app:quitSaveCancelled')!();
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
 
 			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
 			expect(mockQuit).not.toHaveBeenCalled();
@@ -1547,7 +1547,7 @@ describe('app-lifecycle/quit-handler', () => {
 			quitHandler.setup();
 
 			// Deferred restart arms save pending, then user closes the main window and presses Cmd+Q.
-			ipcHandlers.get('app:quitSavePending')!();
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
 			const closeEvent = { preventDefault: vi.fn() };
 			quitHandler.handleMainWindowClose(closeEvent);
 			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
@@ -1557,7 +1557,7 @@ describe('app-lifecycle/quit-handler', () => {
 			beforeQuitHandler!(quitEvent);
 			expect(quitEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-			ipcHandlers.get('app:quitSaveCancelled')!();
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(1);
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
 
@@ -1573,12 +1573,12 @@ describe('app-lifecycle/quit-handler', () => {
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 
-			ipcHandlers.get('app:quitSavePending')!();
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
 			const closeEvent = { preventDefault: vi.fn() };
 			quitHandler.handleMainWindowClose(closeEvent);
 			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-			ipcHandlers.get('app:quitSaveCancelled')!();
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
 
 			ipcHandlers.get('app:quitConfirmed')!();
@@ -1624,8 +1624,8 @@ describe('app-lifecycle/quit-handler', () => {
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 
-			ipcHandlers.get('app:quitSavePending')!();
-			ipcHandlers.get('app:restartPrepPending')!();
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
 
 			// User presses Cmd+Q while post-flush checks are still running.
 			beforeQuitHandler!({ preventDefault: vi.fn() });
@@ -1660,6 +1660,27 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(mockQuit).not.toHaveBeenCalled();
 			expect(quitHandler.isRestartCommitted()).toBe(false);
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+		});
+
+		it('ignores app:restartPrepPending and app:quitSaveCancelled during an ordinary user quit save or from another sender', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			// Ordinary user quit save (restartPrep is NOT set), owned by sender 1.
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
+			// Another window (sender 2) and even sender 1 cannot swap or cancel a user quit save.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+
+			// The force-quit save deadline must still fire and quit the app.
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 100);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			vi.useRealTimers();
 		});
 	});
 });

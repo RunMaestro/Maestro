@@ -48,6 +48,12 @@ let getActiveWorkReason: (() => string | null) | null = null;
  */
 let pendingInstallActive = false;
 let pendingInstallAttemptId: string | null = null;
+const INSTALL_PENDING_ERROR = 'An update installation is already in progress.';
+
+/** Whether `updates:install` has handed off to the native updater and is awaiting exit or error. */
+export function isUpdateInstallPending(): boolean {
+	return pendingInstallActive;
+}
 
 export interface InstallUpdateOptions {
 	/** When true (deferred/unattended restarts), refuse as busy if main-side work (Cue or command-card runs) is active. */
@@ -407,6 +413,9 @@ function setupIpcHandlers(): void {
 
 	// Check for updates using electron-updater (different from manual GitHub API check)
 	ipcMain.handle('updates:checkAutoUpdater', async () => {
+		if (pendingInstallActive) {
+			return { success: false, error: INSTALL_PENDING_ERROR };
+		}
 		try {
 			const autoUpdater = getAutoUpdater();
 			logger.info(
@@ -622,6 +631,9 @@ export async function downloadRelease(
 	targetTag?: string,
 	options: { allowDowngrade?: boolean } = {}
 ): Promise<DownloadReleaseResult> {
+	if (pendingInstallActive) {
+		return { success: false, error: INSTALL_PENDING_ERROR };
+	}
 	const autoUpdater = getAutoUpdater();
 	const allowDowngrade = options.allowDowngrade === true;
 	try {
@@ -699,6 +711,9 @@ export async function downloadRelease(
  * rollback, and a malformed one must never reach the feed URL.
  */
 export async function downloadRollback(version: string): Promise<DownloadReleaseResult> {
+	if (pendingInstallActive) {
+		return { success: false, error: INSTALL_PENDING_ERROR };
+	}
 	const currentVersion = app.getVersion();
 	const tag = normalizeReleaseTag(typeof version === 'string' ? version : '');
 	if (!isRollbackTarget(tag, currentVersion)) {
@@ -739,6 +754,9 @@ let connectionUpdateBusy = false;
 export async function connectionUpdateAction(action: string): Promise<typeof connectionUpdate> {
 	if (action === 'status') return { ...connectionUpdate };
 	if (!['check', 'download', 'install'].includes(action)) throw new Error('Unknown update action.');
+	if (pendingInstallActive) {
+		return { status: 'error', message: INSTALL_PENDING_ERROR };
+	}
 	if (connectionUpdateBusy) return { ...connectionUpdate };
 	connectionUpdateBusy = true;
 	try {

@@ -28,10 +28,12 @@ export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
  * failure; `saveSessionsAndConfirmQuit` ignores the result so an explicit user
  * quit stays fail-open.
  */
-export async function flushSessionsBeforeQuit(): Promise<FlushSessionsResult> {
+export async function flushSessionsBeforeQuit(options?: {
+	restartPrep?: boolean;
+}): Promise<FlushSessionsResult> {
 	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
 	// finish, while a renderer crash during the save still lets main complete the quit.
-	window.maestro.app.quitSavePending?.();
+	window.maestro.app.quitSavePending?.(options);
 	let giveUp: ReturnType<typeof setTimeout> | undefined;
 	try {
 		// Output still in the batch is not in the store yet, so it has to land before the save.

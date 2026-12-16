@@ -404,6 +404,42 @@ describe('main/auto-updater', () => {
 				mockGetAllWindows.mockReturnValue([]);
 			}
 		});
+
+		it('refuses unrelated updater operations while an install handoff is pending', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			// Hand off install (returns accepted: true, setting pendingInstallActive).
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-pending' })).toEqual({ accepted: true });
+
+			const checkHandler = ipcHandlers.get('updates:checkAutoUpdater')!;
+			const downloadHandler = ipcHandlers.get('updates:download')!;
+			const rollbackHandler = ipcHandlers.get('updates:rollback')!;
+
+			expect(await checkHandler()).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await downloadHandler({}, 'v1.2.0')).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await rollbackHandler({}, 'v1.0.3')).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await connectionUpdateAction('check')).toEqual({
+				status: 'error',
+				message: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('updates:install on a Linux AppImage (#2223)', () => {

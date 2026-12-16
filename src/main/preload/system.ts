@@ -244,8 +244,8 @@ export function createAppApi() {
 		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
 		 * while a crashed renderer still lets the app quit.
 		 */
-		quitSavePending: () => {
-			ipcRenderer.send('app:quitSavePending');
+		quitSavePending: (options?: { restartPrep?: boolean }) => {
+			ipcRenderer.send('app:quitSavePending', options);
 		},
 		/**
 		 * Tell the main process a deferred restart finished flushing sessions and

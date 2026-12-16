@@ -402,7 +402,7 @@ async function performDeferredRestartExclusive(
 	}
 
 	if (mode === 'relaunch') {
-		const flush = await flushSessionsBeforeQuit();
+		const flush = await flushSessionsBeforeQuit({ restartPrep: true });
 		if (!flush.ok) {
 			disarmQuitSave();
 			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
