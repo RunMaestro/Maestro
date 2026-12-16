@@ -36,22 +36,38 @@ export interface ActiveOperationsSnapshot {
 	hasActiveOperations: boolean;
 }
 
+export interface CollectActiveOperationsOptions {
+	/**
+	 * Agents whose Auto Run should not count as an active operation: neither the
+	 * run itself nor the agent's busy state while it works a task. The
+	 * "Quit when idle" watcher passes the runs it will save and resume, so it
+	 * waits only for the rest.
+	 */
+	ignoreAutoRunSessionIds?: readonly string[];
+}
+
 /**
  * Snapshots every active-operation source. Reads stores synchronously via
  * getState() and queries the main process for terminal/Cue activity. Never
  * throws - IPC failures degrade to "nothing running" for that source.
  */
-export async function collectActiveOperations(): Promise<ActiveOperationsSnapshot> {
+export async function collectActiveOperations(
+	options: CollectActiveOperationsOptions = {}
+): Promise<ActiveOperationsSnapshot> {
 	const sessions = useSessionStore.getState().sessions;
+	const ignored = new Set(options.ignoreAutoRunSessionIds ?? []);
 
 	// Thinking AI agents (terminal-driven busy state doesn't count here).
 	const busyAgents = sessions.filter(
-		(s) => s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal'
+		(s) =>
+			s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal' && !ignored.has(s.id)
 	);
 
 	// Auto Run batches in progress (processor may sit between tasks with the
 	// agent momentarily idle, so this is tracked independently of busy state).
-	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState());
+	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState()).filter(
+		(id) => !ignored.has(id)
+	);
 
 	// Running terminal child processes (long builds, test runs, etc.).
 	let activeTerminalTasks: string[] = [];

@@ -89,6 +89,29 @@ describe('collectActiveOperations', () => {
 		expect(ops.hasActiveOperations).toBe(true);
 	});
 
+	it('leaves out the ignored Auto Runs and their agents, but not other work', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 's1', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+				createMockSession({ id: 'chat', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+			],
+		});
+		useBatchStore.setState({ batchRunStates: { s1: runningBatch() } });
+
+		const ops = await collectActiveOperations({ ignoreAutoRunSessionIds: ['s1'] });
+		expect(ops.activeBatchSessionIds).toEqual([]);
+		expect(ops.busyAgentCount).toBe(1);
+		expect(ops.hasActiveOperations).toBe(true);
+
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 's1', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+			],
+		});
+		const autoRunOnly = await collectActiveOperations({ ignoreAutoRunSessionIds: ['s1'] });
+		expect(autoRunOnly.hasActiveOperations).toBe(false);
+	});
+
 	it('formats running terminal tasks as "agent: command"', async () => {
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'sess', name: 'rc' })],

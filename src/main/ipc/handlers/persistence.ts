@@ -29,6 +29,7 @@ import {
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
+import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
 import { broadcastDesktopQueueChanges } from '../../web-server/queue-change-broadcast';
@@ -1101,7 +1102,24 @@ export function registerPersistenceHandlers(
 		return next;
 	});
 
-	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
+	ipcMain.handle('settings:set', async (event, key: string, rawValue: any) => {
+		// A web client can send any JSON here, and electron-store reads an object
+		// key as a batch of writes, which would slip past every per-key rule below.
+		if (typeof key !== 'string' || key.length === 0) {
+			throw new Error('settings:set requires a setting key string');
+		}
+		// A web client may not switch desktop-only Encore flags (Web Login).
+		let value = rawValue;
+		if (isBridgeInvokeEvent(event)) {
+			const screened = screenWebSettingWrite(key, rawValue, () =>
+				settingsStore.get('encoreFeatures')
+			);
+			if (!screened.ok) {
+				logger.warn(`Refused web settings write: ${screened.error}`, 'Settings', { key });
+				throw new Error(screened.error);
+			}
+			value = screened.value;
+		}
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {

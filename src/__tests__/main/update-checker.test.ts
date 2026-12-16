@@ -12,6 +12,7 @@ global.fetch = mockFetch;
 // Import after mocking
 import {
 	checkForUpdates,
+	getReleaseDownloadFeedUrl,
 	listRollbackTargets,
 	rollbackTargetRefusal,
 } from '../../main/update-checker';
@@ -47,6 +48,28 @@ describe('update-checker', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+	});
+
+	describe('getReleaseDownloadFeedUrl', () => {
+		it('builds the per-tag CDN asset directory for a release tag', () => {
+			expect(getReleaseDownloadFeedUrl('v1.1.4-RC')).toBe(
+				'https://github.com/RunMaestro/Maestro/releases/download/v1.1.4-RC/'
+			);
+		});
+
+		// `updates:download` takes the tag from the renderer and from web clients,
+		// so a crafted "tag" must never move the feed to another repository.
+		it('refuses anything that is not a release tag', () => {
+			for (const tag of [
+				'../../../attacker/repo/releases/download/v99.0.0',
+				'v1.0.0/../../x',
+				'v1.0.0?x=1',
+				'',
+				{} as unknown as string,
+			]) {
+				expect(() => getReleaseDownloadFeedUrl(tag)).toThrow(/Not a Maestro release tag/);
+			}
+		});
 	});
 
 	describe('checkForUpdates', () => {
