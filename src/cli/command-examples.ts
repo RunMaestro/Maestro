@@ -342,6 +342,12 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli cue gate "PR opened" --clear',
 	],
 	'cue screen': ['maestro-cli cue screen "PR opened" --mode on --threshold 0.8'],
+	'cue pipelines': ['maestro-cli cue pipelines --group <group-id>'],
+	'cue suspend': [
+		'maestro-cli cue suspend "Nightly review" "PR triage"',
+		'maestro-cli cue suspend --agent <agent-id> --dry-run',
+	],
+	'cue resume': ['maestro-cli cue resume --group <group-id>'],
 	'cue activity': ['maestro-cli cue activity --agent <agent-id> --limit 20'],
 	'cue schedule': [
 		'maestro-cli cue schedule --in 20m --agent <agent-id> --prompt "Check the deploy status"',

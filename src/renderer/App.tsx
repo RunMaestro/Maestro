@@ -12,8 +12,7 @@ import React, {
 } from 'react';
 import { useFocusAfterRender, useFocusOnClose } from './hooks/utils/useFocusAfterRender';
 import { isWebDesktop } from './utils/runtimeContext';
-import { isCoarsePointer } from './utils/touch';
-import { useEdgeSwipeHandlers } from './hooks/utils/useEdgeSwipeHandlers';
+import { useDrawerSwipes } from './hooks/ui/useDrawerSwipes';
 import { useEventListener } from './hooks/utils/useEventListener';
 import { assembleSlashCommandCompletions } from './slashCommands';
 import { AppModals } from './components/AppModals';
@@ -84,7 +83,6 @@ import { useMobileLandscape } from './hooks/remote/useMobileLandscape';
 import { useAppRemoteEventListeners } from './hooks/remote/useAppRemoteEventListeners';
 import { useViewportBreakpoint } from './hooks/ui/useViewportBreakpoint';
 import { useKeyboardVisibility } from './hooks/utils/useKeyboardVisibility';
-import { useSwipeGestures } from './hooks/utils/useSwipeGestures';
 import { useThemeStyles } from './hooks/ui/useThemeStyles';
 import { useAppHandlers } from './hooks/ui/useAppHandlers';
 import { useAutoRunHandlers } from './hooks/batch/useAutoRunHandlers';
@@ -897,38 +895,21 @@ function MaestroConsoleInner() {
 		setSidebarExtraSelection,
 	} = useUIStore.getState();
 
-	// --- EDGE-SWIPE DRAWERS (phones on the web-desktop bundle) ---
-	// Gated on coarse pointer: a mouse never produces touch events, and a narrow
-	// *desktop* browser window has no drawer gesture to offer. The opener
-	// handlers ride the app shell, gated on WHERE the touch starts
-	// (useEdgeSwipeHandlers), so a drawer gesture can only START in the outer
-	// 24px and every tap or scroll elsewhere is untouched. This replaced two
-	// invisible fixed strips, which sat above the tab bar and swallowed taps on
-	// its magnifier and first chip. Closing swipes ride the mobile backdrop and
-	// the drawers themselves, which only exist while a drawer is open.
-	const drawerSwipeEnabled = isNarrowViewport && isWebDesktop() && isCoarsePointer();
-	const edgeSwipeArmed = drawerSwipeEnabled && !leftSidebarOpen && !rightPanelOpen;
-	const leftEdgeSwipe = useSwipeGestures({
-		onSwipeRight: () => setLeftSidebarOpen(true),
-		enabled: edgeSwipeArmed,
-	});
-	const rightEdgeSwipe = useSwipeGestures({
-		onSwipeLeft: () => setRightPanelOpen(true),
-		enabled: edgeSwipeArmed,
-	});
-	const edgeSwipeHandlers = useEdgeSwipeHandlers(
-		leftEdgeSwipe.handlers,
-		rightEdgeSwipe.handlers,
-		edgeSwipeArmed
-	);
-	// Backdrop closer: the left drawer closes by pushing it back left, the right
-	// drawer by pushing it back right. Only one drawer is open at a time (mutual
-	// exclusion above), and the setters are idempotent, so unconditional calls
-	// are safe.
-	const drawerCloseSwipe = useSwipeGestures({
-		onSwipeLeft: () => setLeftSidebarOpen(false),
-		onSwipeRight: () => setRightPanelOpen(false),
-		enabled: drawerSwipeEnabled && (leftSidebarOpen || rightPanelOpen),
+	// --- DRAWER SWIPES (any touch screen on the web-desktop bundle) ---
+	// Edge swipes open the Left Bar and Right Bar, a swipe on an open panel
+	// closes it, at every width: see useDrawerSwipes for the rules. Opening the
+	// Left Bar also un-hides it, or a swipe on a hidden bar would flip a flag
+	// the screen never shows and disarm its own edge.
+	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
+	const drawerSwipes = useDrawerSwipes({
+		isNarrowViewport,
+		leftOpen: leftSidebarOpen && !leftSidebarHidden,
+		rightOpen: rightPanelOpen,
+		openLeft: () => useUIStore.setState({ leftSidebarHidden: false, leftSidebarOpen: true }),
+		closeLeft: () => setLeftSidebarOpen(false),
+		openRight: () => setRightPanelOpen(true),
+		closeRight: () => setRightPanelOpen(false),
+		isBlocked: hasOpenModal,
 	});
 
 	const {
@@ -3413,8 +3394,7 @@ function MaestroConsoleInner() {
 				leftSidebarOpen={leftSidebarOpen}
 				rightPanelOpen={rightPanelOpen}
 				onCloseDrawers={handleCloseDrawers}
-				drawerCloseSwipeHandlers={drawerCloseSwipe.handlers}
-				edgeSwipeHandlers={edgeSwipeHandlers}
+				drawerSwipes={drawerSwipes}
 				logViewerOpen={logViewerOpen}
 				onToastSessionClick={handleToastSessionClick}
 				logViewer={

@@ -654,10 +654,19 @@ export const FIXED_SHORTCUTS: Record<string, Shortcut> = {
 		label: 'File Editor: Toggle Comment',
 		keys: ['Meta', '/'],
 	},
+	// Cmd+D / Cmd+Shift+D work in every text field and editor, not just the
+	// File Preview: native fields through services/textFieldMultiSelection.ts,
+	// CodeMirror through markdownEditor/occurrenceKeymap.ts. Cmd+Shift+D is
+	// Git: View Diff unless the focused field has text selected.
 	editorSelectNextOccurrence: {
 		id: 'editorSelectNextOccurrence',
-		label: 'File Editor: Add Cursor at Next Occurrence',
+		label: 'Text: Select Next Occurrence (edit all at once)',
 		keys: ['Meta', 'd'],
+	},
+	editorSelectPreviousOccurrence: {
+		id: 'editorSelectPreviousOccurrence',
+		label: 'Text: Select Previous Occurrence (with text selected)',
+		keys: ['Meta', 'Shift', 'd'],
 	},
 	editorMoveLineUp: {
 		id: 'editorMoveLineUp',

@@ -179,6 +179,29 @@ asking, and the on-disk-change banner is where that question belongs. Plain
 `Cmd+R` is reserved: Maestro blocks it so the window can never reload out from
 under a running agent.
 
+## Editing Several Matches at Once
+
+These work in every text box in Maestro: the message box, Group Chat, the
+Prompt Composer, Auto Run and Memory documents, the File Preview editor, and
+every field in Settings, Cue, and the wizards.
+
+| Action                               | macOS            | Windows/Linux    |
+| ------------------------------------ | ---------------- | ---------------- |
+| Select the word, then the next match | `Cmd+D`          | `Ctrl+D`         |
+| Select the previous match            | `Cmd+Shift+D`    | `Ctrl+Shift+D`   |
+| Move every cursor                    | `Left` / `Right` | `Left` / `Right` |
+| Back to one selection                | `Esc`            | `Esc`            |
+
+Double-click a word (or press `Cmd+D` with the caret in it), press `Cmd+D` for
+each next match you want, then type: every selected match changes at once, and
+one `Cmd+Z` undoes the whole edit. Backspace, Delete, paste, and cut act on
+every match too, and copying puts one match per line on the clipboard. A
+selection that is exactly one word matches whole words only.
+
+`Cmd+Shift+D` selects the previous match only while text is selected. With a
+bare caret it stays **Git: View Diff**. Clicking, `Up` / `Down`, or `Cmd+A`
+goes back to a single selection.
+
 ## File Editor
 
 These work while the File Preview editor (`Cmd+E` on a file) has focus. See
@@ -191,6 +214,7 @@ These work while the File Preview editor (`Cmd+E` on a file) has focus. See
 | Open completion list           | `Ctrl+Space`                     | `Ctrl+Space`                      |
 | Toggle comment                 | `Cmd+/`                          | `Ctrl+/`                          |
 | Add cursor at next occurrence  | `Cmd+D`                          | `Ctrl+D`                          |
+| Add cursor at previous match   | `Cmd+Shift+D` (text selected)    | `Ctrl+Shift+D` (text selected)    |
 | Add a cursor                   | `Opt+Click`                      | `Alt+Click`                       |
 | Column (rectangular) selection | `Shift+Opt+Drag`                 | `Shift+Alt+Drag`                  |
 | Back to one cursor             | `Esc`                            | `Esc`                             |

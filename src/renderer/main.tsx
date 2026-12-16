@@ -9,6 +9,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { logger } from './utils/logger';
 import { startUserLocalModelsSync } from './services/userLocalModels';
 import { installMotionPause } from './utils/motionPause';
+import { installTextFieldMultiSelection } from './services/textFieldMultiSelection';
 import { isWebDesktop } from './utils/runtimeContext';
 import { captureException, initRendererSentry } from './utils/sentry';
 import './index.css';
@@ -217,6 +218,9 @@ if (isAcappellaAudioHost) {
 	startUserLocalModelsSync();
 	// App windows only: floating widgets are meant to be watched unfocused.
 	installMotionPause(window);
+	// Cmd+D / Cmd+Shift+D in every text field. Installed before React mounts so
+	// its capture-phase keydown listener runs ahead of the layer stack's Escape.
+	installTextFieldMultiSelection();
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>

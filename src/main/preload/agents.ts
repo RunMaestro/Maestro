@@ -298,6 +298,16 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:getCodexModelAccess', options),
 
 		/**
+		 * Whether one Codex account is signed in right now (the server is asked with
+		 * the token on disk). `null` when it cannot be told, e.g. an SSH agent.
+		 */
+		checkCodexSignIn: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<Pick<CodexUsageSnapshot, 'authState' | 'email' | 'codexHomeKey'> | null> =>
+			ipcRenderer.invoke('agents:checkCodexSignIn', options),
+
+		/**
 		 * Discover available values for a dynamic select config option
 		 */
 		getConfigOptions,
