@@ -72,12 +72,31 @@ describe('createAutoRunRestartResumeStore', () => {
 		expect(await store.take()).toEqual([]);
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
 	});
+
+	it('clears saved entries and serializes with save and take', async () => {
+		const store = createAutoRunRestartResumeStore(dir);
+		await store.save([entry('a'), entry('b')]);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(true);
+
+		const savePromise = store.save([entry('c')]);
+		const clearPromise = store.clear();
+		const takePromise = store.take();
+
+		await savePromise;
+		await clearPromise;
+		expect(await takePromise).toEqual([]);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
+	});
 });
 
 describe('registerAutoRunRestartResumeHandlers', () => {
-	it('registers the save and take channels', () => {
+	it('registers the save, take, and clear channels', () => {
 		registerAutoRunRestartResumeHandlers(dir);
 		const channels = vi.mocked(ipcMain.handle).mock.calls.map(([channel]) => channel);
-		expect(channels).toEqual(['autorun:saveRestartResume', 'autorun:takeRestartResume']);
+		expect(channels).toEqual([
+			'autorun:saveRestartResume',
+			'autorun:takeRestartResume',
+			'autorun:clearRestartResume',
+		]);
 	});
 });
