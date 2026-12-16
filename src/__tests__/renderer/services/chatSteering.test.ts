@@ -298,6 +298,58 @@ describe('steerQueuedItem', () => {
 		}
 	);
 
+	// #2291: a Federation client of this host (and this desktop's other windows) drew a steered
+	// message only when the turn ended, because the bubble was never announced.
+	it('announces a delivered steer to the clients of this host', async () => {
+		await deliver();
+
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledTimes(1);
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+			expect.objectContaining({
+				sessionId: 'sess-1',
+				tabId: 'tab-1',
+				inputMode: 'ai',
+				entry: expect.objectContaining({
+					id: tabLogs()[0].id,
+					source: 'user',
+					text: 'go left instead',
+					steered: true,
+					steerState: 'pending',
+				}),
+			})
+		);
+	});
+
+	it.each(['absorbed', 'queued'] as const)(
+		'announces a steer the socket answers %s with its stamp',
+		async (verdict) => {
+			useSessionStore.setState({ sessions: [steerableSession([item()])] });
+			steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict });
+
+			await steerQueuedItem('sess-1', 'item-a');
+
+			expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+				expect.objectContaining({
+					tabId: 'tab-1',
+					entry: expect.objectContaining({ id: tabLogs()[0].id, steerState: verdict }),
+				})
+			);
+		}
+	);
+
+	it.each([
+		['refused', { verdict: 'refused', refusal: 'blocking-dialog' }],
+		['unknown', { verdict: 'unknown' }],
+	] as const)('announces nothing for a %s steer, which keeps no bubble', async (_label, answer) => {
+		useSessionStore.setState({ sessions: [steerableSession([item()])] });
+		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', ...answer });
+
+		await steerQueuedItem('sess-1', 'item-a');
+
+		expect(tabLogs()).toEqual([]);
+		expect(maestroProcess.broadcastUserInput).not.toHaveBeenCalled();
+	});
+
 	it('pauses the item when the steer bridge itself fails', async () => {
 		useSessionStore.setState({ sessions: [steerableSession([item()])] });
 		steer.mockRejectedValue(new Error('ipc closed'));
@@ -637,6 +689,20 @@ describe('applySteeringVerdict', () => {
 		expect(pendingSteerCount()).toBe(0);
 		// The bubble keeps saying it after the toast is gone.
 		expect(tabLogs()[0]).toMatchObject({ steered: true, steerState: 'absorbed' });
+	});
+
+	it("announces the stamped bubble again so the host's clients draw the same header", async () => {
+		await deliver();
+		vi.mocked(maestroProcess.broadcastUserInput as ReturnType<typeof vi.fn>).mockClear();
+
+		applySteeringVerdict(PROCESS_KEY, { type: 'steering', id: 'steer-1', verdict: 'absorbed' });
+
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+			expect.objectContaining({
+				tabId: 'tab-1',
+				entry: expect.objectContaining({ id: tabLogs()[0].id, steerState: 'absorbed' }),
+			})
+		);
 	});
 
 	it('settles a queued steer and says it runs as a follow-up', async () => {
