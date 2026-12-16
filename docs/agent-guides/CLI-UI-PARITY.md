@@ -387,9 +387,12 @@ a design constraint; they are simply not built yet.
    viewing; there is no result for an agent to read back.
 10. **Drag-resized pane sizes kept in renderer localStorage** (the Auto Run
     document dropdown's height via `useResizableDropdownHeight`, the Document
-    Graph preview width via `usePersistedPanelWidth`). Pure view preferences
-    with nothing for an agent to act on; the values never reach main, so a
-    verb needs a renderer round trip. Double-click on the grip resets them.
+    Graph preview width via `usePersistedPanelWidth`, and a web-desktop
+    browser's own Left Bar and Right Bar widths via `sidePanelWidth.ts`). Pure
+    view preferences with nothing for an agent to act on; the values never
+    reach main, so a verb needs a renderer round trip. Double-click on the grip
+    resets the first two. The DESKTOP's side panel widths stay reachable:
+    `maestro-cli settings set leftSidebarWidth|rightPanelWidth`.
 11. **Log in to a provider account** (Usage Dashboard quota row "Log in",
     palette "Reauthenticate Provider"). The login is an interactive OAuth or
     device-code flow in a PTY, so there is nothing a non-interactive verb could

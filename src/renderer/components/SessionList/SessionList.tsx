@@ -88,6 +88,7 @@ import {
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
@@ -695,10 +696,10 @@ function SessionListInner(props: SessionListProps) {
 			width: leftSidebarWidthState,
 			minWidth: 280,
 			maxWidth: 600,
-			settingsKey: 'leftSidebarWidth',
 			setWidth: setLeftSidebarWidthState,
 			side: 'left',
 			externalRef: sidebarContainerRef,
+			widthCssVar: SIDE_PANEL_WIDTH_CSS_VAR,
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
@@ -1511,6 +1512,8 @@ function SessionListInner(props: SessionListProps) {
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
+					// The drawer rule reads the open width from here (index.css).
+					[SIDE_PANEL_WIDTH_CSS_VAR]: `${leftSidebarWidthState}px`,
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
 					boxShadow:

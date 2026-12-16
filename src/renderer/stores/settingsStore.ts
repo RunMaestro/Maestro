@@ -64,6 +64,7 @@ import {
 import { sanitizeMediaItems, sanitizeMediaTimes } from '../utils/mediaItems';
 import { sanitizeMediaFloat } from '../utils/mediaFloatGeometry';
 import { logger } from '../utils/logger';
+import { persistSidePanelWidth, readPersistedSidePanelWidth } from '../utils/sidePanelWidth';
 import { useUIStore } from './uiStore';
 import {
 	useSnoozeHistoryStore,
@@ -968,13 +969,14 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setLeftSidebarWidth: (value) => {
 			const clamped = Math.max(256, Math.min(600, value));
 			set({ leftSidebarWidth: clamped });
-			window.maestro.settings.set('leftSidebarWidth', clamped);
+			// Per client: a browser keeps its own width (see sidePanelWidth.ts).
+			persistSidePanelWidth('leftSidebarWidth', clamped);
 		},
 
 		setRightPanelWidth: (value) => {
 			const clamped = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, value));
 			set({ rightPanelWidth: clamped });
-			window.maestro.settings.set('rightPanelWidth', clamped);
+			persistSidePanelWidth('rightPanelWidth', clamped);
 		},
 
 		setModalSize: (key, value) => {
@@ -2059,17 +2061,24 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['showToolCalls'] !== undefined)
 			patch.showToolCalls = allSettings['showToolCalls'] as boolean;
 
-		// leftSidebarWidth: clamp on load
-		if (allSettings['leftSidebarWidth'] !== undefined)
-			patch.leftSidebarWidth = Math.max(
-				256,
-				Math.min(600, allSettings['leftSidebarWidth'] as number)
-			);
+		// Side panel widths: clamp on load. A web-desktop client reads its own
+		// copy and ignores the desktop's (see sidePanelWidth.ts), so a reload
+		// triggered by a desktop change cannot resize the browser's panels.
+		const leftSidebarWidth = readPersistedSidePanelWidth(
+			'leftSidebarWidth',
+			allSettings['leftSidebarWidth']
+		);
+		if (leftSidebarWidth !== undefined)
+			patch.leftSidebarWidth = Math.max(256, Math.min(600, leftSidebarWidth));
 
-		if (allSettings['rightPanelWidth'] !== undefined)
+		const rightPanelWidth = readPersistedSidePanelWidth(
+			'rightPanelWidth',
+			allSettings['rightPanelWidth']
+		);
+		if (rightPanelWidth !== undefined)
 			patch.rightPanelWidth = Math.max(
 				RIGHT_PANEL_MIN_WIDTH,
-				Math.min(RIGHT_PANEL_MAX_WIDTH, allSettings['rightPanelWidth'] as number)
+				Math.min(RIGHT_PANEL_MAX_WIDTH, rightPanelWidth)
 			);
 
 		if (allSettings['modalSizes'] !== undefined)

@@ -4092,7 +4092,11 @@ describe('SessionList', () => {
 			fireEvent.pointerMove(resizeHandle!, { clientX: 350 });
 			fireEvent.pointerUp(resizeHandle!);
 
-			expect(mockSettingsSet).toHaveBeenCalledWith('leftSidebarWidth', expect.any(Number));
+			// One write, by the store action. The resize hook used to write the
+			// same key a second time on its own.
+			expect(mockSettingsSet.mock.calls.filter(([key]) => key === 'leftSidebarWidth')).toEqual([
+				['leftSidebarWidth', expect.any(Number)],
+			]);
 		});
 
 		it('clamps sidebar width within bounds', () => {

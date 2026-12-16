@@ -98,7 +98,6 @@ export function GroupChatRightPanel({
 		width,
 		minWidth: 200,
 		maxWidth: 600,
-		settingsKey: 'rightPanelWidth',
 		setWidth: setWidthState,
 		side: 'right',
 	});

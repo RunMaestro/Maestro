@@ -710,10 +710,12 @@ describe('RightPanel', () => {
 			// End resize
 			fireEvent.pointerUp(resizeHandle);
 
-			expect(window.maestro.settings.set).toHaveBeenCalledWith(
-				'rightPanelWidth',
-				expect.any(Number)
-			);
+			// One write, by the store action (the resize hook no longer writes too).
+			expect(
+				vi
+					.mocked(window.maestro.settings.set)
+					.mock.calls.filter(([key]) => key === 'rightPanelWidth')
+			).toEqual([['rightPanelWidth', expect.any(Number)]]);
 		});
 	});
 
