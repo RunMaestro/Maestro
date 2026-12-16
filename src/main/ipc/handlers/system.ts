@@ -508,6 +508,23 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		};
 	});
 
+	// The user's own Cloudflare tunnel (fixed Remote Control address), through
+	// the same controller `maestro-cli live tunnel-config` reaches. The read never
+	// returns the token.
+	ipcMain.handle(
+		'tunnel:getNamedTunnel',
+		async () => getLiveModeController()?.getNamedTunnel() ?? null
+	);
+
+	ipcMain.handle(
+		'tunnel:setNamedTunnel',
+		async (_event, input: { hostname: string; tunnel: string } | null) => {
+			const liveMode = getLiveModeController();
+			if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, namedTunnel: null };
+			return liveMode.setNamedTunnel(input);
+		}
+	);
+
 	// ============ App Handlers ============
 
 	// Version, build commit, OS and architecture (About Maestro's version plate)

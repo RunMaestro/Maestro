@@ -16,9 +16,9 @@ import {
 import { useSettings } from '../../hooks/settings/useSettings';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
-import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
@@ -457,26 +457,16 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 		{ enabled: isOpen }
 	);
 
-	// Tab navigation with Cmd+Shift+[ and ]
-	useEventListener(
-		'keydown',
-		(event) => {
-			const e = event as KeyboardEvent;
-			const tabs = tabItems.map((t) => t.id);
-			const currentIndex = tabs.indexOf(activeTab);
-
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '[') {
-				e.preventDefault();
-				const prevIndex = currentIndex === 0 ? tabs.length - 1 : currentIndex - 1;
-				selectTab(tabs[prevIndex]);
-			} else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === ']') {
-				e.preventDefault();
-				const nextIndex = (currentIndex + 1) % tabs.length;
-				selectTab(tabs[nextIndex]);
-			}
-		},
-		{ enabled: isOpen }
-	);
+	// Tab navigation with Cmd/Ctrl+Shift+[ and ]. A shortcut being recorded on
+	// the Shortcuts tab marks itself as a key recorder, so the chord is recorded
+	// there rather than switching tabs. The list includes plugin settings tabs.
+	const tabIds = useMemo(() => tabItems.map((t) => t.id), [tabItems]);
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: tabIds,
+		active: activeTab,
+		onChange: selectTab,
+	});
 
 	useEffect(() => {
 		if (

@@ -20,6 +20,7 @@ import {
 	LIVE_LAST_PORT_KEY,
 	LIVE_MODE_WAS_ON_KEY,
 	REMOTE_CONTROL_WAS_ON_KEY,
+	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
 import { deleteCliServerInfo } from '../../../shared/cli-server-discovery';
@@ -146,6 +147,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 				revision: 0,
 			});
 		});
@@ -180,6 +182,7 @@ describe('createLiveModeController', () => {
 			expect(controller.getStatus()).toMatchObject({
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -213,6 +216,7 @@ describe('createLiveModeController', () => {
 				url: created[0].getSecureUrl(),
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -279,6 +283,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 
 			// The next success clears the error.
@@ -324,6 +329,7 @@ describe('createLiveModeController', () => {
 				url: null,
 				remoteControl: false,
 				remoteControlUrl: null,
+				namedTunnel: null,
 			});
 		});
 
@@ -614,7 +620,7 @@ describe('Remote Control', () => {
 		const { controller, deps } = harness(server);
 		const result = await controller.startRemoteControl();
 
-		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port);
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, null);
 		expect(result).toMatchObject({
 			success: true,
 			url: `https://abc.trycloudflare.com/${server.token}`,
@@ -771,6 +777,156 @@ describe('Remote Control across a restart', () => {
 		await controller.set(false);
 
 		expect(deps.tunnel.start).not.toHaveBeenCalled();
+	});
+});
+
+describe('Named tunnel', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	const TUNNEL_TOKEN = btoa(
+		JSON.stringify({
+			a: '0123456789abcdef0123456789abcdef',
+			t: '11111111-2222-3333-4444-555555555555',
+			s: 'c2VjcmV0LXNlY3JldC1zZWNyZXQ=',
+		})
+	);
+
+	it('runs the named tunnel saved on this machine, at its fixed hostname', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(
+			server,
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' } }
+		);
+		deps.tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+
+		const result = await controller.startRemoteControl();
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, {
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+		expect(result).toMatchObject({
+			success: true,
+			url: `https://maestro.example.com/${server.token}`,
+		});
+	});
+
+	it('falls back to a quick tunnel when the saved named tunnel is malformed', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(
+			server,
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'nope' } }
+		);
+
+		await controller.startRemoteControl();
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, null);
+	});
+
+	it('saves a valid tunnel on this machine and reports it without the token', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps, machine } = harness(server);
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'https://Maestro.example.com/',
+			tunnel: TUNNEL_TOKEN,
+		});
+
+		expect(machine[REMOTE_CONTROL_NAMED_TUNNEL_KEY]).toEqual({
+			hostname: 'maestro.example.com',
+			tunnel: TUNNEL_TOKEN,
+		});
+		expect(result).toMatchObject({
+			success: true,
+			namedTunnel: {
+				hostname: 'maestro.example.com',
+				kind: 'token',
+				name: null,
+				service: `http://127.0.0.1:${server.port}`,
+			},
+		});
+		expect(result.tunnel).toBeUndefined();
+		expect(JSON.stringify(result)).not.toContain(TUNNEL_TOKEN);
+		// Not running, so nothing restarts; every window still hears the change.
+		expect(deps.tunnel.start).not.toHaveBeenCalled();
+		expect(deps.onStateChanged).toHaveBeenCalledWith(
+			expect.objectContaining({ namedTunnel: result.namedTunnel })
+		);
+	});
+
+	it('refuses bad input and leaves the saved tunnel alone', async () => {
+		const { controller, deps } = harness(fakeServer(true, true));
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'abc.trycloudflare.com',
+			tunnel: 'maestro',
+		});
+
+		expect(result.success).toBe(false);
+		expect(result.error).toMatch(/public hostname/);
+		expect(deps.machineLocalStore.set).not.toHaveBeenCalled();
+	});
+
+	it('moves a running tunnel onto the new setting at once', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps } = harness(server);
+		deps.tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://old.trycloudflare.com',
+			error: null,
+		});
+		deps.tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+
+		const result = await controller.setNamedTunnel({
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+
+		expect(deps.tunnel.start).toHaveBeenCalledWith(server.port, {
+			hostname: 'maestro.example.com',
+			tunnel: 'maestro',
+		});
+		expect(result.tunnel).toEqual({
+			success: true,
+			url: `https://maestro.example.com/${server.token}`,
+		});
+	});
+
+	it('clears the tunnel with null, back to quick tunnels', async () => {
+		const { controller, machine } = harness(
+			fakeServer(true, true),
+			{},
+			{ [REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' } }
+		);
+
+		const result = await controller.setNamedTunnel(null);
+
+		expect(machine[REMOTE_CONTROL_NAMED_TUNNEL_KEY]).toBeNull();
+		expect(result).toMatchObject({ success: true, namedTunnel: null });
+		expect(controller.getStatus().namedTunnel).toBeNull();
+	});
+
+	it('summarizes the saved tunnel with no service while Live is off', () => {
+		const { controller } = harness(
+			null,
+			{},
+			{
+				[REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			}
+		);
+
+		const expected = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: null,
+		};
+		expect(controller.getNamedTunnel()).toEqual(expected);
+		expect(controller.getStatus().namedTunnel).toEqual(expected);
 	});
 });
 

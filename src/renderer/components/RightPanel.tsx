@@ -45,6 +45,7 @@ import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { shortcutSuffix } from './ui/ShortcutHint';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
+import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
 import { useAutoRunAutoFollow } from '../hooks/batch/useAutoRunAutoFollow';
 import { useUIStore } from '../stores/uiStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
@@ -391,9 +392,9 @@ export const RightPanel = memo(
 			width: rightPanelWidth,
 			minWidth: RIGHT_PANEL_MIN_WIDTH,
 			maxWidth: RIGHT_PANEL_MAX_WIDTH,
-			settingsKey: 'rightPanelWidth',
 			setWidth: setRightPanelWidth,
 			side: 'right',
+			widthCssVar: SIDE_PANEL_WIDTH_CSS_VAR,
 		});
 
 		// Buffer fileExplorerScrollPos in a ref and debounce-commit after 300ms idle
@@ -736,6 +737,9 @@ export const RightPanel = memo(
 				style={
 					{
 						width: rightPanelOpen ? `${rightPanelWidth}px` : '0',
+						// The drawer rule reads the width from here; set while closed
+						// too, so the drawer slides out at its real size.
+						[SIDE_PANEL_WIDTH_CSS_VAR]: `${rightPanelWidth}px`,
 						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 						boxShadow:

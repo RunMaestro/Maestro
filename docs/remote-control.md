@@ -424,7 +424,7 @@ To access Maestro from outside your local network (e.g., on mobile data or from 
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required
-7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time. This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
+7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
 
 <Tip>
 The Remote tab automatically activates when the tunnel connects successfully.
@@ -439,7 +439,38 @@ By default, the LAN URL changes every time the server starts: new token, new ran
 - The token and the port stay the same across restarts and app updates.
 - If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
 - If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
-- The Cloudflare tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. Bookmark the LAN URL, or put your own tunnel in front of a [custom port](#custom-port-configuration).
+- The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep the remote URL too, use [your own domain](#a-fixed-remote-address-your-own-domain).
+
+## A Fixed Remote Address (Your Own Domain)
+
+A quick tunnel is free and needs no account, but Cloudflare gives it a new `*.trycloudflare.com` name every time it starts. To keep one remote URL (for a home-screen web app on a phone or tablet, or a bookmark), run your own Cloudflare tunnel on a domain you have in Cloudflare. Maestro then runs that tunnel instead of a quick one.
+
+**With a dashboard tunnel (recommended):**
+
+1. In the Cloudflare dashboard, open **Zero Trust** → **Networks** → **Tunnels** and create a tunnel (type **Cloudflared**). Copy its token (the long `eyJ...` value in the install command).
+2. Turn on **LIVE** and **Persistent Web Link**. With Persistent Web Link, Maestro keeps the same port, and the tunnel forwards to that port.
+3. In the LIVE panel, under **Remote Control**, click **Use your own domain**. Enter a hostname (for example `maestro.example.com`) and paste the token. Click **Save**.
+4. The panel shows **Cloudflare service: `http://127.0.0.1:<port>`**. In the tunnel's **Public Hostname** tab, add your hostname with that service URL.
+5. Turn on **Remote Control**. The remote URL is now `https://maestro.example.com/<token>`, and it stays the same across restarts and updates.
+
+**With a locally managed tunnel:** run `cloudflared tunnel login`, `cloudflared tunnel create maestro`, and `cloudflared tunnel route dns maestro maestro.example.com`. Then enter the hostname and the tunnel name (`maestro`) instead of a token. Maestro tells the tunnel which port to use, so you do not need to update anything if the port changes.
+
+From a terminal:
+
+```bash
+maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
+maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
+maestro-cli live tunnel-config            # show it (the token is never printed)
+maestro-cli live tunnel-config --clear    # back to quick tunnels
+```
+
+<Note>
+The tunnel setting stays on this computer only. A shared Storage Location does not copy it to another computer: the token is a secret, and two computers that run one tunnel would split its traffic between them. If you save a new setting while Remote Control is on, the tunnel restarts on it at once.
+</Note>
+
+<Warning>
+Your hostname is public. Anyone who has the full URL, token included, can control your agents, the same as with a quick tunnel. To also require a sign-in, put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of the hostname, or turn on [Requiring a Login](#requiring-a-login).
+</Warning>
 
 ## Custom Port Configuration
 

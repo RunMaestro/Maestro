@@ -535,6 +535,20 @@ two. Nothing may therefore depend on "narrow" to work for a finger.
   History and table-row detail, calendar months, tour steps, the media queue,
   Did You Know tips, Crew pushbacks and Crew replay beats. A
   new surface with chevrons spreads the same hook on its content.
+- **Side panel widths belong to the device.** A browser keeps its own Left Bar
+  and Right Bar widths in `localStorage` (`sidePanelWidth.ts`) and never reads
+  or writes the desktop's `leftSidebarWidth` / `rightPanelWidth`. Widths picked
+  for a 27 inch monitor are wrong on a 744pt screen, and a drag on the tablet
+  must not rearrange the desktop.
+- **The grip resizes columns and tablet drawers alike.** At `sm` in web-desktop
+  the drawer takes its width from `--maestro-side-panel-width` (capped at
+  85vw); the base drawer rule's `!important` width used to swallow the drag.
+  Phone drawers are full-width and have no grip.
+- **Both panels are open only when both fit** (`useSidePanelFit`). The Left Bar,
+  a 300px main panel, and a 360px Right Bar need 916pt at the default Left Bar
+  width. An upright iPad Air (820pt) or Pro 11 (834pt) does not have it, so
+  opening one panel there folds the other instead of pushing the Right Bar off
+  the screen.
 - **The coarse-pointer reveal skips tooltips.** `(pointer: coarse)` forces every
   `opacity-0 group-hover:opacity-100` control visible, because a finger cannot
   hover. A hover tooltip uses the same classes, so the rule excludes anything
@@ -705,27 +719,29 @@ Wiring the factory into the bridge therefore requires an echo-suppression design
 
 ## Key Files Reference
 
-| Concern               | Primary Files                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Browser entry / boot  | `src/web-desktop/bootstrap.ts`, `src/web-desktop/index.html`                                                           |
-| Electron/Sentry shims | `src/web-desktop/electron-shim.ts`, `src/web-desktop/sentry-shim.ts`                                                   |
-| Bundle build          | `vite.config.web-desktop.mts` (`npm run dev:web-desktop` / `build:web-desktop`)                                        |
-| Web server + bridge   | `src/main/web-server/WebServer.ts`, `src/main/web-server/routes/staticRoutes.ts`                                       |
-| Push-event fan-out    | `src/main/utils/safe-send.ts` (`broadcastBridgeEvent`)                                                                 |
-| Cross-client sessions | `src/renderer/hooks/session/useSessionLifecycleSync.ts`, `src/renderer/utils/activeSessionPersistence.ts`              |
-| Touch primitives      | `src/renderer/utils/touch.ts`                                                                                          |
-| Touch/keyboard/voice  | `src/renderer/hooks/utils/{useKeyboardVisibility,useLongPress,useSwipeGestures,useVoiceInput}.ts`                      |
-| Phone layout gate     | `src/renderer/hooks/ui/useViewportBreakpoint.ts` (`usePhoneLayout`), `src/renderer/index.css` ("Phone layout")         |
-| Phone tab sheet       | `src/renderer/components/TabBar/TabOverlayPortal.tsx`, `src/renderer/components/shared/LongPressable.tsx`              |
-| Phone composer fold   | `src/renderer/components/InputArea/components/PhoneComposerHandle.tsx`                                                 |
-| Side panel swipes     | `src/renderer/hooks/ui/useDrawerSwipes.ts` (edge openers on the shell root, a closer on each panel, in `AppShell.tsx`) |
-| Edge-swipe gate       | `src/renderer/hooks/utils/useEdgeSwipeHandlers.ts` (composed by `useDrawerSwipes`)                                     |
-| Swipe-to-dismiss      | `src/renderer/hooks/ui/useLayerSwipeDismiss.ts` (mounted in `LayerStackContext.tsx`)                                   |
-| Swipe previous / next | `src/renderer/hooks/ui/useSwipeNavigation.ts` (start guard in `hooks/utils/swipeStartGuard.ts`)                        |
-| Web image route       | `src/main/web-server/routes/imageRoutes.ts`, `src/renderer/utils/sessionImageSrc.ts`, `src/shared/sessionImageRefs.ts` |
-| Terminal touch        | `src/renderer/components/TerminalTouchBar.tsx`, `src/renderer/utils/terminalKeys.ts`                                   |
-| PWA assets            | `src/web/public/` (manifest.json, sw.js, icons/)                                                                       |
-| PWA registration      | `src/web/utils/serviceWorker.ts`                                                                                       |
+| Concern               | Primary Files                                                                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser entry / boot  | `src/web-desktop/bootstrap.ts`, `src/web-desktop/index.html`                                                                                        |
+| Electron/Sentry shims | `src/web-desktop/electron-shim.ts`, `src/web-desktop/sentry-shim.ts`                                                                                |
+| Bundle build          | `vite.config.web-desktop.mts` (`npm run dev:web-desktop` / `build:web-desktop`)                                                                     |
+| Web server + bridge   | `src/main/web-server/WebServer.ts`, `src/main/web-server/routes/staticRoutes.ts`                                                                    |
+| Push-event fan-out    | `src/main/utils/safe-send.ts` (`broadcastBridgeEvent`)                                                                                              |
+| Cross-client sessions | `src/renderer/hooks/session/useSessionLifecycleSync.ts`, `src/renderer/utils/activeSessionPersistence.ts`                                           |
+| Touch primitives      | `src/renderer/utils/touch.ts`                                                                                                                       |
+| Touch/keyboard/voice  | `src/renderer/hooks/utils/{useKeyboardVisibility,useLongPress,useSwipeGestures,useVoiceInput}.ts`                                                   |
+| Phone layout gate     | `src/renderer/hooks/ui/useViewportBreakpoint.ts` (`usePhoneLayout`), `src/renderer/index.css` ("Phone layout")                                      |
+| Phone tab sheet       | `src/renderer/components/TabBar/TabOverlayPortal.tsx`, `src/renderer/components/shared/LongPressable.tsx`                                           |
+| Phone composer fold   | `src/renderer/components/InputArea/components/PhoneComposerHandle.tsx`                                                                              |
+| Side panel widths     | `src/renderer/utils/sidePanelWidth.ts` (per-client persistence, the drawer width variable), `src/renderer/hooks/ui/useResizablePanel.ts` (the drag) |
+| Side panel fit        | `src/renderer/utils/sidePanelFit.ts`, `src/renderer/hooks/ui/useSidePanelFit.ts` (one panel at a time when both do not fit)                         |
+| Side panel swipes     | `src/renderer/hooks/ui/useDrawerSwipes.ts` (edge openers on the shell root, a closer on each panel, in `AppShell.tsx`)                              |
+| Edge-swipe gate       | `src/renderer/hooks/utils/useEdgeSwipeHandlers.ts` (composed by `useDrawerSwipes`)                                                                  |
+| Swipe-to-dismiss      | `src/renderer/hooks/ui/useLayerSwipeDismiss.ts` (mounted in `LayerStackContext.tsx`)                                                                |
+| Swipe previous / next | `src/renderer/hooks/ui/useSwipeNavigation.ts` (start guard in `hooks/utils/swipeStartGuard.ts`)                                                     |
+| Web image route       | `src/main/web-server/routes/imageRoutes.ts`, `src/renderer/utils/sessionImageSrc.ts`, `src/shared/sessionImageRefs.ts`                              |
+| Terminal touch        | `src/renderer/components/TerminalTouchBar.tsx`, `src/renderer/utils/terminalKeys.ts`                                                                |
+| PWA assets            | `src/web/public/` (manifest.json, sw.js, icons/)                                                                                                    |
+| PWA registration      | `src/web/utils/serviceWorker.ts`                                                                                                                    |
 
 ---
 
@@ -783,5 +799,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A modal that fills a phone:** nothing to write: pass a `resizeKey` and the phone stylesheet makes the modal full-screen
 - **Swipe down to close a modal on a phone:** `useLayerSwipeDismiss()` in `src/renderer/hooks/ui/useLayerSwipeDismiss.ts`; a panning surface opts out with `data-no-swipe-dismiss`
 - **Opening and closing the side panels with a finger (every width):** `useDrawerSwipes()` in `src/renderer/hooks/ui/useDrawerSwipes.ts`; start guards `SWIPE_START_IGNORED_SELECTOR`, `swipeWouldScroll()` in `src/renderer/utils/touch.ts`
+- **Where a side panel width is remembered (per client, never synced):** `persistSidePanelWidth()`, `readPersistedSidePanelWidth()`, `SIDE_PANEL_WIDTH_CSS_VAR` in `src/renderer/utils/sidePanelWidth.ts`.
+- **Whether both side panels fit as columns:** `sidePanelsFit()`, `MAIN_PANEL_MIN_WIDTH` in `src/renderer/utils/sidePanelFit.ts`, enforced by `useSidePanelFit()` in `src/renderer/hooks/ui/useSidePanelFit.ts`.
 - **Swipe to the previous / next item:** `useSwipeNavigation({ onPrevious, onNext })` in `src/renderer/hooks/ui/useSwipeNavigation.ts`, over the shared start guard `canStartHorizontalSwipe()` / `guardSwipeStart()` in `src/renderer/hooks/utils/swipeStartGuard.ts`.
 - **Clearing the iOS status bar in a home-screen web app:** `--maestro-top-inset` and `--maestro-viewport-height` in `src/renderer/index.css`, fed by `installStandaloneStatusBarInset()` in `src/renderer/utils/standaloneStatusBar.ts`

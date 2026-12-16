@@ -1,5 +1,5 @@
 // Covers the live_command WebSocket message that backs `maestro-cli live
-// status|on|off` and `maestro-cli live tunnel on|off`. The handler routes to the same LiveModeController the LIVE
+// status|on|off`, `maestro-cli live tunnel on|off`, and `maestro-cli live tunnel-config`. The handler routes to the same LiveModeController the LIVE
 // pill's `live:set` calls, answers CLI clients only, and replies BEFORE it
 // switches, because the switch replaces the server the CLI socket is on.
 
@@ -16,6 +16,8 @@ const controller = {
 	set: vi.fn(),
 	startRemoteControl: vi.fn(),
 	stopRemoteControl: vi.fn(),
+	getNamedTunnel: vi.fn(),
+	setNamedTunnel: vi.fn(),
 };
 let activeController: typeof controller | null = controller;
 
@@ -257,6 +259,109 @@ describe('live_command handler', () => {
 
 			expect(reply(send)).toMatchObject({ success: false });
 			expect(controller.startRemoteControl).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('named tunnel', () => {
+		const SUMMARY = {
+			hostname: 'maestro.example.com',
+			kind: 'name' as const,
+			name: 'maestro',
+			service: 'http://127.0.0.1:9000',
+		};
+
+		it('tunnel-config-get answers with the saved tunnel and the status', () => {
+			controller.getNamedTunnel.mockReturnValue(SUMMARY);
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-get',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({
+				type: 'live_command_result',
+				success: true,
+				namedTunnel: SUMMARY,
+				status: OFF,
+				requestId: 'r1',
+			});
+		});
+
+		it('tunnel-config-set saves through the controller and relays the restarted tunnel', async () => {
+			controller.setNamedTunnel.mockResolvedValue({
+				success: true,
+				namedTunnel: SUMMARY,
+				tunnel: { success: true, url: 'https://maestro.example.com/token' },
+				status: REMOTE,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setNamedTunnel).toHaveBeenCalledWith({
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(reply(send)).toMatchObject({
+				success: true,
+				namedTunnel: SUMMARY,
+				tunnel: { success: true, url: 'https://maestro.example.com/token' },
+				status: REMOTE,
+				requestId: 'r1',
+			});
+		});
+
+		it('tunnel-config-set with no config clears the tunnel', async () => {
+			controller.setNamedTunnel.mockResolvedValue({ success: true, namedTunnel: null, status: ON });
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: null,
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setNamedTunnel).toHaveBeenCalledWith(null);
+			expect(reply(send)).toMatchObject({ success: true, namedTunnel: null });
+		});
+
+		it('tunnel-config-set relays a refusal', async () => {
+			controller.setNamedTunnel.mockResolvedValue({
+				success: false,
+				error: 'Enter the public hostname',
+				namedTunnel: null,
+				status: ON,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'nope', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(reply(send)).toMatchObject({ success: false, error: 'Enter the public hostname' });
+		});
+
+		it('refuses the tunnel setting from a client that is not the CLI', () => {
+			const { client, send } = createMockClient(false);
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({ success: false });
+			expect(controller.setNamedTunnel).not.toHaveBeenCalled();
 		});
 	});
 });

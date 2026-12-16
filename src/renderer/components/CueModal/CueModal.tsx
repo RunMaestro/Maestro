@@ -17,8 +17,8 @@ import type { SshRemoteConfig } from '../../../shared/types';
 import { hostVisibleProjectRoot } from '../../../shared/hostVisibleProjectRoot';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
-import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
 import type { CueSessionStatus } from '../../hooks/useCue';
@@ -45,7 +45,7 @@ import {
 	cueBannerAttentionKeys,
 	hasUnacknowledgedAttention,
 } from '../../utils/cueSafetyAttention';
-import { CueModalHeader, type CueModalTab } from './CueModalHeader';
+import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
 import { PipelineListTab } from './PipelineListTab';
@@ -155,8 +155,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	// Help modal state
 	const [showHelp, setShowHelp] = useState(false);
-	const showHelpRef = useRef(false);
-	showHelpRef.current = showHelp;
 
 	// Policy state & runtime escalation slide-over drawer
 	const cuePolicy = useCuePolicy();
@@ -414,31 +412,18 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		setActiveTab(tab);
 	}, []);
 
-	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help, the escalation
-	// drawer, or any higher-priority policy/confirmation modal is open so those
-	// surfaces keep full ownership of keyboard navigation.
-	const tabsRef = useRef<readonly CueModalTab[]>([
-		'dashboard',
-		'scheduled',
-		'pipeline',
-		'pipeline-list',
-		'activity',
-		'backup',
-		'safety',
-	]);
-	useEventListener('keydown', (event) => {
-		const e = event as KeyboardEvent;
-		if (showHelpRef.current || escalationDrawerOpenRef.current) return;
-		const topLayer = layerStackRef.current.getTopLayer?.();
-		if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
-		if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
-		if (e.key !== '[' && e.key !== ']') return;
-		e.preventDefault();
-		const tabs = tabsRef.current;
-		const currentIndex = tabs.indexOf(activeTab);
-		const delta = e.key === '[' ? -1 : 1;
-		const newIndex = (currentIndex + delta + tabs.length) % tabs.length;
-		handleSetActiveTab(tabs[newIndex]);
+	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help or the escalation
+	// drawer is open, and ignored while a higher-priority policy/confirmation modal
+	// is up, so those surfaces keep full ownership of keyboard navigation.
+	useBracketTabCycle({
+		enabled: !showHelp && !escalationDrawerOpen,
+		values: CUE_MODAL_TAB_IDS,
+		active: activeTab,
+		onChange: (tab) => {
+			const topLayer = layerStackRef.current.getTopLayer?.();
+			if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
+			handleSetActiveTab(tab);
+		},
 	});
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);

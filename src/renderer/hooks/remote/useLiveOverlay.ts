@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, RefObject } from 'react';
 import { useClickOutside } from '../ui';
 import { logger } from '../../utils/logger';
+import type { NamedTunnelSummary } from '../../../shared/liveMode';
 
 /**
  * Tunnel status states for remote access via Cloudflare tunnel
@@ -41,6 +42,15 @@ export interface UseLiveOverlayReturn {
 	activeUrlTab: UrlTab;
 	/** Set the active URL tab */
 	setActiveUrlTab: (tab: UrlTab) => void;
+
+	// Named tunnel (the user's own Cloudflare tunnel, fixed address)
+	/** The saved named tunnel (no token), or null for a quick tunnel */
+	namedTunnel: NamedTunnelSummary | null;
+	/**
+	 * Save the user's own tunnel, or clear it with null. A running tunnel moves
+	 * onto the new setting. Resolves with an error message, or null on success.
+	 */
+	saveNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<string | null>;
 
 	// Copy flash state
 	/** Flash message shown after copying URL */
@@ -85,6 +95,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	const [tunnelUrl, setTunnelUrl] = useState<string | null>(null);
 	const [tunnelError, setTunnelError] = useState<string | null>(null);
 	const [activeUrlTab, setActiveUrlTab] = useState<UrlTab>('local');
+	const [namedTunnel, setNamedTunnel] = useState<NamedTunnelSummary | null>(null);
 
 	// Copy flash state
 	const [copyFlash, setCopyFlashState] = useState<string | null>(null);
@@ -126,6 +137,24 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			});
 		}
 	}, [isLiveMode, liveOverlayOpen, cloudflaredChecked]);
+
+	// Read the saved named tunnel when the panel opens. Its service address
+	// carries the Live server's port, so read again when Live flips.
+	useEffect(() => {
+		if (!liveOverlayOpen) return;
+		let cancelled = false;
+		window.maestro?.tunnel
+			?.getNamedTunnel?.()
+			.then((summary) => {
+				if (!cancelled) setNamedTunnel(summary ?? null);
+			})
+			.catch((error: unknown) => {
+				logger.error('[useLiveOverlay] Failed to read the named tunnel:', undefined, error);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [liveOverlayOpen, isLiveMode]);
 
 	// Reset tunnel state when live mode is disabled
 	useEffect(() => {
@@ -226,6 +255,8 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	useEffect(() => {
 		const unsubscribe = window.maestro?.live?.onStateChanged?.((state) => {
 			tunnelPushSeqRef.current += 1;
+			// A push from an older main omits the field; keep what we have then.
+			if (state.namedTunnel !== undefined) setNamedTunnel(state.namedTunnel);
 			// Live going off is handled by the isLiveMode reset above.
 			if (!state.live) return;
 			if (state.remoteControl && state.remoteControlUrl) {
@@ -353,6 +384,40 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		}
 	}, [tunnelStatus, restartTunnel]);
 
+	const saveNamedTunnel = useCallback(
+		async (input: { hostname: string; tunnel: string } | null): Promise<string | null> => {
+			const wasRunning = tunnelStatus === 'connected';
+			if (wasRunning) {
+				setTunnelStatus('starting');
+				setTunnelError(null);
+			}
+			try {
+				const result = await window.maestro.tunnel.setNamedTunnel(input);
+				setNamedTunnel(result.namedTunnel);
+				if (result.tunnel) {
+					if (result.tunnel.success && result.tunnel.url) {
+						setTunnelStatus('connected');
+						setTunnelUrl(result.tunnel.url);
+						setActiveUrlTab('remote');
+					} else {
+						setTunnelStatus('error');
+						setTunnelError(result.tunnel.error || 'Failed to restart tunnel');
+						setTunnelUrl(null);
+						setActiveUrlTab('local');
+					}
+				} else if (wasRunning) {
+					setTunnelStatus('connected');
+				}
+				return result.success ? null : (result.error ?? 'Failed to save the tunnel');
+			} catch (error) {
+				logger.error('[saveNamedTunnel] Failed to save the named tunnel:', undefined, error);
+				if (wasRunning) setTunnelStatus('connected');
+				return error instanceof Error ? error.message : 'Failed to save the tunnel';
+			}
+		},
+		[tunnelStatus]
+	);
+
 	return {
 		// Overlay state
 		liveOverlayOpen,
@@ -369,6 +434,10 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		tunnelError,
 		activeUrlTab,
 		setActiveUrlTab,
+
+		// Named tunnel
+		namedTunnel,
+		saveNamedTunnel,
 
 		// Copy flash state
 		copyFlash,

@@ -80,6 +80,7 @@ import {
 import { sanitizeMediaItems, sanitizeMediaTimes } from '../utils/mediaItems';
 import { sanitizeMediaFloat } from '../utils/mediaFloatGeometry';
 import { logger } from '../utils/logger';
+import { persistSidePanelWidth, readPersistedSidePanelWidth } from '../utils/sidePanelWidth';
 import { useUIStore } from './uiStore';
 import {
 	useSnoozeHistoryStore,
@@ -467,14 +468,28 @@ const corePersistedSettings = createPersistedSettings({
 		hydrate: (raw) => (typeof raw === 'boolean' ? (raw ? 'on' : 'off') : (raw as ThinkingMode)),
 	}),
 	showToolCalls: false,
+	// Side panel widths are per client: a web-desktop browser keeps its own copy
+	// and ignores the desktop's, so a reload triggered by a desktop change cannot
+	// resize the browser's panels (see sidePanelWidth.ts).
 	leftSidebarWidth: persistedSetting(256, {
 		sanitize: (value) => Math.max(256, Math.min(600, value)),
-		hydrate: (raw) => Math.max(256, Math.min(600, raw as number)),
+		persist: (value) => persistSidePanelWidth('leftSidebarWidth', value),
+		hydrate: (raw) => {
+			const width = readPersistedSidePanelWidth('leftSidebarWidth', raw);
+			return width === undefined ? undefined : Math.max(256, Math.min(600, width));
+		},
+		hydrateWhenMissing: true,
 	}),
 	rightPanelWidth: persistedSetting(384, {
 		sanitize: (value) => Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, value)),
-		hydrate: (raw) =>
-			Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, raw as number)),
+		persist: (value) => persistSidePanelWidth('rightPanelWidth', value),
+		hydrate: (raw) => {
+			const width = readPersistedSidePanelWidth('rightPanelWidth', raw);
+			return width === undefined
+				? undefined
+				: Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, width));
+		},
+		hydrateWhenMissing: true,
 	}),
 	concertoStageFloating: persistedSetting(false, { hydrate: isTrue }),
 	concertoStagePosition: persistedSetting<ModalPosition | null>(null, {

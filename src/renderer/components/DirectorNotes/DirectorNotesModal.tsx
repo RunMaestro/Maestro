@@ -4,6 +4,7 @@ import { GhostIconButton } from '../ui/GhostIconButton';
 import { Modal } from '../ui/Modal';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { OverviewTab, type TabFocusHandle } from './OverviewTab';
 import { hasCachedSynopsis } from './synopsisCache';
@@ -11,7 +12,6 @@ import { useSettings } from '../../hooks/settings/useSettings';
 import { useModalStore, selectModalData } from '../../stores/modalStore';
 import { daysToLookbackHours, formatLookbackSinceDate } from './lookback';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { UnifiedHistoryTabProps } from './UnifiedHistoryTab';
 
@@ -182,37 +182,19 @@ export function DirectorNotesModal({
 		[overviewReady, overviewError]
 	);
 
-	// Navigate to adjacent tab
-	const navigateTab = useCallback(
-		(direction: -1 | 1) => {
-			const currentIndex = TABS.findIndex((t) => t.id === activeTab);
-			let nextIndex = currentIndex;
-			// Find next enabled tab in the given direction, wrapping around
-			for (let i = 1; i <= TABS.length; i++) {
-				const candidate = (currentIndex + direction * i + TABS.length) % TABS.length;
-				if (isTabEnabled(TABS[candidate].id)) {
-					nextIndex = candidate;
-					break;
-				}
-			}
-			setActiveTab(TABS[nextIndex].id);
-		},
-		[activeTab, isTabEnabled]
+	// Cmd/Ctrl+Shift+[ / ] walks the tabs that can be opened right now, so the
+	// AI Overview is skipped until its generation settles.
+	const navigableTabIds = useMemo(
+		() => TABS.map((t) => t.id).filter((id) => isTabEnabled(id)),
+		[isTabEnabled]
 	);
+	useBracketTabCycle({
+		enabled: true,
+		values: navigableTabIds,
+		active: activeTab,
+		onChange: setActiveTab,
+	});
 
-	// Global keyboard handler for Cmd+Shift+[/]
-	useEventListener(
-		'keydown',
-		(event) => {
-			const e = event as KeyboardEvent;
-			if (e.metaKey && e.shiftKey && (e.key === '[' || e.key === ']')) {
-				e.preventDefault();
-				e.stopPropagation();
-				navigateTab(e.key === '[' ? -1 : 1);
-			}
-		},
-		{ capture: true }
-	);
 	// Phone: the title drops its "Since <weekday month day>" tail (it wrapped to
 	// two lines; the activity graph's own axis already shows the window) and the
 	// tabs use their short labels.

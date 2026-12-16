@@ -2772,6 +2772,18 @@ registerGroup(
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
 			(state, options) => liveCmd.liveTunnel(state, options),
 		],
+		'tunnel-config': [
+			'Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.',
+			{
+				'--hostname <host>': 'Public hostname routed to the tunnel (e.g. maestro.example.com)',
+				'--token <token>':
+					'Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file)',
+				'--token-file <path>': 'Read the tunnel token from a file',
+				'--name <tunnel>': 'Name or UUID of a tunnel made with `cloudflared tunnel create`',
+				'--clear': 'Forget the named tunnel and go back to quick tunnels',
+			},
+			(options) => liveCmd.liveTunnelConfig(options),
+		],
 	},
 	{ json: true }
 );

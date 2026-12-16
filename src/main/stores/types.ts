@@ -13,6 +13,7 @@ import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floati
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
 import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
+import type { NamedTunnelConfig } from '../../shared/liveMode';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -50,6 +51,10 @@ export interface BootstrapSettings {
 	// machine. Kept here, never in the synced settings: a shared Storage Location
 	// must not open a public tunnel on a machine where no one turned it on.
 	remoteControlWasOn?: boolean;
+	// The user's own Cloudflare tunnel for Remote Control (fixed hostname). Kept
+	// here for the same reason, and because the token is a secret and one tunnel
+	// run from two machines would split its traffic between them.
+	remoteControlNamedTunnel?: NamedTunnelConfig | null;
 }
 
 // ============================================================================

@@ -9,6 +9,7 @@ import { subscribeIpc } from './ipc-helpers';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
 import type { AppDiagnostics } from '../../shared/appDiagnostics';
+import type { NamedTunnelSummary } from '../../shared/liveMode';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
 
 /**
@@ -82,6 +83,18 @@ export function createTunnelApi() {
 		start: () => ipcRenderer.invoke('tunnel:start'),
 		stop: () => ipcRenderer.invoke('tunnel:stop'),
 		getStatus: () => ipcRenderer.invoke('tunnel:getStatus'),
+		/** The saved named tunnel (no token), or null for a quick tunnel. */
+		getNamedTunnel: (): Promise<NamedTunnelSummary | null> =>
+			ipcRenderer.invoke('tunnel:getNamedTunnel'),
+		/** Save the user's own tunnel, or clear it with null. Restarts a running tunnel. */
+		setNamedTunnel: (
+			input: { hostname: string; tunnel: string } | null
+		): Promise<{
+			success: boolean;
+			error?: string;
+			namedTunnel: NamedTunnelSummary | null;
+			tunnel?: { success: boolean; url?: string; error?: string };
+		}> => ipcRenderer.invoke('tunnel:setNamedTunnel', input),
 	};
 }
 
