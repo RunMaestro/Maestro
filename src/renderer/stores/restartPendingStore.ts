@@ -5,23 +5,65 @@
  * `src/shared/autoUpdatePolicy.ts` allows a restart:
  * - `'update'`: install the downloaded update (`window.maestro.updates.install()`).
  * - `'relaunch'`: relaunch into the build currently on disk (`window.maestro.app.relaunch()`).
+ *
+ * `downloadKind` distinguishes a forward `'update'` from a `'rollback'` so
+ * rollbacks never save-and-stop Auto Runs that an older build may not resume.
+ *
+ * `committed` becomes true at the point of no return (immediately before
+ * `updates.install()` or `app.relaunch()`), after which Cancel is disabled.
  */
 
 import { create } from 'zustand';
 
 export type RestartPendingMode = 'update' | 'relaunch';
+export type DownloadKind = 'update' | 'rollback';
 
 interface RestartPendingState {
 	/** Active deferred restart mode, or null when nothing is pending. */
 	mode: RestartPendingMode | null;
+	/** Whether an `'update'` restart is for a forward update or a rollback. */
+	downloadKind: DownloadKind | null;
+	/** True once the restart has passed the point of no return. */
+	committed: boolean;
+	/** Monotonic counter bumped on every arm/cancel/clear to reject stale async callbacks. */
+	requestId: number;
 	/** Arm a deferred restart with the given action. */
-	requestRestart: (mode: RestartPendingMode) => void;
-	/** Clear any pending restart. */
+	requestRestart: (
+		mode: RestartPendingMode,
+		options?: { downloadKind?: DownloadKind | null }
+	) => void;
+	/** Mark the active restart as committed (point of no return). */
+	markCommitted: () => void;
+	/** Cancel any pending restart unless already past the point of no return. */
 	cancel: () => void;
+	/** Unconditionally clear pending state after execution finishes or fails. */
+	clear: () => void;
 }
 
 export const useRestartPendingStore = create<RestartPendingState>((set) => ({
 	mode: null,
-	requestRestart: (mode) => set({ mode }),
-	cancel: () => set({ mode: null }),
+	downloadKind: null,
+	committed: false,
+	requestId: 0,
+	requestRestart: (mode, options) =>
+		set((s) => ({
+			mode,
+			downloadKind: mode === 'update' ? (options?.downloadKind ?? 'update') : null,
+			committed: false,
+			requestId: s.requestId + 1,
+		})),
+	markCommitted: () => set({ committed: true }),
+	cancel: () =>
+		set((s) =>
+			s.committed
+				? s
+				: { mode: null, downloadKind: null, committed: false, requestId: s.requestId + 1 }
+		),
+	clear: () =>
+		set((s) => ({
+			mode: null,
+			downloadKind: null,
+			committed: false,
+			requestId: s.requestId + 1,
+		})),
 }));

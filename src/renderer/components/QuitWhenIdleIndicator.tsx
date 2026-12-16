@@ -21,24 +21,32 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 	const quitArmed = useQuitWhenIdleStore((s) => s.armed);
 	const cancelQuit = useQuitWhenIdleStore((s) => s.cancel);
 	const restartMode = useRestartPendingStore((s) => s.mode);
+	const restartDownloadKind = useRestartPendingStore((s) => s.downloadKind);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
 	let label: string;
 	let cancelTitle: string;
 	let onCancel: () => void;
+	let cancelDisabled = false;
 
 	if (quitArmed) {
 		label = 'Quitting When All Operations Finish';
 		cancelTitle = 'Cancel quit';
 		onCancel = cancelQuit;
 	} else if (restartMode === 'update') {
-		label = 'Restarting When Idle to Update';
+		label =
+			restartDownloadKind === 'rollback'
+				? 'Restarting When All Operations Finish'
+				: 'Restarting When Idle to Update';
 		cancelTitle = 'Cancel restart';
 		onCancel = cancelRestart;
+		cancelDisabled = restartCommitted;
 	} else if (restartMode === 'relaunch') {
 		label = 'Restarting Maestro When Idle';
 		cancelTitle = 'Cancel restart';
 		onCancel = cancelRestart;
+		cancelDisabled = restartCommitted;
 	} else {
 		return null;
 	}
@@ -70,7 +78,8 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 				</span>
 				<button
 					onClick={onCancel}
-					className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium outline-none transition-colors hover:opacity-90 shrink-0"
+					disabled={cancelDisabled}
+					className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium outline-none transition-colors hover:opacity-90 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					style={{
 						backgroundColor: theme.colors.accent,
 						color: theme.colors.accentForeground,

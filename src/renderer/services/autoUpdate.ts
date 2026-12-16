@@ -63,7 +63,11 @@ export async function downloadUpdateForAutoInstall(targetTag: string): Promise<v
 }
 
 /** The policy input from the live stores, without Cue (which needs an IPC read). */
-export function buildAutoUpdateRestartInput(now: number = Date.now()): AutoUpdateRestartInput {
+export function buildAutoUpdateRestartInput(
+	now: number = Date.now(),
+	options?: { allowAutoRunResume?: boolean }
+): AutoUpdateRestartInput {
+	const allowAutoRunResume = options?.allowAutoRunResume ?? true;
 	const { batchRunStates } = useBatchStore.getState();
 	const sessionState = useSessionStore.getState();
 	const resumable = new Set(selectResumableAutoRunIds(batchRunStates));
@@ -72,7 +76,7 @@ export function buildAutoUpdateRestartInput(now: number = Date.now()): AutoUpdat
 
 	const runs = running.map(([sessionId, state]) => ({
 		sessionId,
-		resumable: resumable.has(sessionId),
+		resumable: allowAutoRunResume && resumable.has(sessionId),
 		// A run already stopping ends on its own in moments; cutting its cleanup
 		// short gains nothing.
 		projection: state.isStopping
@@ -128,9 +132,10 @@ async function isCueRunActive(): Promise<boolean> {
 
 /** Decide, from the live state, whether the downloaded update may restart now. */
 export async function evaluateAutoUpdateRestart(
-	now: number = Date.now()
+	now: number = Date.now(),
+	options?: { allowAutoRunResume?: boolean }
 ): Promise<AutoUpdateRestartDecision> {
-	const input = buildAutoUpdateRestartInput(now);
+	const input = buildAutoUpdateRestartInput(now, options);
 	if (!input.interactiveWork && (await isCueRunActive())) {
 		return { action: 'wait', reason: 'interactive-work', sessionIds: [] };
 	}
@@ -139,18 +144,43 @@ export async function evaluateAutoUpdateRestart(
 
 export type DeferredRestartResult =
 	| { ok: true }
+	| { ok: false; stage: 'cancelled' }
+	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision }
 	| { ok: false; stage: 'save'; error: unknown }
 	| { ok: false; stage: 'relaunch'; message: string };
+
+export interface DeferredRestartOptions {
+	/** Returns true if the user canceled or superseded this restart request. */
+	isCancelled?: () => boolean;
+	/** Called at the point of no return, immediately before install() or relaunch(). */
+	onCommit?: () => void;
+	/** Whether Auto Runs may be saved and resumed across this restart. */
+	allowAutoRunResume?: boolean;
+	/** Override for idle re-evaluation right before relaunch (for tests). */
+	reEvaluate?: () => Promise<AutoUpdateRestartDecision>;
+}
+
+async function clearSavedAutoRunsIfNeeded(savedAutoRuns: boolean): Promise<void> {
+	if (!savedAutoRuns) return;
+	try {
+		await window.maestro.autorun.clearRestartResume?.();
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not clear saved Auto Run resume entries`, undefined, {
+			error: String(error),
+		});
+	}
+}
 
 /**
  * Save any Auto Runs the decision names, then either install the downloaded
  * update or relaunch into the build on disk. Returns `{ ok: false }` (and
- * leaves the app running) when saving fails or relaunch is refused, so no run
- * is lost to a restart it would not come back from.
+ * leaves the app running) when canceled, busy, saving fails, or relaunch is
+ * refused, so no run is lost to a restart it would not come back from.
  */
 export async function performDeferredRestart(
 	mode: RestartPendingMode,
-	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>
+	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
+	options?: DeferredRestartOptions
 ): Promise<DeferredRestartResult> {
 	// Validate relaunch BEFORE saving Auto Runs or arming app:quitSavePending,
 	// so a refused relaunch never starts the 35 s pre-quit save timer.
@@ -164,16 +194,25 @@ export async function performDeferredRestart(
 				message: check.error ?? 'Could not relaunch Maestro.',
 			};
 		}
+		if (options?.isCancelled?.()) {
+			return { ok: false, stage: 'cancelled' };
+		}
 	}
 
+	let savedAutoRuns = false;
 	if (decision.resumeSessionIds.length > 0) {
 		try {
 			await saveAutoRunsForRestart('update');
+			savedAutoRuns = true;
 		} catch (error) {
 			logger.warn(`${LOG_CONTEXT} Could not save Auto Runs; ${mode} restart postponed`, undefined, {
 				error: String(error),
 			});
 			return { ok: false, stage: 'save', error };
+		}
+		if (options?.isCancelled?.()) {
+			await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+			return { ok: false, stage: 'cancelled' };
 		}
 	}
 
@@ -181,6 +220,8 @@ export async function performDeferredRestart(
 		logger.info(`${LOG_CONTEXT} Restarting into the downloaded update`, undefined, {
 			resumedAutoRuns: decision.resumeSessionIds,
 		});
+		// Point of no return: updates.install() quits and installs the update.
+		options?.onCommit?.();
 		await window.maestro.updates.install();
 		return { ok: true };
 	}
@@ -188,9 +229,52 @@ export async function performDeferredRestart(
 	logger.info(`${LOG_CONTEXT} Relaunching into installed build`, undefined, {
 		resumedAutoRuns: decision.resumeSessionIds,
 	});
-	await flushSessionsBeforeQuit();
+	const flush = await flushSessionsBeforeQuit();
+	if (!flush.ok) {
+		window.maestro.app.cancelQuitSave?.();
+		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
+			error: String(flush.error),
+		});
+		return { ok: false, stage: 'save', error: flush.error };
+	}
+
+	if (options?.isCancelled?.()) {
+		window.maestro.app.cancelQuitSave?.();
+		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		return { ok: false, stage: 'cancelled' };
+	}
+
+	const reEvaluate =
+		options?.reEvaluate ??
+		(() =>
+			evaluateAutoUpdateRestart(undefined, {
+				allowAutoRunResume: options?.allowAutoRunResume,
+			}));
+	const latestDecision = await reEvaluate();
+	if (options?.isCancelled?.()) {
+		window.maestro.app.cancelQuitSave?.();
+		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		return { ok: false, stage: 'cancelled' };
+	}
+	const savedSet = new Set(decision.resumeSessionIds);
+	if (
+		latestDecision.action !== 'restart' ||
+		latestDecision.resumeSessionIds.some((id) => !savedSet.has(id))
+	) {
+		window.maestro.app.cancelQuitSave?.();
+		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		logger.info(`${LOG_CONTEXT} New work started during flush; returning to waiting`, undefined, {
+			latestDecision,
+		});
+		return { ok: false, stage: 'busy', decision: latestDecision };
+	}
+
+	// Point of no return: app.relaunch() quits and spawns the replacement build.
+	options?.onCommit?.();
 	const result = await window.maestro.app.relaunch();
 	if (!result.success) {
+		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
 		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });
 		return {
 			ok: false,

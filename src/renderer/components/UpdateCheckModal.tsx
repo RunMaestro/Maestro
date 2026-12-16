@@ -28,7 +28,8 @@ import { UpdateMarquee } from './UpdateMarquee/UpdateMarquee';
 import { openUrl } from '../utils/openUrl';
 import { selectIsAnySessionBusy, useSessionStore } from '../stores/sessionStore';
 import { selectHasAnyActiveBatch, useBatchStore } from '../stores/batchStore';
-import { useRestartPendingStore } from '../stores/restartPendingStore';
+import { useRestartPendingStore, type DownloadKind } from '../stores/restartPendingStore';
+import { useIsLifecycleOwner } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import {
 	saveAutoRunsForRestart,
@@ -57,9 +58,6 @@ interface UpdateCheckResult {
 	assetsReady: boolean;
 	error?: string;
 }
-
-/** What a download is: a forward update, or a rollback to an earlier release. */
-type DownloadKind = 'update' | 'rollback';
 
 interface UpdateCheckModalProps {
 	theme: Theme;
@@ -112,7 +110,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const anySessionBusy = useSessionStore(selectIsAnySessionBusy);
 	const anyBatchRunning = useBatchStore(selectHasAnyActiveBatch);
 	const isAppActive = anySessionBusy || anyBatchRunning;
+	const isLifecycleOwner = useIsLifecycleOwner();
 	const restartPending = useRestartPendingStore((s) => s.mode === 'update');
+	const pendingDownloadKind = useRestartPendingStore((s) => s.downloadKind);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const requestRestart = useRestartPendingStore((s) => s.requestRestart);
 	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
@@ -294,11 +295,13 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	};
 
 	const handleRestartWhenIdle = () => {
+		if (!isLifecycleOwner) return;
 		setShowBusyWarning(false);
-		requestRestart('update');
+		requestRestart('update', { downloadKind: activeDownloadKind ?? 'update' });
 	};
 
 	const handleCancelPendingRestart = () => {
+		if (restartCommitted) return;
 		cancelRestart();
 	};
 
@@ -392,7 +395,9 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
 							{isAppActive
-								? 'Maestro will restart automatically once all agents and Auto Runs finish.'
+								? (pendingDownloadKind ?? activeDownloadKind) === 'rollback'
+									? 'Maestro will restart automatically once all agents and Auto Runs finish.'
+									: 'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
 								: 'Restarting…'}
 						</div>
 					</div>
@@ -400,7 +405,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				<div className="flex gap-2">
 					<button
 						onClick={handleCancelPendingRestart}
-						className="flex-1 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
+						disabled={restartCommitted}
+						className="flex-1 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
 						style={{
 							borderColor: theme.colors.border,
 							borderWidth: 1,
@@ -487,34 +493,38 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							>
 								Cancel
 							</button>
-							<button
-								onClick={handleRestartWhenIdle}
-								disabled={savingAutoRuns}
-								className="flex-1 flex items-center justify-center gap-1.5 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50"
-								style={{
-									borderColor: theme.colors.border,
-									borderWidth: 1,
-									color: theme.colors.textMain,
-								}}
-							>
-								<Clock className="w-3.5 h-3.5" />
-								Wait Until {autoRunNoun} Finish
-							</button>
+							{isLifecycleOwner && (
+								<button
+									onClick={handleRestartWhenIdle}
+									disabled={savingAutoRuns}
+									className="flex-1 flex items-center justify-center gap-1.5 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50"
+									style={{
+										borderColor: theme.colors.border,
+										borderWidth: 1,
+										color: theme.colors.textMain,
+									}}
+								>
+									<Clock className="w-3.5 h-3.5" />
+									Restart When Idle
+								</button>
+							)}
 						</div>
 					</div>
 				) : (
 					<div className="flex flex-col gap-2">
-						<button
-							onClick={handleRestartWhenIdle}
-							className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.bgMain,
-							}}
-						>
-							<Clock className="w-4 h-4" />
-							Restart App When Idle
-						</button>
+						{isLifecycleOwner && (
+							<button
+								onClick={handleRestartWhenIdle}
+								className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90"
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.bgMain,
+								}}
+							>
+								<Clock className="w-4 h-4" />
+								Restart App When Idle
+							</button>
+						)}
 						<div className="flex gap-2">
 							<button
 								onClick={() => setShowBusyWarning(false)}

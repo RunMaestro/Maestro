@@ -51,12 +51,14 @@ const updates = {
 };
 const canRelaunch = vi.fn();
 const relaunch = vi.fn();
+const cancelQuitSave = vi.fn();
+const clearRestartResume = vi.fn();
 
 beforeEach(() => {
 	mockIsLifecycleOwner = true;
 	resetAutoRunRestartTrackingForTests();
 	registerSessionPersistenceFlush(null);
-	useRestartPendingStore.getState().cancel();
+	useRestartPendingStore.getState().clear();
 	useBatchStore.setState({ batchRunStates: {} });
 	useSessionStore.setState({ sessions: [] });
 	useGroupChatStore.setState({
@@ -75,15 +77,18 @@ beforeEach(() => {
 	updates.install.mockReset().mockResolvedValue(undefined);
 	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
+	cancelQuitSave.mockReset();
+	clearRestartResume.mockReset().mockResolvedValue(undefined);
 	Object.assign(window.maestro, {
 		updates,
-		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending: vi.fn() },
+		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending: vi.fn(), cancelQuitSave },
+		autorun: { ...window.maestro.autorun, clearRestartResume },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 });
 
 afterEach(() => {
-	useRestartPendingStore.getState().cancel();
+	useRestartPendingStore.getState().clear();
 	registerSessionPersistenceFlush(null);
 });
 
@@ -230,5 +235,68 @@ describe('useRestartWhenIdle', () => {
 		await act(async () => {});
 		expect(relaunch).not.toHaveBeenCalled();
 		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+	});
+
+	it('honors Cancel during session flush and disarms main save deadline', async () => {
+		let resolveFlush!: (ok: boolean) => void;
+		registerSessionPersistenceFlush(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFlush = resolve;
+				})
+		);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(resolveFlush).toBeDefined());
+
+		act(() => {
+			useRestartPendingStore.getState().cancel();
+			resolveFlush(true);
+		});
+		await act(async () => {});
+
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+	});
+
+	it('waits for all Auto Runs when downloadKind is rollback', async () => {
+		trackAutoRunLaunch('a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { a: taskRun(4, 100) } });
+		useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'rollback' });
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(updates.install).not.toHaveBeenCalled();
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+
+		act(() => {
+			useBatchStore.setState({ batchRunStates: {} });
+		});
+		rerender();
+		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
+	});
+
+	it('returns to waiting when a turn starts during flush, then relaunches once idle', async () => {
+		registerSessionPersistenceFlush(async () => {
+			if (useSessionStore.getState().sessions.length === 0) {
+				useSessionStore.setState({ sessions: [createMockSession({ id: 'b', state: 'busy' })] });
+			}
+			return true;
+		});
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(cancelQuitSave).toHaveBeenCalledTimes(1));
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+
+		act(() => {
+			useSessionStore.setState({ sessions: [createMockSession({ id: 'b', state: 'idle' })] });
+		});
+		rerender();
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
 	});
 });

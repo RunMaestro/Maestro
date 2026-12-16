@@ -35,7 +35,9 @@ import {
 export function useRestartWhenIdle(): void {
 	const isLifecycleOwner = useIsLifecycleOwner();
 	const mode = useRestartPendingStore((s) => s.mode);
-	const cancel = useRestartPendingStore((s) => s.cancel);
+	const downloadKind = useRestartPendingStore((s) => s.downloadKind);
+	const markCommitted = useRestartPendingStore((s) => s.markCommitted);
+	const clear = useRestartPendingStore((s) => s.clear);
 	const maxWaitHours = useSettingsStore((s) => s.autoInstallUpdatesMaxWaitHours);
 
 	// Activity signals: their changes are the likeliest moments the restart
@@ -58,27 +60,41 @@ export function useRestartWhenIdle(): void {
 		if (!isLifecycleOwner) return;
 
 		let disposed = false;
+		const allowAutoRunResume = downloadKind !== 'rollback';
 
 		const evaluate = async () => {
 			if (disposed || evaluatingRef.current || restartingRef.current) return;
-			const activeMode = useRestartPendingStore.getState().mode;
+			const { mode: activeMode, requestId: startRequestId } = useRestartPendingStore.getState();
 			if (!activeMode) return;
+
+			const isCancelled = () =>
+				disposed ||
+				useRestartPendingStore.getState().requestId !== startRequestId ||
+				!useRestartPendingStore.getState().mode;
 
 			evaluatingRef.current = true;
 			try {
-				const decision = await evaluateAutoUpdateRestart();
-				if (disposed || !useRestartPendingStore.getState().mode) return;
+				const decision = await evaluateAutoUpdateRestart(undefined, { allowAutoRunResume });
+				if (isCancelled()) return;
 				if (decision.action === 'wait') {
 					logger.debug('[RestartWhenIdle] Waiting to restart', undefined, decision);
 					return;
 				}
 				restartingRef.current = true;
-				const result = await performDeferredRestart(activeMode, decision);
+				const result = await performDeferredRestart(activeMode, decision, {
+					allowAutoRunResume,
+					isCancelled,
+					onCommit: markCommitted,
+				});
 				if (result.ok) {
-					cancel();
+					clear();
 					return;
 				}
-				cancel();
+				if (result.stage === 'cancelled' || result.stage === 'busy') {
+					restartingRef.current = false;
+					return;
+				}
+				clear();
 				restartingRef.current = false;
 				notifyToast({
 					type: 'error',
@@ -90,7 +106,7 @@ export function useRestartWhenIdle(): void {
 					dismissible: true,
 				});
 			} catch (error) {
-				cancel();
+				clear();
 				restartingRef.current = false;
 				logger.error('[RestartWhenIdle] Evaluation failed', undefined, {
 					error: String(error),
@@ -115,7 +131,9 @@ export function useRestartWhenIdle(): void {
 	}, [
 		isLifecycleOwner,
 		mode,
-		cancel,
+		downloadKind,
+		markCommitted,
+		clear,
 		maxWaitHours,
 		anySessionBusy,
 		anyQueuedWork,

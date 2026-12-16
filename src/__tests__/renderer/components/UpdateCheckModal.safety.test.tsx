@@ -4,6 +4,7 @@ import React from 'react';
 import { UpdateCheckModal } from '../../../renderer/components/UpdateCheckModal';
 import { createMockTheme } from '../../helpers/mockTheme';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useRestartPendingStore } from '../../../renderer/stores/restartPendingStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
@@ -27,6 +28,11 @@ vi.mock('react-markdown', () => ({
 	default: ({ children }: { children: string }) => (
 		<div data-testid="react-markdown">{children}</div>
 	),
+}));
+
+let mockIsLifecycleOwner = true;
+vi.mock('../../../renderer/contexts/WindowContext', () => ({
+	useIsLifecycleOwner: () => mockIsLifecycleOwner,
 }));
 
 vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
@@ -85,6 +91,8 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockIsLifecycleOwner = true;
+		useRestartPendingStore.getState().clear();
 		(window.maestro as any).updates.check = vi.fn().mockResolvedValue(updateAvailableResult);
 		(window.maestro.updates.install as any).mockReset();
 		vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
@@ -93,6 +101,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 	afterEach(() => {
 		resetAutoRunRestartTrackingForTests();
 		useBatchStore.setState({ batchRunStates: {} });
+		useRestartPendingStore.getState().clear();
 		vi.restoreAllMocks();
 	});
 
@@ -128,5 +137,76 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			expect(screen.getByText('Restart and Resume Auto Run').closest('button')).not.toBeDisabled();
 		});
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
+
+	it('uses the updated idle wording for forward updates and disables Cancel once committed', async () => {
+		startResumableRun();
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		expect(screen.getByText('Restart When Idle')).toBeInTheDocument();
+		expect(screen.queryByText(/Wait Until/)).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByText('Restart When Idle'));
+		expect(
+			screen.getByText(
+				'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
+			)
+		).toBeInTheDocument();
+
+		const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+		expect(cancelBtn).not.toBeDisabled();
+
+		useRestartPendingStore.getState().markCommitted();
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+		});
+	});
+
+	it('keeps finish-only wording for rollbacks and records rollback downloadKind', async () => {
+		startResumableRun();
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		(window.maestro.updates.listRollbackTargets as any).mockResolvedValue({
+			currentVersion: '1.0.0',
+			releases: [],
+			releasesUrl: 'https://github.com/RunMaestro/Maestro/releases',
+		});
+
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+		statusCallback!({
+			status: 'downloaded',
+			kind: 'rollback',
+			tag: 'v0.9.0',
+			info: { version: '0.9.0' },
+		});
+		await waitFor(() => {
+			expect(screen.getByText(/Restart to Roll Back/)).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByText(/Restart to Roll Back/));
+		expect(screen.getByText('Restart App When Idle')).toBeInTheDocument();
+		fireEvent.click(screen.getByText('Restart App When Idle'));
+
+		expect(useRestartPendingStore.getState().downloadKind).toBe('rollback');
+		expect(
+			screen.getByText('Maestro will restart automatically once all agents and Auto Runs finish.')
+		).toBeInTheDocument();
+	});
+
+	it('hides deferred restart options in secondary windows', async () => {
+		mockIsLifecycleOwner = false;
+		startResumableRun();
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		expect(screen.queryByText('Restart When Idle')).not.toBeInTheDocument();
+		expect(screen.queryByText('Restart App When Idle')).not.toBeInTheDocument();
 	});
 });

@@ -55,6 +55,8 @@ const updates = {
 const canRelaunch = vi.fn();
 const relaunch = vi.fn();
 const quitSavePending = vi.fn();
+const cancelQuitSave = vi.fn();
+const clearRestartResume = vi.fn();
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
@@ -84,9 +86,12 @@ beforeEach(() => {
 	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
 	quitSavePending.mockReset();
+	cancelQuitSave.mockReset();
+	clearRestartResume.mockReset().mockResolvedValue(undefined);
 	Object.assign(window.maestro, {
 		updates,
-		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending },
+		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending, cancelQuitSave },
+		autorun: { ...window.maestro.autorun, clearRestartResume },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
@@ -334,6 +339,101 @@ describe('performDeferredRestart (relaunch)', () => {
 			ok: false,
 			stage: 'relaunch',
 			message: 'Not available in dev builds.',
+		});
+	});
+
+	it('aborts and clears saved Auto Runs when cancelled during Auto Run save', async () => {
+		let cancelled = false;
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			cancelled = true;
+			return 1;
+		});
+
+		const result = await performDeferredRestart(
+			'relaunch',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'cancelled' });
+		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('aborts, disarms save deadline, and clears Auto Runs when cancelled during session flush', async () => {
+		let cancelled = false;
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			cancelled = true;
+			return true;
+		});
+
+		const result = await performDeferredRestart(
+			'relaunch',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'cancelled' });
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('aborts relaunch and disarms save deadline when session persistence fails', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => false);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'save' });
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns busy and disarms save deadline when new work starts during session flush', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-b', name: 'Beta', state: 'busy' })],
+			});
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		});
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('waits for all Auto Runs when allowAutoRunResume is false (rollback)', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		const decision = await evaluateAutoUpdateRestart(NOW, { allowAutoRunResume: false });
+		expect(decision).toEqual({
+			action: 'wait',
+			reason: 'auto-run-not-resumable',
+			sessionIds: ['agent-a'],
 		});
 	});
 });
