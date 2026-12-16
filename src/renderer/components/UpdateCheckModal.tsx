@@ -36,9 +36,13 @@ import {
 	selectResumableAutoRunIds,
 } from '../services/autoRunRestartResume';
 import { ipcErrorMessage } from '../../shared/serializeError';
+import { generateId } from '../utils/ids';
 import { formatSize } from '../../shared/formatters';
-import { normalizeReleaseTag, type RollbackTargetsResult } from '../../shared/updateRollback';
-import { compareVersions } from '../../shared/pathUtils';
+import {
+	normalizeReleaseTag,
+	resolveUpdateDownloadKind,
+	type RollbackTargetsResult,
+} from '../../shared/updateRollback';
 
 interface Release {
 	tag_name: string;
@@ -86,9 +90,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	// status carries no version, so the modal's own request decides then.
 	const downloadedVersion = downloadStatus.info?.version;
 	const activeDownloadKind: DownloadKind = downloadedVersion
-		? compareVersions(downloadedVersion, __APP_VERSION__) < 0
-			? 'rollback'
-			: 'update'
+		? resolveUpdateDownloadKind(downloadedVersion, __APP_VERSION__)
 		: (downloadKind ?? 'update');
 	const activeDownloadTag =
 		downloadTag ?? (downloadedVersion ? normalizeReleaseTag(downloadedVersion) : null);
@@ -264,19 +266,24 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		}
 	};
 
-	const handleInstallUpdate = () => {
+	const handleInstallUpdate = async () => {
 		if (isAppActive) {
 			setShowBusyWarning(true);
 			return;
 		}
-		window.maestro.updates.install();
+		const installResult = await window.maestro.updates.install();
+		if (installResult && installResult.accepted === false) {
+			setDownloadError(installResult.error ?? 'Could not install update.');
+		}
 	};
 
 	const handleRestartNow = async () => {
+		let attemptId: string | undefined;
 		if (resumableCount > 0) {
+			attemptId = generateId();
 			setSavingAutoRuns(true);
 			try {
-				await saveAutoRunsForRestart('update');
+				await saveAutoRunsForRestart('update', { attemptId, committed: true });
 			} catch (error) {
 				// Restarting now would drop the runs the user was told would resume.
 				setSavingAutoRuns(false);
@@ -291,11 +298,18 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		}
 		setShowBusyWarning(false);
 		cancelRestart();
-		window.maestro.updates.install();
+		const installResult = await window.maestro.updates.install();
+		if (installResult && installResult.accepted === false) {
+			setSavingAutoRuns(false);
+			if (attemptId) {
+				await window.maestro.autorun.discardRestartResume?.(attemptId).catch(() => {});
+			}
+			setDownloadError(installResult.error ?? 'Could not install update.');
+		}
 	};
 
 	const handleRestartWhenIdle = () => {
-		if (!isLifecycleOwner) return;
+		if (!isLifecycleOwner || restartCommitted) return;
 		setShowBusyWarning(false);
 		requestRestart('update', { downloadKind: activeDownloadKind ?? 'update' });
 	};
@@ -496,7 +510,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							{isLifecycleOwner && (
 								<button
 									onClick={handleRestartWhenIdle}
-									disabled={savingAutoRuns}
+									disabled={savingAutoRuns || restartCommitted}
 									className="flex-1 flex items-center justify-center gap-1.5 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50"
 									style={{
 										borderColor: theme.colors.border,
@@ -515,7 +529,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						{isLifecycleOwner && (
 							<button
 								onClick={handleRestartWhenIdle}
-								className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90"
+								disabled={restartCommitted}
+								className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
 								style={{
 									backgroundColor: theme.colors.accent,
 									color: theme.colors.bgMain,

@@ -1012,6 +1012,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onToggleAutoRunExpanded,
 		onAutoRunResetTasks,
 		shortcuts,
+		restartMode,
+		restartCommitted,
+		isLifecycleOwner,
 	]);
 
 	// Session/agent/tab-dependent command groups. Memoized separately from
@@ -1533,9 +1536,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onDebugReleaseQueuedItem,
 		shortcuts,
 		tabShortcuts,
-		restartMode,
-		restartCommitted,
-		isLifecycleOwner,
 	]);
 
 	// Surface plugin-contributed palette entries (tier-0 macros + tier-1

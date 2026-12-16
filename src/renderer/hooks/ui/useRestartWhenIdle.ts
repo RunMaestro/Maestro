@@ -12,6 +12,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { ipcErrorMessage } from '../../../shared/serializeError';
+import { resolveUpdateDownloadKind } from '../../../shared/updateRollback';
 import { logger } from '../../utils/logger';
 import {
 	AUTO_UPDATE_EVALUATE_INTERVAL_MS,
@@ -75,14 +76,32 @@ export function useRestartWhenIdle(): void {
 			const { mode: activeMode, requestId: startRequestId } = useRestartPendingStore.getState();
 			if (!activeMode) return;
 
+			const isCurrentRequest = () => useRestartPendingStore.getState().requestId === startRequestId;
 			const isRestartCancelled = () =>
-				unmountedRef.current ||
-				useRestartPendingStore.getState().requestId !== startRequestId ||
-				!useRestartPendingStore.getState().mode;
+				unmountedRef.current || !isCurrentRequest() || !useRestartPendingStore.getState().mode;
 
 			evaluatingRef.current = true;
 			try {
-				const decision = await evaluateAutoUpdateRestart(undefined, { allowAutoRunResume });
+				// For update restarts, derive whether the downloaded target is a forward
+				// update or a rollback from the actual updater status so a rollback
+				// started outside UpdateCheckModal (e.g. CLI) never gets save-and-resume.
+				let effectiveAllowAutoRunResume = allowAutoRunResume;
+				if (activeMode === 'update' && effectiveAllowAutoRunResume) {
+					try {
+						const status = await window.maestro.updates.getStatus?.();
+						if (status) {
+							effectiveAllowAutoRunResume =
+								resolveUpdateDownloadKind(status.info?.version, __APP_VERSION__) === 'update';
+						}
+					} catch {
+						effectiveAllowAutoRunResume = false;
+					}
+				}
+				if (disposed || isRestartCancelled()) return;
+
+				const decision = await evaluateAutoUpdateRestart(undefined, {
+					allowAutoRunResume: effectiveAllowAutoRunResume,
+				});
 				if (disposed || isRestartCancelled()) return;
 				if (decision.action === 'wait') {
 					logger.debug('[RestartWhenIdle] Waiting to restart', undefined, decision);
@@ -90,20 +109,21 @@ export function useRestartWhenIdle(): void {
 				}
 				restartingRef.current = true;
 				const result = await performDeferredRestart(activeMode, decision, {
-					allowAutoRunResume,
+					allowAutoRunResume: effectiveAllowAutoRunResume,
 					isCancelled: isRestartCancelled,
 					onCommit: markCommitted,
 				});
 				if (result.ok) {
-					clear();
+					if (isCurrentRequest()) clear();
 					return;
 				}
 				if (result.stage === 'cancelled' || result.stage === 'busy') {
 					restartingRef.current = false;
 					return;
 				}
-				clear();
 				restartingRef.current = false;
+				if (!isCurrentRequest()) return;
+				clear();
 				notifyToast({
 					type: 'error',
 					title: 'Restart Canceled',
@@ -112,15 +132,18 @@ export function useRestartWhenIdle(): void {
 							? `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`
 							: result.stage === 'flush'
 								? `Could not save sessions before restarting: ${ipcErrorMessage(result.error)}`
-								: result.message,
+								: result.stage === 'checkpoint'
+									? `Could not update Auto Run restart checkpoints: ${ipcErrorMessage(result.error)}`
+									: result.message,
 					dismissible: true,
 				});
 			} catch (error) {
-				clear();
 				restartingRef.current = false;
 				logger.error('[RestartWhenIdle] Evaluation failed', undefined, {
 					error: String(error),
 				});
+				if (!isCurrentRequest()) return;
+				clear();
 				notifyToast({
 					type: 'error',
 					title: 'Restart Canceled',

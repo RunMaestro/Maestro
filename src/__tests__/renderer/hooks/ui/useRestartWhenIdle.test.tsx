@@ -48,11 +48,15 @@ function taskRun(
 
 const updates = {
 	install: vi.fn(),
+	getStatus: vi.fn(),
 };
 const canRelaunch = vi.fn();
 const relaunch = vi.fn();
 const cancelQuitSave = vi.fn();
-const clearRestartResume = vi.fn();
+const commitRestartResume = vi.fn();
+const discardRestartResume = vi.fn();
+const getActiveProcesses = vi.fn();
+(globalThis as { __APP_VERSION__?: string }).__APP_VERSION__ = '1.1.0';
 
 beforeEach(() => {
 	mockIsLifecycleOwner = true;
@@ -74,15 +78,22 @@ beforeEach(() => {
 		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
 	});
 	useNotificationStore.setState({ toasts: [] });
-	updates.install.mockReset().mockResolvedValue(undefined);
+	updates.install.mockReset().mockResolvedValue({ accepted: true });
+	updates.getStatus.mockReset().mockResolvedValue({
+		status: 'downloaded',
+		info: { version: '1.2.0' },
+	});
 	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
 	cancelQuitSave.mockReset();
-	clearRestartResume.mockReset().mockResolvedValue(undefined);
+	commitRestartResume.mockReset().mockResolvedValue(undefined);
+	discardRestartResume.mockReset().mockResolvedValue(undefined);
+	getActiveProcesses.mockReset().mockResolvedValue([]);
 	Object.assign(window.maestro, {
 		updates,
 		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending: vi.fn(), cancelQuitSave },
-		autorun: { ...window.maestro.autorun, clearRestartResume },
+		autorun: { ...window.maestro.autorun, commitRestartResume, discardRestartResume },
+		process: { ...window.maestro.process, getActiveProcesses },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 });
@@ -345,5 +356,51 @@ describe('useRestartWhenIdle', () => {
 		});
 		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
 		expect(cancelQuitSave).not.toHaveBeenCalled();
+	});
+
+	it('does not clear or toast over a newer request when an older attempt fails', async () => {
+		let resolveCheck!: (res: { success: boolean; error?: string }) => void;
+		canRelaunch.mockImplementationOnce(
+			() =>
+				new Promise<{ success: boolean; error?: string }>((resolve) => {
+					resolveCheck = resolve;
+				})
+		);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(resolveCheck).toBeDefined());
+
+		// A newer request replaces the first while canRelaunch is in flight.
+		act(() => {
+			useSessionStore.setState({ sessions: [createMockSession({ id: 'a', state: 'busy' })] });
+			useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'update' });
+			resolveCheck({ success: false, error: 'stale failure' });
+		});
+		await act(async () => {});
+
+		expect(useRestartPendingStore.getState().mode).toBe('update');
+		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+	});
+
+	it('waits for all Auto Runs when a CLI rollback is downloaded even if store armed update', async () => {
+		updates.getStatus.mockResolvedValue({
+			status: 'downloaded',
+			info: { version: '1.0.0' },
+		});
+		trackAutoRunLaunch('a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { a: taskRun(4, 100) } });
+		useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'update' });
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(updates.install).not.toHaveBeenCalled();
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+
+		act(() => {
+			useBatchStore.setState({ batchRunStates: {} });
+		});
+		rerender();
+		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
 	});
 });

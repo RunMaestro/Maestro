@@ -209,4 +209,20 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(screen.queryByText('Restart When Idle')).not.toBeInTheDocument();
 		expect(screen.queryByText('Restart App When Idle')).not.toBeInTheDocument();
 	});
+
+	it('ignores requestRestart while committed and disables Restart When Idle in the dialog', async () => {
+		useRestartPendingStore.getState().requestRestart('relaunch');
+		useRestartPendingStore.getState().markCommitted();
+
+		// Store rejects replacement while committed.
+		useRestartPendingStore.getState().requestRestart('update');
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+		expect(useRestartPendingStore.getState().committed).toBe(true);
+
+		startResumableRun();
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		expect(screen.getByText('Restart When Idle').closest('button')).toBeDisabled();
+	});
 });

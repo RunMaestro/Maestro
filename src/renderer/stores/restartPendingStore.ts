@@ -14,9 +14,10 @@
  */
 
 import { create } from 'zustand';
+import type { UpdateDownloadKind } from '../../shared/updateRollback';
 
 export type RestartPendingMode = 'update' | 'relaunch';
-export type DownloadKind = 'update' | 'rollback';
+export type DownloadKind = UpdateDownloadKind;
 
 interface RestartPendingState {
 	/** Active deferred restart mode, or null when nothing is pending. */
@@ -46,12 +47,16 @@ export const useRestartPendingStore = create<RestartPendingState>((set) => ({
 	committed: false,
 	requestId: 0,
 	requestRestart: (mode, options) =>
-		set((s) => ({
-			mode,
-			downloadKind: mode === 'update' ? (options?.downloadKind ?? 'update') : null,
-			committed: false,
-			requestId: s.requestId + 1,
-		})),
+		set((s) =>
+			s.committed
+				? s
+				: {
+						mode,
+						downloadKind: mode === 'update' ? (options?.downloadKind ?? 'update') : null,
+						committed: false,
+						requestId: s.requestId + 1,
+					}
+		),
 	markCommitted: () => set({ committed: true }),
 	cancel: () =>
 		set((s) =>
