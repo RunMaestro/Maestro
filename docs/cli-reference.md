@@ -2083,6 +2083,14 @@ Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same
 | `--clear`             | Forget the named tunnel and go back to quick tunnels                              | -       |
 | `--json`              | Output as JSON (for scripting)                                                    | -       |
 
+## `maestro-cli live stable-link [action]`
+
+One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli encore`
 
 List and toggle experimental Encore features

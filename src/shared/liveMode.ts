@@ -1,3 +1,5 @@
+import type { StableLinkSummary } from './stableLink';
+
 /**
  * Live Mode state as main reports it: to `maestro-cli live status`, and to
  * every window through the `live:stateChanged` push.
@@ -18,6 +20,11 @@ export interface LiveModeState {
 	 * Control uses a quick tunnel. Optional so older pushes still parse.
 	 */
 	namedTunnel?: NamedTunnelSummary | null;
+	/**
+	 * The fixed link through runmaestro.ai, or null while it is off. Optional so
+	 * older pushes still parse.
+	 */
+	stableLink?: StableLinkSummary | null;
 }
 
 // ============================================================================

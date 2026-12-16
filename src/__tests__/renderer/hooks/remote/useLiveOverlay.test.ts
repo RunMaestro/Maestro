@@ -234,4 +234,92 @@ describe('useLiveOverlay', () => {
 			expect(result.current.tunnelStatus).toBe('off');
 		});
 	});
+
+	describe('stable link', () => {
+		const originalMaestro = (window as any).maestro;
+		const LINK = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+		};
+		let emit: ((state: any) => void) | null = null;
+		const getStableLink = vi.fn();
+		const setStableLink = vi.fn();
+
+		beforeEach(() => {
+			emit = null;
+			getStableLink.mockReset();
+			setStableLink.mockReset();
+			getStableLink.mockResolvedValue(LINK);
+			(window as any).maestro = {
+				...originalMaestro,
+				live: {
+					onStateChanged: vi.fn((handler: (state: any) => void) => {
+						emit = handler;
+						return vi.fn();
+					}),
+				},
+				tunnel: {
+					getStatus: vi.fn().mockResolvedValue({ isRunning: false, url: null, error: null }),
+					isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
+					getNamedTunnel: vi.fn().mockResolvedValue(null),
+					getStableLink,
+					setStableLink,
+				},
+			};
+		});
+
+		afterEach(() => {
+			(window as any).maestro = originalMaestro;
+		});
+
+		it('reads the stable link when the panel opens', async () => {
+			const { result } = renderHook(() => useLiveOverlay(true));
+			expect(getStableLink).not.toHaveBeenCalled();
+
+			await act(async () => {
+				result.current.setLiveOverlayOpen(true);
+			});
+
+			expect(result.current.stableLink).toEqual(LINK);
+		});
+
+		it('follows the stable link main pushes, and keeps it when a push omits it', () => {
+			const { result } = renderHook(() => useLiveOverlay(true));
+			const tunnel = { isRunning: false, url: null, error: null };
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: LINK }));
+			expect(result.current.stableLink).toEqual(LINK);
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel }));
+			expect(result.current.stableLink).toEqual(LINK);
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: null }));
+			expect(result.current.stableLink).toBeNull();
+		});
+
+		it('changeStableLink applies the result and returns any error', async () => {
+			setStableLink.mockResolvedValueOnce({ success: true, stableLink: LINK });
+			setStableLink.mockResolvedValueOnce({
+				success: false,
+				error: 'Could not reach runmaestro.ai',
+				stableLink: LINK,
+			});
+			const { result } = renderHook(() => useLiveOverlay(true));
+
+			let error: string | null = 'unset';
+			await act(async () => {
+				error = await result.current.changeStableLink('on');
+			});
+			expect(setStableLink).toHaveBeenCalledWith('on');
+			expect(error).toBeNull();
+			expect(result.current.stableLink).toEqual(LINK);
+
+			await act(async () => {
+				error = await result.current.changeStableLink('off');
+			});
+			expect(error).toBe('Could not reach runmaestro.ai');
+		});
+	});
 });

@@ -15,6 +15,11 @@ import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveCliPath } from '../utils/parse';
 import type { LiveModeState, NamedTunnelSummary } from '../../shared/liveMode';
+import {
+	describeStableLinkBlocker,
+	isStableLinkAction,
+	type StableLinkSummary,
+} from '../../shared/stableLink';
 
 /** How long to wait for the server swap before giving up. */
 const SWAP_TIMEOUT_MS = 20_000;
@@ -106,6 +111,7 @@ function toJson(status: LiveStatusResult): Record<string, unknown> {
 			error: status.tunnel?.error ?? null,
 		},
 		namedTunnel: status.namedTunnel ?? null,
+		stableLink: status.stableLink ?? null,
 		...(status.cloudflaredInstalled === undefined
 			? {}
 			: { cloudflaredInstalled: status.cloudflaredInstalled }),
@@ -130,6 +136,11 @@ function printStatus(status: LiveStatusResult, options: LiveOptions, headline?: 
 	}
 	if (status.namedTunnel) {
 		console.log(`  Named tunnel: ${describeNamedTunnel(status.namedTunnel)}`);
+	}
+	if (status.stableLink) {
+		console.log(
+			`  Stable link: ${status.stableLink.url ?? 'on (turn the web interface on to see it)'}`
+		);
 	}
 	if (status.cloudflaredInstalled === false) {
 		console.log('  cloudflared is not installed, so the tunnel is unavailable.');
@@ -324,6 +335,85 @@ export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promis
 			options,
 			config ? 'Named tunnel saved' : 'Named tunnel removed; Remote Control uses a quick tunnel'
 		);
+	} catch (error) {
+		failCommand(errorMessage(error), options.json);
+	}
+}
+
+interface StableLinkResult {
+	success: boolean;
+	error?: string;
+	stableLink: StableLinkSummary | null;
+}
+
+function printStableLink(result: StableLinkResult, options: LiveOptions, headline?: string): void {
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, stableLink: result.stableLink }));
+		return;
+	}
+	if (headline && !isQuiet()) console.log(formatSuccess(headline));
+	const summary = result.stableLink;
+	if (!summary) {
+		console.log(
+			'Stable link: off. Run `maestro-cli live stable-link on` to get one fixed address.'
+		);
+		return;
+	}
+	console.log(`Stable link: ${summary.url ?? 'on (turn the web interface on to see the link)'}`);
+	const blocker = describeStableLinkBlocker(summary.blocker);
+	if (blocker) console.log(`  ${blocker}`);
+	const last = summary.lastPublish;
+	if (last) {
+		const where = last.origin ?? 'offline';
+		console.log(
+			last.ok
+				? `  runmaestro.ai forwards to: ${where}`
+				: `  Last update to runmaestro.ai failed: ${last.error ?? 'unknown error'}`
+		);
+	} else {
+		console.log('  runmaestro.ai is updated when the tunnel next connects.');
+	}
+	console.log('  Anyone with this link can control Maestro. Share it like a password.');
+}
+
+/**
+ * `maestro-cli live stable-link [on|off|rotate]` - one fixed Remote Control
+ * address through runmaestro.ai. No action reads the current state. Mirrors the
+ * LIVE panel's "Stable link" toggle and its "New link" button.
+ */
+export async function liveStableLink(
+	action: string | undefined,
+	options: LiveOptions
+): Promise<void> {
+	try {
+		if (action === undefined) {
+			const result = await sendSimpleCommand<StableLinkResult>(
+				{ type: 'live_stable_link_get' },
+				'live_stable_link_get_result'
+			);
+			if (!result.success) throw new Error(result.error || 'Failed to read the stable link');
+			printStableLink(result, options);
+			return;
+		}
+		const normalized = action.trim().toLowerCase();
+		if (!isStableLinkAction(normalized)) {
+			throw new Error(`Expected "on", "off", or "rotate", got "${action}".`);
+		}
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<StableLinkResult>(
+				{ type: 'live_stable_link_set', action: normalized },
+				'live_stable_link_set_result',
+				TUNNEL_TIMEOUT_MS
+			)
+		);
+		if (!result.success) throw new Error(result.error || 'Failed to change the stable link');
+		const headline =
+			normalized === 'off'
+				? 'Stable link is off; runmaestro.ai forgot it'
+				: normalized === 'rotate'
+					? 'New stable link made; the old one no longer works'
+					: 'Stable link is on';
+		printStableLink(result, options, headline);
 	} catch (error) {
 		failCommand(errorMessage(error), options.json);
 	}

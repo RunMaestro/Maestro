@@ -56,6 +56,8 @@ function createDefaultProps(overrides: Partial<Parameters<typeof LiveOverlayPane
 		restartTunnel: vi.fn(),
 		namedTunnel: null,
 		saveNamedTunnel: vi.fn().mockResolvedValue(null),
+		stableLink: null,
+		changeStableLink: vi.fn().mockResolvedValue(null),
 		...overrides,
 	};
 }
@@ -292,7 +294,9 @@ describe('LiveOverlayPanel', () => {
 			expect(screen.getByText(/a new address every start/)).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: 'Use your own domain' })).toBeInTheDocument();
 			expect(
-				screen.getByText(/The remote URL still changes unless you use your own domain/)
+				screen.getByText(
+					/The remote URL still changes unless you turn on Stable Link or use your own domain/
+				)
 			).toBeInTheDocument();
 		});
 
@@ -370,6 +374,64 @@ describe('LiveOverlayPanel', () => {
 		it('is hidden while cloudflared is not installed', () => {
 			render(<LiveOverlayPanel {...createDefaultProps({ cloudflaredInstalled: false })} />);
 			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+		});
+	});
+
+	describe('stable link', () => {
+		it('offers the stable link, off, while Remote Control uses a quick tunnel', () => {
+			const changeStableLink = vi.fn().mockResolvedValue(null);
+			render(<LiveOverlayPanel {...createDefaultProps({ changeStableLink })} />);
+
+			const toggle = screen.getByRole('switch', { name: 'Stable Link' });
+			expect(toggle).toHaveAttribute('aria-checked', 'false');
+			expect(screen.getByText(/never sees your access key/)).toBeInTheDocument();
+
+			fireEvent.click(toggle);
+			expect(changeStableLink).toHaveBeenCalledWith('on');
+		});
+
+		it('is hidden when your own domain already gives a fixed address', () => {
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						namedTunnel: {
+							hostname: 'maestro.example.com',
+							kind: 'name',
+							name: 'maestro',
+							service: null,
+						},
+					})}
+				/>
+			);
+			expect(screen.queryByRole('switch', { name: 'Stable Link' })).not.toBeInTheDocument();
+		});
+
+		it('keeps the remote QR on the tunnel URL for a named tunnel, even with a stable link saved', () => {
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						activeUrlTab: 'remote',
+						tunnelStatus: 'connected',
+						tunnelUrl: 'https://maestro.example.com/tok',
+						namedTunnel: {
+							hostname: 'maestro.example.com',
+							kind: 'name',
+							name: 'maestro',
+							service: null,
+						},
+						stableLink: {
+							url: 'https://runmaestro.ai/r/slug#tok',
+							slug: 'slug',
+							blocker: 'named-tunnel',
+							lastPublish: null,
+						},
+					})}
+				/>
+			);
+			expect(screen.getByTestId('qr-code')).toHaveAttribute(
+				'data-value',
+				'https://maestro.example.com/tok'
+			);
 		});
 	});
 
@@ -668,6 +730,28 @@ describe('LiveOverlayPanel', () => {
 			fireEvent.click(screen.getByTitle('Copy URL'));
 			expect(safeClipboardWrite).toHaveBeenCalledWith('https://tunnel.example.com');
 			expect(setCopyFlash).toHaveBeenCalledWith('Remote URL copied!');
+		});
+
+		it('shows, copies, and encodes the stable link as the Remote URL when it is on', async () => {
+			const { safeClipboardWrite } = await import('../../../../renderer/utils/clipboard');
+			const setCopyFlash = vi.fn();
+			const url = 'https://runmaestro.ai/r/slug#tok';
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						activeUrlTab: 'remote',
+						tunnelUrl: 'https://abc.trycloudflare.com/tok',
+						tunnelStatus: 'connected',
+						setCopyFlash,
+						stableLink: { url, slug: 'slug', blocker: null, lastPublish: null },
+					})}
+				/>
+			);
+
+			expect(screen.getByTestId('qr-code')).toHaveAttribute('data-value', url);
+			fireEvent.click(screen.getByTitle('Copy URL'));
+			expect(safeClipboardWrite).toHaveBeenCalledWith(url);
+			expect(setCopyFlash).toHaveBeenCalledWith('Stable link copied!');
 		});
 
 		it('opens local URL in browser on Open button click', () => {

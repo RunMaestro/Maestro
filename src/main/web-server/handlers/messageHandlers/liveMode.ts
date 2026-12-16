@@ -2,7 +2,8 @@
  * Live Mode WebSocket message handlers: `maestro-cli live`.
  *
  * Handles: live_status, live_start, live_stop, live_tunnel_start,
- * live_tunnel_stop, live_tunnel_config_get, live_tunnel_config_set. Every one calls the Live Mode service the LIVE panel's IPC
+ * live_tunnel_stop, live_tunnel_config_get, live_tunnel_config_set,
+ * live_stable_link_get, live_stable_link_set. Every one calls the Live Mode service the LIVE panel's IPC
  * handlers call, so the CLI and the panel cannot drift. CLI sockets only.
  *
  * Turning Live on or off REPLACES the server this socket is connected to (the
@@ -19,6 +20,8 @@ import {
 	getLiveModeState,
 	getNamedTunnelSummary,
 	setNamedTunnel,
+	getStableLinkSummary,
+	setStableLink,
 	isLiveModeOn,
 	startLiveServer,
 	startTunnel,
@@ -279,6 +282,54 @@ export async function handleLiveTunnelConfigSet(
 	} catch (error) {
 		ctx.send(client, {
 			type: 'live_tunnel_config_set_result',
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+			requestId: message.requestId,
+		});
+	}
+}
+
+/** live_stable_link_get - the stable link through runmaestro.ai (never its write key). */
+export function handleLiveStableLinkGet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const deps = requireDeps(ctx, client, message, 'live_stable_link_get_result');
+	if (!deps) return;
+	ctx.send(client, {
+		type: 'live_stable_link_get_result',
+		success: true,
+		stableLink: getStableLinkSummary(deps.getWebServer(), deps),
+		requestId: message.requestId,
+	});
+}
+
+/** live_stable_link_set - turn the stable link on, off, or replace it (`action`). */
+export async function handleLiveStableLinkSet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	const deps = requireDeps(ctx, client, message, 'live_stable_link_set_result');
+	if (!deps) return;
+	const action = (message as { action?: unknown }).action;
+	try {
+		// setStableLink validates the action and answers an unknown one with an error.
+		const result = await setStableLink(
+			action as Parameters<typeof setStableLink>[0],
+			deps.getWebServer(),
+			undefined,
+			deps
+		);
+		ctx.send(client, {
+			type: 'live_stable_link_set_result',
+			...result,
+			requestId: message.requestId,
+		});
+	} catch (error) {
+		ctx.send(client, {
+			type: 'live_stable_link_set_result',
 			success: false,
 			error: error instanceof Error ? error.message : String(error),
 			requestId: message.requestId,

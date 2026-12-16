@@ -82,6 +82,8 @@ import {
 	handleLiveTunnelStop,
 	handleLiveTunnelConfigGet,
 	handleLiveTunnelConfigSet,
+	handleLiveStableLinkGet,
+	handleLiveStableLinkSet,
 } from './liveMode';
 import {
 	handleSupportPackageCreate,
@@ -817,6 +819,14 @@ export class WebSocketMessageHandler {
 
 			case 'live_tunnel_config_set':
 				void handleLiveTunnelConfigSet(this.ctx, client, message);
+				break;
+
+			case 'live_stable_link_get':
+				handleLiveStableLinkGet(this.ctx, client, message);
+				break;
+
+			case 'live_stable_link_set':
+				void handleLiveStableLinkSet(this.ctx, client, message);
 				break;
 
 			case 'support_package_create':

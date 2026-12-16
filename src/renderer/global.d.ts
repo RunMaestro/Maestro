@@ -2303,6 +2303,12 @@ interface MaestroAPI {
 			namedTunnel: import('../shared/liveMode').NamedTunnelSummary | null;
 			tunnel?: { success: boolean; url?: string; error?: string };
 		}>;
+		getStableLink: () => Promise<import('../shared/stableLink').StableLinkSummary | null>;
+		setStableLink: (action: import('../shared/stableLink').StableLinkAction) => Promise<{
+			success: boolean;
+			error?: string;
+			stableLink: import('../shared/stableLink').StableLinkSummary | null;
+		}>;
 	};
 	sshRemote: {
 		saveConfig: (config: {

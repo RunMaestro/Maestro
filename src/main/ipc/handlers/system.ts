@@ -35,7 +35,10 @@ import {
 	getTunnelState,
 	getNamedTunnelSummary,
 	setNamedTunnel,
+	getStableLinkSummary,
+	setStableLink,
 } from '../../web-server/live-mode';
+import type { StableLinkAction } from '../../../shared/stableLink';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
 import { MaestroSettings } from './persistence';
@@ -482,6 +485,14 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		'tunnel:setNamedTunnel',
 		async (_event, input: { hostname: string; tunnel: string } | null) =>
 			setNamedTunnel(input, getWebServer(), tunnelManager)
+	);
+
+	// The stable link through runmaestro.ai. Shared with `maestro-cli live
+	// stable-link`. The read never returns the write key.
+	ipcMain.handle('tunnel:getStableLink', async () => getStableLinkSummary(getWebServer()));
+
+	ipcMain.handle('tunnel:setStableLink', async (_event, action: StableLinkAction) =>
+		setStableLink(action, getWebServer(), tunnelManager)
 	);
 
 	// ============ DevTools Handlers ============

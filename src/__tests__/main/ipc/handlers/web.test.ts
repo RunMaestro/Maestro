@@ -524,6 +524,7 @@ describe('web handlers', () => {
 				url: 'http://localhost:8080',
 				tunnel: { isRunning: false, url: null, error: null },
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 
@@ -888,6 +889,7 @@ describe('web handlers', () => {
 				url: null,
 				tunnel: { isRunning: false, url: null, error: null },
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 

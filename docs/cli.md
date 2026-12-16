@@ -1260,6 +1260,10 @@ maestro-cli live tunnel off
 # Show the current state, URLs, and whether cloudflared is installed
 maestro-cli live status --json
 
+# Keep one remote URL for free, with no account: the stable link through runmaestro.ai
+maestro-cli live stable-link on
+maestro-cli live stable-link rotate
+
 # Keep one remote URL: run your own Cloudflare tunnel instead of a quick tunnel
 maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
 maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
@@ -1269,7 +1273,7 @@ maestro-cli live tunnel-config --clear
 maestro-cli live off
 ```
 
-The tunnel needs `cloudflared` on your PATH (macOS: `brew install cloudflared`). A quick tunnel gets a new `*.trycloudflare.com` address each start; `live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). `live on` gives the web interface a new URL token each time unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart. `live on` and `live off` restart the server that `maestro-cli` talks to, so each waits a moment for the app to come back before it reports.
+The tunnel needs `cloudflared` on your PATH (macOS: `brew install cloudflared`). A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai (see [A Stable Link](./remote-control#a-stable-link-free-no-account)), and `live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). `live on` gives the web interface a new URL token each time unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart. `live on` and `live off` restart the server that `maestro-cli` talks to, so each waits a moment for the app to come back before it reports.
 
 ### Custom Theme Palette
 

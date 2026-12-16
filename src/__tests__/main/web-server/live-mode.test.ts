@@ -36,6 +36,11 @@ vi.mock('../../../main/web-server/auth/cli-secret', () => ({
 	getCliSecret: vi.fn(() => 'secret'),
 }));
 
+// The stable link talks to runmaestro.ai; never let a test reach the network.
+vi.mock('../../../main/utils/fetchWithTimeout', () => ({
+	fetchWithTimeout: vi.fn(async () => ({ ok: true, status: 200 })),
+}));
+
 import {
 	turnLiveModeOff,
 	startTunnel,
@@ -52,11 +57,18 @@ import {
 	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
 	setNamedTunnel,
 	getNamedTunnelSummary,
+	setStableLink,
+	getStableLinkSummary,
 	resetRemoteControlRestoreForTests,
 	type LiveModeDependencies,
 	type TunnelManagerLike,
 } from '../../../main/web-server/live-mode';
 import { tunnelManager } from '../../../main/tunnel-manager';
+import { fetchWithTimeout } from '../../../main/utils/fetchWithTimeout';
+import {
+	REMOTE_CONTROL_STABLE_LINK_KEY,
+	resetStableLinkForTests,
+} from '../../../main/web-server/stable-link';
 import { BrowserWindow } from 'electron';
 
 // Registered once, when live-mode loads. Read it before beforeEach clears mock calls.
@@ -234,6 +246,7 @@ describe('Live Mode service', () => {
 					error: null,
 				},
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 	});
@@ -777,5 +790,193 @@ describe('Live Mode service', () => {
 		expect(isLiveModeOn(makeServer({ isActive: vi.fn(() => false) }) as never)).toBe(false);
 		expect(isLiveModeOn(makeServer({ isLanAccessible: vi.fn(() => false) }) as never)).toBe(false);
 		expect(isLiveModeOn(makeServer() as never)).toBe(true);
+	});
+});
+
+describe('stable link (one fixed address through runmaestro.ai)', () => {
+	const SLUG = '3f2a9c1e-7b4d-4e8f-9a6b-1c2d3e4f5a6b-AbCdEfGhIjKlMnOpQrStUvWx';
+	const KEY = 'k'.repeat(43);
+	const fetchMock = vi.mocked(fetchWithTimeout);
+
+	function liveServer() {
+		return makeServer({ getSecurityToken: vi.fn(() => 'tok') });
+	}
+
+	function makeSettings(values: Record<string, unknown> = { persistentWebLink: true }) {
+		return {
+			get: vi.fn((key: string, fallback?: unknown) => values[key] ?? fallback),
+			set: vi.fn(),
+		};
+	}
+
+	function makeDeps(store: ReturnType<typeof makeMachineStore>, settings = makeSettings()) {
+		return { settingsStore: settings, machineLocalStore: store } as never;
+	}
+
+	function bodies() {
+		return fetchMock.mock.calls.map(([url, init]) => ({
+			url,
+			method: init?.method,
+			body: JSON.parse(String(init?.body)),
+		}));
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		resetStableLinkForTests();
+		fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+	});
+
+	it('reports nothing while the stable link is off', () => {
+		expect(getStableLinkSummary(liveServer() as never, makeDeps(makeMachineStore()))).toBeNull();
+	});
+
+	it('builds the link with the access token in the fragment, and no write key', () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		const summary = getStableLinkSummary(liveServer() as never, makeDeps(store));
+
+		expect(summary).toEqual({
+			url: `https://runmaestro.ai/r/${SLUG}#tok`,
+			slug: SLUG,
+			blocker: null,
+			lastPublish: null,
+		});
+		expect(JSON.stringify(summary)).not.toContain(KEY);
+	});
+
+	it('uses the saved token while Live is off, and warns when the link will not survive a restart', () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+		const token = '7d7f7162-614c-43e2-bb8a-8a8123c2f56a';
+
+		const persistent = getStableLinkSummary(
+			null,
+			makeDeps(store, makeSettings({ persistentWebLink: true, webAuthToken: token }))
+		);
+		expect(persistent?.url).toBe(`https://runmaestro.ai/r/${SLUG}#${token}`);
+
+		const ephemeral = getStableLinkSummary(
+			null,
+			makeDeps(store, makeSettings({ persistentWebLink: false }))
+		);
+		expect(ephemeral).toMatchObject({ url: null, blocker: 'persistent-link-off' });
+	});
+
+	it('flags a named tunnel, which already has a fixed address', () => {
+		const store = makeMachineStore({
+			[REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY },
+			remoteControlNamedTunnel: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+		});
+		expect(getStableLinkSummary(liveServer() as never, makeDeps(store))?.blocker).toBe(
+			'named-tunnel'
+		);
+	});
+
+	it('turns on: saves a new identity on this machine and publishes the running tunnel', async () => {
+		const store = makeMachineStore();
+		const tunnel = makeTunnel();
+		tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://brave-fox.trycloudflare.com',
+			error: null,
+		} as never);
+
+		const result = await setStableLink('on', liveServer() as never, tunnel, makeDeps(store));
+
+		expect(result.success).toBe(true);
+		const saved = store.set.mock.calls.find(
+			([key]) => key === REMOTE_CONTROL_STABLE_LINK_KEY
+		)?.[1] as { slug: string; key: string };
+		expect(saved.slug).toMatch(/^[0-9a-f-]{36}-[A-Za-z0-9]{24}$/);
+		expect(result.stableLink?.url).toBe(`https://runmaestro.ai/r/${saved.slug}#tok`);
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		expect(bodies()[0]).toEqual({
+			url: `https://runmaestro.ai/api/relay/${saved.slug}`,
+			method: 'PUT',
+			body: { key: saved.key, origin: 'https://brave-fox.trycloudflare.com' },
+		});
+	});
+
+	it('turning on again keeps the same link', async () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		const result = await setStableLink('on', liveServer() as never, makeTunnel(), makeDeps(store));
+
+		expect(result.stableLink?.slug).toBe(SLUG);
+		expect(store.set).not.toHaveBeenCalled();
+	});
+
+	it('turns off: runmaestro.ai forgets the link before this machine does', async () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		const result = await setStableLink('off', liveServer() as never, makeTunnel(), makeDeps(store));
+
+		expect(bodies()).toEqual([
+			{ url: `https://runmaestro.ai/api/relay/${SLUG}`, method: 'DELETE', body: { key: KEY } },
+		]);
+		expect(store.set).toHaveBeenCalledWith(REMOTE_CONTROL_STABLE_LINK_KEY, null);
+		expect(result).toEqual({ success: true, stableLink: null });
+	});
+
+	it('keeps the link and says so when runmaestro.ai cannot be reached to remove it', async () => {
+		fetchMock.mockRejectedValueOnce(new Error('offline'));
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		const result = await setStableLink('off', liveServer() as never, makeTunnel(), makeDeps(store));
+
+		expect(result.success).toBe(false);
+		expect(result.error).toMatch(/still works/);
+		expect(store.set).not.toHaveBeenCalled();
+		expect(result.stableLink?.slug).toBe(SLUG);
+	});
+
+	it('rotates: removes the old link and makes a new one', async () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		const result = await setStableLink(
+			'rotate',
+			liveServer() as never,
+			makeTunnel(),
+			makeDeps(store)
+		);
+
+		expect(bodies()[0]).toMatchObject({ method: 'DELETE', body: { key: KEY } });
+		expect(result.success).toBe(true);
+		expect(result.stableLink?.slug).not.toBe(SLUG);
+	});
+
+	it('refuses an unknown action', async () => {
+		const result = await setStableLink(
+			'delete' as never,
+			liveServer() as never,
+			makeTunnel(),
+			makeDeps(makeMachineStore())
+		);
+		expect(result).toMatchObject({ success: false, error: expect.stringMatching(/Unknown/) });
+	});
+
+	it('tells the relay this Maestro is offline when the tunnel stops', async () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+
+		await stopTunnel(liveServer() as never, makeTunnel(), store);
+
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		expect(bodies()[0]).toMatchObject({ method: 'PUT', body: { key: KEY, origin: null } });
+	});
+
+	it('publishes each new quick-tunnel origin, reconnects included', async () => {
+		const store = makeMachineStore({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+		configureLiveMode({
+			getWebServer: () => liveServer(),
+			setWebServer: vi.fn(),
+			createWebServer: vi.fn(),
+			settingsStore: makeSettings(),
+			machineLocalStore: store,
+		} as unknown as LiveModeDependencies);
+
+		onTunnelEstablished('https://second-try.trycloudflare.com');
+
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		expect(bodies()[0].body).toEqual({ key: KEY, origin: 'https://second-try.trycloudflare.com' });
 	});
 });

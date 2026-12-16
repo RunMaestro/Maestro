@@ -23,6 +23,8 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 	turnLiveModeOff: vi.fn(),
 	getNamedTunnelSummary: vi.fn(),
 	setNamedTunnel: vi.fn(),
+	getStableLinkSummary: vi.fn(),
+	setStableLink: vi.fn(),
 }));
 
 import {
@@ -33,6 +35,8 @@ import {
 	handleLiveTunnelStop,
 	handleLiveTunnelConfigGet,
 	handleLiveTunnelConfigSet,
+	handleLiveStableLinkGet,
+	handleLiveStableLinkSet,
 } from '../../../../main/web-server/handlers/messageHandlers/liveMode';
 import {
 	getLiveModeDependencies,
@@ -44,6 +48,8 @@ import {
 	turnLiveModeOff,
 	getNamedTunnelSummary,
 	setNamedTunnel,
+	getStableLinkSummary,
+	setStableLink,
 } from '../../../../main/web-server/live-mode';
 
 const STATE = {
@@ -106,6 +112,8 @@ describe('live_* WebSocket handlers', () => {
 		['live_tunnel_stop', handleLiveTunnelStop],
 		['live_tunnel_config_get', handleLiveTunnelConfigGet],
 		['live_tunnel_config_set', handleLiveTunnelConfigSet],
+		['live_stable_link_get', handleLiveStableLinkGet],
+		['live_stable_link_set', handleLiveStableLinkSet],
 	] as const)('%s refuses a browser client (LAN or tunnel)', async (type, handle) => {
 		const ctx = makeCtx();
 		const browser = { id: 'phone' } as never;
@@ -286,6 +294,71 @@ describe('live_* WebSocket handlers', () => {
 			} as never);
 
 			expect(setNamedTunnel).toHaveBeenCalledWith(null, {}, undefined, deps.machineLocalStore);
+		});
+	});
+
+	describe('live_stable_link', () => {
+		const SUMMARY = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+		};
+
+		it('get reports the stable link through the registered deps', () => {
+			vi.mocked(getStableLinkSummary).mockReturnValue(SUMMARY);
+			const ctx = makeCtx();
+			handleLiveStableLinkGet(ctx, CLI, { type: 'live_stable_link_get', requestId: 'r1' });
+
+			expect(getStableLinkSummary).toHaveBeenCalledWith({}, deps);
+			expect(ctx.send).toHaveBeenCalledWith(
+				CLI,
+				expect.objectContaining({
+					type: 'live_stable_link_get_result',
+					success: true,
+					stableLink: SUMMARY,
+					requestId: 'r1',
+				})
+			);
+		});
+
+		it('set passes the action through and relays the result', async () => {
+			vi.mocked(setStableLink).mockResolvedValue({ success: true, stableLink: SUMMARY });
+			const ctx = makeCtx();
+			await handleLiveStableLinkSet(ctx, CLI, {
+				type: 'live_stable_link_set',
+				requestId: 'r1',
+				action: 'rotate',
+			} as never);
+
+			expect(setStableLink).toHaveBeenCalledWith('rotate', {}, undefined, deps);
+			expect(ctx.send).toHaveBeenCalledWith(
+				CLI,
+				expect.objectContaining({
+					type: 'live_stable_link_set_result',
+					success: true,
+					stableLink: SUMMARY,
+				})
+			);
+		});
+
+		it('set answers a thrown error instead of dropping the request', async () => {
+			vi.mocked(setStableLink).mockRejectedValue(new Error('boom'));
+			const ctx = makeCtx();
+			await handleLiveStableLinkSet(ctx, CLI, {
+				type: 'live_stable_link_set',
+				requestId: 'r1',
+				action: 'on',
+			} as never);
+
+			expect(ctx.send).toHaveBeenCalledWith(
+				CLI,
+				expect.objectContaining({
+					type: 'live_stable_link_set_result',
+					success: false,
+					error: 'boom',
+				})
+			);
 		});
 	});
 });

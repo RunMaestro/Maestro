@@ -82,6 +82,11 @@ export function createTunnelApi() {
 		/** Save the user's own tunnel, or clear it with null. Restarts a running tunnel. */
 		setNamedTunnel: (input: { hostname: string; tunnel: string } | null) =>
 			ipcRenderer.invoke('tunnel:setNamedTunnel', input),
+		/** The stable link through runmaestro.ai (no write key), or null while it is off. */
+		getStableLink: () => ipcRenderer.invoke('tunnel:getStableLink'),
+		/** Turn the stable link on, off, or replace it with a new one. */
+		setStableLink: (action: 'on' | 'off' | 'rotate') =>
+			ipcRenderer.invoke('tunnel:setStableLink', action),
 	};
 }
 

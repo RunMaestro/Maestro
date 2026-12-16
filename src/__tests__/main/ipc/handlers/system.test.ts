@@ -279,6 +279,8 @@ describe('system IPC handlers', () => {
 				'tunnel:getStatus',
 				'tunnel:getNamedTunnel',
 				'tunnel:setNamedTunnel',
+				'tunnel:getStableLink',
+				'tunnel:setStableLink',
 				// DevTools handlers
 				'devtools:open',
 				'devtools:close',
@@ -1080,6 +1082,19 @@ describe('system IPC handlers', () => {
 		});
 	});
 
+	describe('tunnel:getStableLink / tunnel:setStableLink', () => {
+		it('reports no stable link before one is turned on', async () => {
+			const handler = handlers.get('tunnel:getStableLink');
+			expect(await handler!({} as any)).toBeNull();
+		});
+
+		it('refuses to change it before Live Mode is wired with its machine-local store', async () => {
+			const handler = handlers.get('tunnel:setStableLink');
+			const result = await handler!({} as any, 'on');
+			expect(result).toMatchObject({ success: false, stableLink: null });
+		});
+	});
+
 	describe('tunnel:start', () => {
 		it('should start tunnel and return full URL with token', async () => {
 			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/secret-token');
@@ -1155,6 +1170,7 @@ describe('system IPC handlers', () => {
 					error: null,
 				},
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 

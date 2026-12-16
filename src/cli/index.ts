@@ -210,7 +210,14 @@ import { setTheme } from './commands/set-theme';
 import { gloss } from './commands/gloss';
 import { themeShow, themeExport, themeImport, themeSet } from './commands/theme';
 import { encoreList, encoreSet } from './commands/encore';
-import { liveStatus, liveOn, liveOff, liveTunnel, liveTunnelConfig } from './commands/live';
+import {
+	liveStatus,
+	liveOn,
+	liveOff,
+	liveTunnel,
+	liveTunnelConfig,
+	liveStableLink,
+} from './commands/live';
 import { setVerbosity } from './output/verbosity';
 import { pianolaWatch, pianolaRules, pianolaAddRule, pianolaLog } from './commands/pianola';
 import { pianolaLearn } from './commands/pianola-learn';
@@ -2508,6 +2515,14 @@ live
 	.option('--clear', 'Forget the named tunnel and go back to quick tunnels')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => liveTunnelConfig(options));
+
+live
+	.command('stable-link [action]')
+	.description(
+		'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((action, options) => liveStableLink(action, options));
 
 // Encore commands - list and toggle experimental Encore features (applies live)
 const encore = program

@@ -61,6 +61,11 @@ vi.mock('../../../main/tunnel-manager', () => ({
 	},
 }));
 
+// live-mode registers tunnel listeners at import; the quit path only uses this.
+vi.mock('../../../main/web-server/live-mode', () => ({
+	markStableLinkOffline: vi.fn(),
+}));
+
 // Mock power-manager for the typeof import
 vi.mock('../../../main/power-manager', () => ({
 	powerManager: {
@@ -516,6 +521,12 @@ describe('app-lifecycle/quit-handler', () => {
 			const clearOrder = mockPowerManager.clearAllReasons.mock.invocationCallOrder[0];
 			expect(killOrder).toBeLessThan(clearOrder);
 			expect(mockTunnelManager.stop).toHaveBeenCalled();
+			// The stable link relay hears "offline" before the tunnel goes down.
+			const { markStableLinkOffline } = await import('../../../main/web-server/live-mode');
+			expect(markStableLinkOffline).toHaveBeenCalled();
+			expect(vi.mocked(markStableLinkOffline).mock.invocationCallOrder[0]).toBeLessThan(
+				mockTunnelManager.stop.mock.invocationCallOrder[0]
+			);
 			expect(mockWebServer.stop).toHaveBeenCalled();
 			expect(deps.closeStatsDB).toHaveBeenCalled();
 		});

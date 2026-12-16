@@ -1,6 +1,6 @@
 /**
  * @file live.test.ts
- * @description Tests for the `live status|on|off|tunnel|tunnel-config` CLI commands.
+ * @description Tests for the `live status|on|off|tunnel|tunnel-config|stable-link` CLI commands.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
@@ -13,6 +13,7 @@ import {
 	liveOff,
 	liveTunnel,
 	liveTunnelConfig,
+	liveStableLink,
 } from '../../../cli/commands/live';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -90,6 +91,7 @@ describe('live commands', () => {
 				url: 'http://192.168.1.5:8080/tok',
 				tunnel: { running: true, url: 'https://abc.trycloudflare.com/tok', error: null },
 				namedTunnel: null,
+				stableLink: null,
 				cloudflaredInstalled: true,
 			});
 		});
@@ -274,6 +276,53 @@ describe('live commands', () => {
 				liveTunnelConfig({ hostname: 'x.trycloudflare.com', name: 'maestro', json: true })
 			).rejects.toThrow('__exit__');
 			expect(String(lastJson(logSpy).error)).toContain('public hostname');
+		});
+	});
+
+	describe('stable-link', () => {
+		const SUMMARY = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: { ok: true, origin: 'https://abc.trycloudflare.com', at: 1, error: null },
+		};
+
+		it('reads the stable link with no action', async () => {
+			const sent = route({ live_stable_link_get: [{ success: true, stableLink: SUMMARY }] });
+			await liveStableLink(undefined, { json: true });
+			expect(sent[0].payload).toEqual({ type: 'live_stable_link_get' });
+			expect(lastJson(logSpy)).toEqual({ success: true, stableLink: SUMMARY });
+		});
+
+		it.each(['on', 'off', 'rotate'])('sends "%s" to the app', async (action) => {
+			const sent = route({ live_stable_link_set: [{ success: true, stableLink: SUMMARY }] });
+			await liveStableLink(action.toUpperCase(), { json: true });
+			expect(sent[0].payload).toEqual({ type: 'live_stable_link_set', action });
+			expect(lastJson(logSpy)).toMatchObject({ success: true, stableLink: SUMMARY });
+		});
+
+		it('prints the link, where it forwards, and the password warning', async () => {
+			route({ live_stable_link_get: [{ success: true, stableLink: SUMMARY }] });
+			await liveStableLink(undefined, {});
+			const out = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			expect(out).toContain('https://runmaestro.ai/r/slug#tok');
+			expect(out).toContain('forwards to: https://abc.trycloudflare.com');
+			expect(out).toMatch(/like a password/);
+		});
+
+		it('refuses an unknown action before connecting', async () => {
+			await expect(liveStableLink('delete', { json: true })).rejects.toThrow('__exit__');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays the app failing to remove the link', async () => {
+			route({
+				live_stable_link_set: [
+					{ success: false, error: 'Could not reach runmaestro.ai', stableLink: SUMMARY },
+				],
+			});
+			await expect(liveStableLink('off', { json: true })).rejects.toThrow('__exit__');
+			expect(String(lastJson(logSpy).error)).toContain('runmaestro.ai');
 		});
 	});
 });
