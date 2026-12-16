@@ -2024,9 +2024,17 @@ html[data-runtime='web-desktop'][data-bp='sm'] .maestro-input-text-overlay {
  * `!important` guarantees the reveal regardless of utility-class source order.
  * A component that later wants a bespoke touch affordance can override this
  * with a more specific rule.
+ *
+ * A hover TOOLTIP uses the same two classes and is not a control. It always
+ * carries `pointer-events-none` (it would steal its own hover otherwise), and
+ * something a finger cannot press has nothing to reveal, so the rule skips it.
+ * Without the exclusion every tooltip was pinned open at once: on a tablet
+ * with the Left Bar folded to its strip, the hover card of EVERY agent painted
+ * in one stack over the main panel, and the Auto Run buttons wore their
+ * tooltips permanently. A phone hides the strip, which is how this survived.
  */
 @media (pointer: coarse) {
-	[class*='group-hover:opacity-100'] {
+	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
 	}
 }

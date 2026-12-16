@@ -33,4 +33,25 @@ describe('phone tap-target rules', () => {
 	it('grows the close x hit area on any coarse pointer', () => {
 		expect(css).toMatch(/\[data-tab-close\]::before\s*\{[^}]*inset:\s*-8px;/);
 	});
+
+	it('reveals hover-only controls on a coarse pointer but never a hover tooltip', () => {
+		// The blanket reveal used to match tooltips too, which pinned every one
+		// of them open: a tablet with the Left Bar folded to its strip painted
+		// the hover card of every agent over the main panel at once.
+		expect(css).toMatch(
+			/\[class\*='group-hover:opacity-100'\]:not\(\[class\*='pointer-events-none'\]\)\s*\{\s*opacity:\s*1 !important;/
+		);
+		expect(css).not.toMatch(/\[class\*='group-hover:opacity-100'\]\s*\{/);
+	});
+
+	it('keeps the folded Left Bar hover card a tooltip the reveal rule skips', () => {
+		// The exclusion keys on `pointer-events-none`; a card that lost the class
+		// would be pinned open on every touch screen again.
+		const strip = readFileSync(
+			resolve(process.cwd(), 'src/renderer/components/SessionList/SkinnySidebar.tsx'),
+			'utf8'
+		);
+		const card = strip.match(/className="([^"]*group-hover:opacity-100[^"]*)"/);
+		expect(card?.[1]).toContain('pointer-events-none');
+	});
 });
