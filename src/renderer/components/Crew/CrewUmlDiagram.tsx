@@ -59,6 +59,7 @@ import {
 	sanitizeBoardDisplayText,
 } from './crewTheme';
 import { computeCrewDiagramLayout } from './crewDagLayout';
+import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 
 export interface CrewUmlDiagramProps {
 	theme: Theme;
@@ -235,11 +236,7 @@ function CrewUmlSvgCanvas({
 
 	const handleContainerKeyDown = useCallback(
 		(event: ReactKeyboardEvent<HTMLDivElement>) => {
-			const target = event.target as HTMLElement | null;
-			if (
-				target &&
-				(target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-			) {
+			if (isTextInputTarget(event.target)) {
 				return;
 			}
 			const ids = layout.positionedNodes.map((pn) => pn.node.id);

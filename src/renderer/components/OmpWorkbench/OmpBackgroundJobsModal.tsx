@@ -9,6 +9,7 @@ import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatElapsedTimeColon } from '../../../shared/formatters';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import type { OmpBackgroundJob, OmpSubagentPreview } from '../../../shared/ompWorkbench';
 
 interface OmpBackgroundJobsModalProps {
@@ -117,8 +118,7 @@ export function OmpBackgroundJobsModal({
 		'keydown',
 		(event) => {
 			const e = event as KeyboardEvent;
-			const target = e.target as HTMLElement | null;
-			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+			if (isTextInputTarget(e.target)) return;
 			if (e.key === 'ArrowDown' && allJobs.length > 0) {
 				e.preventDefault();
 				const idx = selectedJob ? allJobs.findIndex((j) => j.id === selectedJob.id) : -1;
