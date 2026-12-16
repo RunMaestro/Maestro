@@ -13,6 +13,7 @@ vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
 import { ipcMain } from 'electron';
 import {
 	AUTO_RUN_RESTART_RESUME_FILE,
+	AUTO_RUN_RESTART_STAGING_FILE,
 	createAutoRunRestartResumeStore,
 	registerAutoRunRestartResumeHandlers,
 } from '../../main/autorun-restart-resume';
@@ -107,6 +108,22 @@ describe('createAutoRunRestartResumeStore', () => {
 		await store.commitAttempt('att-2', ['run-b']);
 		const taken = await store.take();
 		expect(taken.map((e) => e.sessionId)).toEqual(['b']);
+	});
+
+	it('keeps uncommitted entries out of the resume file until commit so older builds never read them', async () => {
+		const store = createAutoRunRestartResumeStore(dir);
+		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);
+
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_STAGING_FILE))).toBe(true);
+
+		await store.commitAttempt('att-1', ['run-a']);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(true);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_STAGING_FILE))).toBe(false);
+
+		const taken = await store.take();
+		expect(taken.map((e) => e.sessionId)).toEqual(['a']);
+		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
 	});
 });
 

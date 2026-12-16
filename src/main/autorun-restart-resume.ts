@@ -24,6 +24,12 @@ import {
 
 const LOG_CONTEXT = '[AutoRunRestartResume]';
 export const AUTO_RUN_RESTART_RESUME_FILE = 'autorun-restart-resume.json';
+/**
+ * Separate staging file for uncommitted deferred-restart entries so an older
+ * build reading {@link AUTO_RUN_RESTART_RESUME_FILE} can never resume an
+ * uncommitted checkpoint.
+ */
+export const AUTO_RUN_RESTART_STAGING_FILE = 'autorun-restart-staging.json';
 const QUEUE_KEY = 'entries';
 
 export interface AutoRunRestartResumeStore {
@@ -34,13 +40,14 @@ export interface AutoRunRestartResumeStore {
 }
 
 export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRestartResumeStore {
-	const filePath = path.join(userDataDir, AUTO_RUN_RESTART_RESUME_FILE);
+	const resumeFilePath = path.join(userDataDir, AUTO_RUN_RESTART_RESUME_FILE);
+	const stagingFilePath = path.join(userDataDir, AUTO_RUN_RESTART_STAGING_FILE);
 	const queue = createKeyedWriteQueue();
 
-	async function read(): Promise<AutoRunRestartEntry[]> {
+	async function read(targetPath: string): Promise<AutoRunRestartEntry[]> {
 		let text: string;
 		try {
-			text = await fs.readFile(filePath, 'utf-8');
+			text = await fs.readFile(targetPath, 'utf-8');
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
 			throw err;
@@ -54,16 +61,32 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 		}
 	}
 
-	async function remove(): Promise<void> {
-		await fs.rm(filePath, { force: true });
+	async function remove(targetPath: string): Promise<void> {
+		await fs.rm(targetPath, { force: true });
+	}
+
+	async function writeOrRemove(targetPath: string, entries: AutoRunRestartEntry[]): Promise<void> {
+		if (entries.length === 0) {
+			await remove(targetPath);
+		} else {
+			await atomicWriteJson(targetPath, entries);
+		}
 	}
 
 	return {
 		save: (incoming) =>
 			queue.enqueue(QUEUE_KEY, async () => {
 				const valid = parseRestartEntries(incoming);
-				const merged = mergeRestartEntries(await read(), valid);
-				await atomicWriteJson(filePath, merged);
+				const committedIncoming = valid.filter(isRestartEntryCommitted);
+				const stagedIncoming = valid.filter((entry) => !isRestartEntryCommitted(entry));
+				if (committedIncoming.length > 0) {
+					const merged = mergeRestartEntries(await read(resumeFilePath), committedIncoming);
+					await atomicWriteJson(resumeFilePath, merged);
+				}
+				if (stagedIncoming.length > 0) {
+					const merged = mergeRestartEntries(await read(stagingFilePath), stagedIncoming);
+					await atomicWriteJson(stagingFilePath, merged);
+				}
 				logger.info(`Saved ${valid.length} Auto Run(s) to resume after restart`, LOG_CONTEXT, {
 					sessionIds: valid.map((e) => e.sessionId),
 				});
@@ -71,10 +94,12 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 			}),
 		take: () =>
 			queue.enqueue(QUEUE_KEY, async () => {
-				const entries = await read();
-				await remove();
+				const entries = await read(resumeFilePath);
+				const staged = await read(stagingFilePath);
+				await remove(resumeFilePath);
+				await remove(stagingFilePath);
 				const committed = entries.filter(isRestartEntryCommitted);
-				const dropped = entries.length - committed.length;
+				const dropped = entries.length - committed.length + staged.length;
 				if (dropped > 0) {
 					logger.info(
 						`Dropped ${dropped} uncommitted Auto Run restart entry(s) on startup`,
@@ -85,33 +110,37 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 			}),
 		commitAttempt: (attemptId, activeRunIds) =>
 			queue.enqueue(QUEUE_KEY, async () => {
-				const existing = await read();
+				const staged = await read(stagingFilePath);
+				const existingResume = await read(resumeFilePath);
 				const activeSet = activeRunIds ? new Set(activeRunIds) : null;
-				const next: AutoRunRestartEntry[] = [];
-				for (const entry of existing) {
+				const remainingStaged: AutoRunRestartEntry[] = [];
+				const promoted: AutoRunRestartEntry[] = [];
+				for (const entry of staged) {
 					if (entry.attemptId !== attemptId) {
-						next.push(entry);
+						remainingStaged.push(entry);
 						continue;
 					}
 					if (activeSet && (!entry.runId || !activeSet.has(entry.runId))) {
 						continue;
 					}
-					next.push({ ...entry, committed: true });
+					promoted.push({ ...entry, committed: true });
 				}
-				if (next.length === 0) {
-					await remove();
-				} else {
-					await atomicWriteJson(filePath, next);
-				}
+				const nextResume =
+					promoted.length > 0 ? mergeRestartEntries(existingResume, promoted) : existingResume;
+				await writeOrRemove(resumeFilePath, nextResume);
+				await writeOrRemove(stagingFilePath, remainingStaged);
 			}),
 		discardAttempt: (attemptId) =>
 			queue.enqueue(QUEUE_KEY, async () => {
-				const existing = await read();
-				const next = existing.filter((entry) => entry.attemptId !== attemptId);
-				if (next.length === 0) {
-					await remove();
-				} else if (next.length !== existing.length) {
-					await atomicWriteJson(filePath, next);
+				const existingResume = await read(resumeFilePath);
+				const nextResume = existingResume.filter((entry) => entry.attemptId !== attemptId);
+				if (nextResume.length !== existingResume.length) {
+					await writeOrRemove(resumeFilePath, nextResume);
+				}
+				const existingStaged = await read(stagingFilePath);
+				const nextStaged = existingStaged.filter((entry) => entry.attemptId !== attemptId);
+				if (nextStaged.length !== existingStaged.length) {
+					await writeOrRemove(stagingFilePath, nextStaged);
 				}
 			}),
 	};
