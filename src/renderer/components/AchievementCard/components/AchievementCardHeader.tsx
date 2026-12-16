@@ -15,21 +15,10 @@ export function AchievementCardHeader({
 	leaderboardRegistration,
 	variant = 'standard',
 }: AchievementCardHeaderProps) {
-	const share = (
-		<AchievementShareButton
-			theme={theme}
-			autoRunStats={autoRunStats}
-			globalStats={globalStats}
-			usageStats={usageStats}
-			handsOnTimeMs={handsOnTimeMs}
-			leaderboardRegistration={leaderboardRegistration}
-		/>
-	);
-	// The theatre card has no title row: the hero's "Now conducting" line names
-	// it, and the share button sits in the card's top corner.
-	if (variant === 'theatre') {
-		return <div className="absolute top-2.5 right-2.5 z-10">{share}</div>;
-	}
+	// The theatre card (About) has no title row: the hero's "Now conducting" line
+	// names it, and About shares it with its own "Share Your Card" button, which
+	// shows the image in full before it is copied or saved.
+	if (variant === 'theatre') return null;
 	return (
 		<div className="flex items-center justify-between mb-3">
 			<div className="flex items-center gap-2">
@@ -39,7 +28,14 @@ export function AchievementCardHeader({
 				</span>
 			</div>
 
-			{share}
+			<AchievementShareButton
+				theme={theme}
+				autoRunStats={autoRunStats}
+				globalStats={globalStats}
+				usageStats={usageStats}
+				handsOnTimeMs={handsOnTimeMs}
+				leaderboardRegistration={leaderboardRegistration}
+			/>
 		</div>
 	);
 }

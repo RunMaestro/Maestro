@@ -269,6 +269,7 @@ const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
+const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
@@ -4493,6 +4494,16 @@ registerSubcommands(program, {
 		undefined,
 		leaderboardCmd.leaderboardStanding,
 		{ json: 'Output the standing object as JSON' },
+	],
+	// Not gated: About Maestro's "Share Your Card", which this mirrors, is not.
+	'achievement-card': [
+		"Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows",
+		{
+			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
+			'--copy': 'Put the card on the clipboard',
+		},
+		achievementCard,
+		{ json: 'Output the result as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",

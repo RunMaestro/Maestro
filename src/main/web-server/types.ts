@@ -52,6 +52,10 @@ import type {
 	ProgrammeCommandResult,
 } from '../../shared/autoRunProgrammeCommands';
 import type {
+	AchievementCardCommandRequest,
+	AchievementCardCommandResult,
+} from '../../shared/achievementCardCommands';
+import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
 } from '../../shared/diffReviewCommands';
@@ -580,6 +584,15 @@ export type AutoRunSteeringCommandCallback = (
 export type AutoRunProgrammeCommandCallback = (
 	request: ProgrammeCommandRequest
 ) => Promise<ProgrammeCommandResult>;
+
+/**
+ * Draw the achievement share card (`maestro-cli achievement-card`), and copy it
+ * when asked, forwarded to the main window's renderer: only a renderer has a
+ * canvas. Resolves rather than rejects on a miss.
+ */
+export type AchievementCardCommandCallback = (
+	request: AchievementCardCommandRequest
+) => Promise<AchievementCardCommandResult>;
 
 /**
  * One Git Diff review verb, forwarded to the renderer - which holds the pending

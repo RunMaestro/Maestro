@@ -5703,6 +5703,16 @@ Show your leaderboard standing (About's standing strip): your rank, and the cond
 | -------- | ---------------------------------- | ------- |
 | `--json` | Output the standing object as JSON | -       |
 
+## `maestro-cli achievement-card`
+
+Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
+
+| Option               | Description                                     | Default |
+| -------------------- | ----------------------------------------------- | ------- |
+| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
+| `--copy`             | Put the card on the clipboard                   | -       |
+| `--json`             | Output the result as JSON                       | -       |
+
 ## `maestro-cli stats-project-tokens`
 
 Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)
