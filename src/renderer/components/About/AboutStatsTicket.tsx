@@ -6,6 +6,7 @@ import { formatTokensCompact } from '../../utils/formatters';
 import { THEATRE_COLORS } from '../../utils/theatrePalette';
 import { Spinner } from '../ui/Spinner';
 import { GlobalStatsMeta } from '../GlobalStatsMeta';
+import '../ui/TheatreModal.css';
 import './AboutTheatre.css';
 
 interface AboutStatsTicketProps {
@@ -53,7 +54,7 @@ export function AboutStatsTicket({
 	return (
 		<div className="about-ticket" data-testid="about-stats-ticket">
 			<div className="about-ticket-stub">
-				<span className="about-mono about-ticket-admit">Admit One</span>
+				<span className="theatre-mono about-ticket-admit">Admit One</span>
 				{firstUsedMs !== undefined ? (
 					<>
 						<span className="about-ticket-since">Using Maestro since</span>
@@ -75,7 +76,7 @@ export function AboutStatsTicket({
 
 			<div className="about-ticket-body">
 				<div className="flex items-center gap-2">
-					<h3 className="about-mono about-ticket-heading m-0">Global Statistics</h3>
+					<h3 className="theatre-mono about-ticket-heading m-0">Global Statistics</h3>
 					{!isComplete && <Spinner size={11} color={THEATRE_COLORS.ticketInkSoft} />}
 					<GlobalStatsMeta
 						stats={globalStats}

@@ -1,41 +1,12 @@
 /* ---- About Maestro, dressed as the runmaestro.ai house --------------------
- * The stage pieces here (the velvet bar, the hall, the ticket, the two
- * buttons) keep their own colours in every theme, with fixed text on them;
- * the card body between them follows the theme. Colours match
+ * The stage pieces here (the hall, the ticket, the two buttons) keep their
+ * own colours in every theme, with fixed text on them; the card body between
+ * them follows the theme. Colours match
  * utils/theatrePalette.ts. The ticket is the site's `.v3-ticket`, untilted.
  */
 
-/* Letterspaced mono, the house's small caps. */
-.about-mono {
-	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
-	text-transform: uppercase;
-	letter-spacing: 0.28em;
-}
-
-/* ---- The velvet bar ---------------------------------------------------- */
-.about-bar {
-	position: relative;
-	height: 38px;
-	flex-shrink: 0;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 0 10px;
-	background: linear-gradient(#5b2d91, #42206e);
-	border-bottom: 1px solid #d4a017;
-	color: #f3e4c2;
-}
-
-.about-bar-title {
-	position: absolute;
-	left: 50%;
-	transform: translateX(-50%);
-	margin: 0;
-	font-size: 10.5px;
-	font-weight: 600;
-	white-space: nowrap;
-	pointer-events: none;
-}
+/* The house's letterspaced mono and the velvet bar live with the shared
+   frame, in ui/TheatreModal.css. */
 
 /* ---- The body: the hall over the stack ---------------------------------- */
 /* The card's scrolling body. The card fits it, so the footer sits on the
