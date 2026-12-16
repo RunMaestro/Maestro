@@ -5,6 +5,7 @@ import type { CampaignTask } from '../../../shared/campaign';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Modal } from '../ui/Modal';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useAgentRun } from '../../hooks/agentRun/useAgentRun';
 import {
 	CAMPAIGN_LIMIT,
@@ -21,6 +22,9 @@ import { CampaignDetail } from './CampaignDetail';
 import { RunList } from './RunList';
 import { CampaignList } from './CampaignList';
 
+/** Tab order of the Runs / Campaigns strip, walked by Cmd/Ctrl+Shift+[ / ]. */
+const VIEW_MODES: readonly ViewMode[] = ['runs', 'campaigns'];
+
 interface AgentRunDashboardModalProps {
 	isOpen: boolean;
 	onClose: () => void;
@@ -34,6 +38,12 @@ function AgentRunDashboardBody({
 	onNavigateToSession,
 }: Omit<AgentRunDashboardModalProps, 'isOpen'>) {
 	const [viewMode, setViewMode] = useState<ViewMode>('runs');
+	useBracketTabCycle({
+		enabled: true,
+		values: VIEW_MODES,
+		active: viewMode,
+		onChange: setViewMode,
+	});
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 	const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
 	const [campaignFilter, setCampaignFilter] = useState('all');

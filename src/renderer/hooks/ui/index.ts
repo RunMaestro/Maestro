@@ -48,7 +48,8 @@ export {
 	REVEAL_ACTIVE_ATTRIBUTE,
 } from './useRevealActiveItem';
 export type { RevealAlign, RevealAxis } from './useRevealActiveItem';
-export { useStickToBottom } from './useStickToBottom';
+export { useStickToBottom, useStickToBottomState } from './useStickToBottom';
+export type { StickToBottomOptions, StickToBottomState } from './useStickToBottom';
 
 // Edge auto-scroll while an HTML5 drag hovers a scrollable container
 export { useDragAutoScroll } from './useDragAutoScroll';

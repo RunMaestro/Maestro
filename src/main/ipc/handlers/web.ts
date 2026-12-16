@@ -495,8 +495,8 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		ensureCliServer: () => ensureCliServer(deps),
 		publishCliDiscovery: refreshCliDiscoveryFile,
 		tunnel: {
-			start: (port) =>
-				deps.tunnelManager?.start(port) ??
+			start: (port, named) =>
+				deps.tunnelManager?.start(port, named ?? null) ??
 				Promise.resolve({ success: false, error: 'Remote Control is not available' }),
 			stop: () => deps.tunnelManager?.stop() ?? Promise.resolve(),
 			getStatus: () =>

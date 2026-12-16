@@ -13,6 +13,7 @@ import {
 	buildAutoRunProgramme,
 	findLatestProgrammeEntry,
 	hasAutoRunProgramme,
+	programmeRunWindow,
 	type AutoRunProgramme,
 } from '../../shared/autoRunProgramme';
 import type { ProgrammeCommandResult } from '../../shared/autoRunProgrammeCommands';
@@ -20,6 +21,7 @@ import { parseBase64DataUrl } from '../../shared/dataUrl';
 import {
 	findHistoryEntries,
 	findHistoryEntriesContaining,
+	readRecentHistory,
 	type FoundHistoryEntry,
 } from '../../shared/maestro-lib/store/read-history';
 import { errorText } from '../../shared/serializeError';
@@ -81,6 +83,12 @@ export function formatProgramme(programme: AutoRunProgramme): string {
 		);
 	}
 	if (programme.omittedActs > 0) lines.push(`  and ${programme.omittedActs} more`);
+	if (programme.notes.length > 0) {
+		lines.push('', 'Programme notes');
+		for (const note of programme.notes) {
+			lines.push(`  ${note.act ? `${note.act}. ` : ''}${note.text}`);
+		}
+	}
 	if (programme.undoneLine) lines.push('', programme.undoneLine);
 	lines.push('', `Conductor: ${programme.conductor}`, `Running time: ${programme.runningTime}`);
 	if (programme.boxOffice) lines.push(`Box office: ${programme.boxOffice}`);
@@ -117,7 +125,12 @@ export async function autoRunProgramme(
 			? [resolveAgentId(options.agent, sessions)]
 			: sessions.map((s) => s.id);
 		const match = await findProgrammeEntry(run, agentIds);
-		const built = buildAutoRunProgramme(match.entry);
+		// The run's own turns, for the notes of a run that kept no summaries.
+		const runWindow = programmeRunWindow(match.entry);
+		const runEntries = runWindow
+			? await readRecentHistory(getTimelinePaths(), match.agentId, runWindow)
+			: [];
+		const built = buildAutoRunProgramme(match.entry, runEntries);
 		if (!built) throw new Error(`Run ${match.entry.id} has no programme`);
 		// Older entries may not carry the agent id; the file they came from does.
 		const programme: AutoRunProgramme = { ...built, sessionId: built.sessionId ?? match.agentId };

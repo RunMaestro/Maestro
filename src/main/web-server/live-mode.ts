@@ -26,6 +26,9 @@
  * - Remote Control remembers that it was on (`REMOTE_CONTROL_WAS_ON_KEY`, in a
  *   machine-local store). The first Live start of a launch path brings the
  *   tunnel back; any other start never opens a public tunnel on its own.
+ * - Remote Control runs the user's own Cloudflare tunnel when one is saved on
+ *   this machine (`REMOTE_CONTROL_NAMED_TUNNEL_KEY`), so its address stays the
+ *   same across restarts; otherwise a quick tunnel with a new address each start.
  */
 
 import { logger } from '../utils/logger';
@@ -36,11 +39,16 @@ import { errorText } from '../../shared/serializeError';
 import type { WebServer } from './WebServer';
 import type { WebServerOptions } from './WebServer';
 import type { SettingsStoreInterface } from '../stores/types';
-import type {
-	LiveModeSetResult,
-	LiveModeStateEvent,
-	LiveModeStatus,
-	RemoteControlSetResult,
+import {
+	parseNamedTunnelInput,
+	readNamedTunnelConfig,
+	summarizeNamedTunnel,
+	type LiveModeSetResult,
+	type LiveModeStateEvent,
+	type LiveModeStatus,
+	type NamedTunnelConfig,
+	type NamedTunnelSummary,
+	type RemoteControlSetResult,
 } from '../../shared/liveMode';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
 
@@ -112,14 +120,37 @@ function forgetLiveMode(settingsStore: SettingsStoreInterface): void {
  * path that brings Live Mode up starts the tunnel again. Quitting does not
  * clear it; turning the tunnel or Live off does. A quick tunnel gets a new
  * `*.trycloudflare.com` address on every start, so this brings the switch
- * back, not the old URL.
+ * back, not the old URL. A named tunnel (`REMOTE_CONTROL_NAMED_TUNNEL_KEY`)
+ * keeps its address, so with one this brings the same URL back.
  */
 export const REMOTE_CONTROL_WAS_ON_KEY = 'remoteControlWasOn';
+
+/**
+ * Machine-local key (`maestro-bootstrap`): the user's own Cloudflare tunnel
+ * (hostname plus token or tunnel name). With it, Remote Control runs that
+ * tunnel and keeps one address across restarts instead of a quick tunnel's new
+ * one. Machine-local for two reasons: the token is a secret, and two machines
+ * running one tunnel would split the hostname's traffic between them.
+ */
+export const REMOTE_CONTROL_NAMED_TUNNEL_KEY = 'remoteControlNamedTunnel';
 
 /** The machine-local store surface Live Mode uses (`maestro-bootstrap`, or a test double). */
 export interface MachineLocalStore {
 	get(key: 'remoteControlWasOn'): boolean | undefined;
+	get(key: 'remoteControlNamedTunnel'): unknown;
 	set(key: 'remoteControlWasOn', value: boolean): void;
+	set(key: 'remoteControlNamedTunnel', value: NamedTunnelConfig | null): void;
+}
+
+/** What saving or clearing the named tunnel answers. */
+export interface SetNamedTunnelResult {
+	success: boolean;
+	error?: string;
+	/** The saved named tunnel after the call (never its token), or null. */
+	namedTunnel: NamedTunnelSummary | null;
+	/** Set when a running tunnel was restarted onto the new setting. */
+	tunnel?: { success: boolean; url?: string; error?: string };
+	status: LiveModeStatus;
 }
 
 /**
@@ -171,7 +202,8 @@ export interface LiveModeControllerDeps {
 	 * it only for a launch restore (`LiveStartOptions.restoreRemoteControl`).
 	 */
 	tunnel: {
-		start: (port: number) => Promise<TunnelResult>;
+		/** `named` is the user's own tunnel, or null for a quick tunnel. */
+		start: (port: number, named?: NamedTunnelConfig | null) => Promise<TunnelResult>;
 		stop: () => Promise<void>;
 		getStatus: () => TunnelStatus;
 		/**
@@ -211,6 +243,17 @@ export interface LiveModeController {
 	startRemoteControl(): Promise<RemoteControlSetResult>;
 	/** Stop Remote Control. Live stays as it is. */
 	stopRemoteControl(): Promise<RemoteControlSetResult>;
+	/**
+	 * The user's own Cloudflare tunnel saved on this machine (never its token),
+	 * with the origin it must forward to while Live is on. Null: quick tunnel.
+	 */
+	getNamedTunnel(): NamedTunnelSummary | null;
+	/**
+	 * Save (or, with null, clear) the user's own Cloudflare tunnel on this
+	 * machine. A running tunnel moves onto the new setting at once, so the
+	 * address shown is never one the process is not serving.
+	 */
+	setNamedTunnel(input: { hostname: string; tunnel: string } | null): Promise<SetNamedTunnelResult>;
 	/**
 	 * At launch, turn Live back on when the user has a Persistent Web Link and
 	 * Live was on when Maestro last ran (quit, crash, or update restart). A
@@ -279,12 +322,42 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		return tunnelUrl;
 	}
 
+	/** The saved named tunnel on this machine, or null (quick tunnel). */
+	function readNamedTunnel(): NamedTunnelConfig | null {
+		const store = deps.machineLocalStore;
+		if (!store) return null;
+		try {
+			return readNamedTunnelConfig(store.get(REMOTE_CONTROL_NAMED_TUNNEL_KEY));
+		} catch (err) {
+			logger.warn(`Failed to read the named tunnel: ${errorText(err)}`, LOG_CONTEXT);
+			return null;
+		}
+	}
+
+	/** The secret-free view of the saved named tunnel, with its service origin while Live is on. */
+	function getNamedTunnel(): NamedTunnelSummary | null {
+		const config = readNamedTunnel();
+		if (!config) return null;
+		let port: number | null = null;
+		const server = getWebServer();
+		if (server && isLive()) {
+			try {
+				const parsed = parseInt(new URL(server.getSecureUrl()).port, 10);
+				port = isBindablePort(parsed) ? parsed : null;
+			} catch {
+				port = null;
+			}
+		}
+		return summarizeNamedTunnel(config, port);
+	}
+
 	function getStatus(): LiveModeStatus {
 		const live = isLive();
 		return {
 			live,
 			url: live ? (getWebServer()?.getSecureUrl() ?? null) : null,
 			...readTunnel(),
+			namedTunnel: getNamedTunnel(),
 			revision,
 			...(lastError ? { lastError } : {}),
 		};
@@ -318,6 +391,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				remoteControl: status.remoteControl,
 				remoteControlUrl: status.remoteControlUrl,
 				...(status.remoteControlError ? { remoteControlError: status.remoteControlError } : {}),
+				namedTunnel: status.namedTunnel ?? null,
 			});
 		} catch (error) {
 			logger.warn(`Failed to broadcast Live state: ${errorText(error)}`, LOG_CONTEXT);
@@ -606,7 +680,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			};
 		}
 		const port = parseInt(new URL(server.getSecureUrl()).port, 10);
-		const result = await deps.tunnel.start(port);
+		const result = await deps.tunnel.start(port, readNamedTunnel());
 		if (!result.success || !result.url) {
 			return { success: false, error: result.error || 'Remote Control failed to start' };
 		}
@@ -632,6 +706,64 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	): Promise<RemoteControlSetResult> {
 		const result = await runSwitch(body);
 		return { ...result, status: getStatus() };
+	}
+
+	async function setNamedTunnel(
+		input: { hostname: string; tunnel: string } | null
+	): Promise<SetNamedTunnelResult> {
+		const store = deps.machineLocalStore;
+		if (!store) {
+			return {
+				success: false,
+				error: 'Live mode control is not ready yet. Retry once the app has finished starting.',
+				namedTunnel: null,
+				status: getStatus(),
+			};
+		}
+		// On the switch queue: a tunnel restart must not interleave with a Live
+		// switch or another Remote Control switch.
+		return queue.enqueue(SWITCH_KEY, async () => {
+			let config: NamedTunnelConfig | null = null;
+			if (input) {
+				const parsed = parseNamedTunnelInput(input);
+				if ('error' in parsed) {
+					return {
+						success: false,
+						error: parsed.error,
+						namedTunnel: getNamedTunnel(),
+						status: getStatus(),
+					};
+				}
+				config = parsed.config;
+			}
+
+			store.set(REMOTE_CONTROL_NAMED_TUNNEL_KEY, config);
+			logger.info(
+				config
+					? `Remote Control will use the named tunnel for ${config.hostname}`
+					: 'Remote Control will use a quick tunnel',
+				LOG_CONTEXT
+			);
+
+			let tunnelRunning = false;
+			try {
+				tunnelRunning = deps.tunnel.getStatus().isRunning;
+			} catch {
+				// A tunnel manager that cannot answer is not running a tunnel.
+			}
+			let restarted: { success: boolean; url?: string; error?: string } | undefined;
+			if (tunnelRunning && isLive()) {
+				restarted = await settle(startRemoteControlBody);
+			} else {
+				broadcastState();
+			}
+			return {
+				success: true,
+				namedTunnel: getNamedTunnel(),
+				...(restarted ? { tunnel: restarted } : {}),
+				status: getStatus(),
+			};
+		});
 	}
 
 	async function restorePersistent(): Promise<{ restored: boolean; error?: string }> {
@@ -662,6 +794,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		disableAll: () => runSwitch(disableAllBody),
 		startRemoteControl: () => remoteControlSwitch(startRemoteControlBody),
 		stopRemoteControl: () => remoteControlSwitch(stopRemoteControlBody),
+		getNamedTunnel,
+		setNamedTunnel,
 	};
 }
 

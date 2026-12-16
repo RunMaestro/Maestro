@@ -35,7 +35,15 @@ import {
 	stripWorkflowPlanBlock,
 } from './plan';
 import { buildCurrentStageContext, buildPlanContextBlock } from './prompt-context';
-import { abortRun, approveRun, completeStage, createRun, failStage, isRunActive } from './state';
+import {
+	abortRun,
+	approveRun,
+	completeStage,
+	createRun,
+	dismissRun,
+	failStage,
+	isRunActive,
+} from './state';
 
 const LOG_CONTEXT = '[GroupChatWorkflow]';
 
@@ -221,6 +229,20 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		await dropArtifacts(chat.id, aborted);
 		await announce(chat, 'Workflow cancelled.');
 		return aborted;
+	}
+
+	/**
+	 * Hide a finished run's banner, persisted on the run so it stays hidden after a reload.
+	 * Returns the dismissed run (unchanged when already dismissed), or null when the chat
+	 * holds no finished run.
+	 */
+	async function dismiss(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+		const run = await get(groupChatId);
+		if (!run || isRunActive(run)) return null;
+		if (run.dismissedAt !== undefined) return run;
+		const dismissed = dismissRun(run);
+		await put(groupChatId, dismissed);
+		return dismissed;
 	}
 
 	/** Fail the running stage: a turn timed out, or the moderator said so. */
@@ -491,6 +513,7 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		recordStageResponse,
 		failRunningStage,
 		cancel,
+		dismiss,
 		promptSection,
 		projectHistory,
 		noteParticipantRemoved,

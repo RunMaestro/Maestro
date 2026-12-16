@@ -517,7 +517,7 @@ import { jumpToElement } from '../../utils/jumpHighlight';
 import { steerJoinsRunningTurn } from '../../utils/logEntries';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
-import { ScrollToBottomButton } from './components/ScrollToBottomButton';
+import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
@@ -1858,7 +1858,8 @@ export const TerminalOutput = memo(
 				{session.inputMode === 'ai' && filteredLogs.length > 0 && !isAtBottom && (
 					<ScrollToBottomButton
 						theme={theme}
-						userMessageAlignment={userMessageAlignment}
+						// The side away from the user's own messages.
+						placement={userMessageAlignment === 'right' ? 'left' : 'right'}
 						isAutoScrollActive={isAutoScrollActive}
 						hasNewMessages={hasNewMessages}
 						newMessageCount={newMessageCount}

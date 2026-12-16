@@ -958,6 +958,30 @@ describe('storage service', () => {
 			expect(() => resolveGroupId('nonexistent')).toThrow('Group not found: nonexistent');
 		});
 
+		it('falls back to the group name, case-insensitive and without its emoji', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					groups: [
+						mockGroup({ id: 'g-1', name: 'SANS SEC590' }),
+						mockGroup({ id: 'g-2', name: '🧠 Research' }),
+					],
+				})
+			);
+
+			expect(resolveGroupId('sans sec590')).toBe('g-1');
+			expect(resolveGroupId('research')).toBe('g-2');
+		});
+
+		it('refuses a name two groups share', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					groups: [mockGroup({ id: 'g-1', name: 'Ops' }), mockGroup({ id: 'g-2', name: 'ops' })],
+				})
+			);
+
+			expect(() => resolveGroupId('OPS')).toThrow(/Ambiguous group name 'OPS'/);
+		});
+
 		it('should throw with match list when ambiguous', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(
 				JSON.stringify({

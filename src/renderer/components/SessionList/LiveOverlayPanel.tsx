@@ -10,6 +10,8 @@ import type { TunnelStatus } from '../../hooks/remote/useLiveOverlay';
 import { openUrl } from '../../utils/openUrl';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isImeComposing } from '../../utils/ime';
+import type { NamedTunnelSummary } from '../../../shared/liveMode';
+import { NamedTunnelSection } from './NamedTunnelSection';
 
 /**
  * "On" in this panel is green rather than the theme accent: the URL, the dot
@@ -44,6 +46,8 @@ interface LiveOverlayPanelProps {
 	setLiveOverlayOpen: (open: boolean) => void;
 	restartWebServer: () => Promise<string | null>;
 	restartTunnel: () => Promise<void>;
+	namedTunnel: NamedTunnelSummary | null;
+	saveNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<string | null>;
 }
 
 export const LiveOverlayPanel = memo(function LiveOverlayPanel({
@@ -69,6 +73,8 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	setLiveOverlayOpen,
 	restartWebServer,
 	restartTunnel,
+	namedTunnel,
+	saveNamedTunnel,
 }: LiveOverlayPanelProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [isPersistPending, setIsPersistPending] = useState(false);
@@ -247,6 +253,17 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							</div>
 						)}
 
+						{/* Your own domain: a named tunnel keeps one remote address */}
+						{cloudflaredInstalled !== false && (
+							<NamedTunnelSection
+								theme={theme}
+								namedTunnel={namedTunnel}
+								saveNamedTunnel={saveNamedTunnel}
+								persistentWebLink={persistentWebLink}
+								setCopyFlash={setCopyFlash}
+							/>
+						)}
+
 						{/* Install Instructions (when cloudflared not found) */}
 						{cloudflaredInstalled === false && (
 							<div
@@ -280,7 +297,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								className="text-3xs mt-0.5"
 								style={{ color: theme.colors.textDim, opacity: 0.7 }}
 							>
-								Same local URL after restarts and updates. The remote URL still changes.
+								{namedTunnel
+									? 'Same local and remote URL after restarts and updates.'
+									: 'Same local URL after restarts and updates. The remote URL still changes unless you use your own domain.'}
 							</div>
 						</div>
 

@@ -405,7 +405,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 						<button
 							onClick={(e) => {
 								e.stopPropagation();
-								openAutoRunProgrammeForEntry(entry);
+								void openAutoRunProgrammeForEntry(entry);
 							}}
 							className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold transition-colors hover:opacity-80 ${entry.achievementAction ? '' : 'ml-auto'}`}
 							style={{

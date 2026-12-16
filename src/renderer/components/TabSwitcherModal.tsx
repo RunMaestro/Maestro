@@ -3,6 +3,7 @@ import { Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
 import type { AITab, FilePreviewTab, TerminalTab, Theme, Shortcut, ToolType } from '../types';
 import type { BrowserTab } from '../../shared/browserPage';
 import { fuzzyMatchWithScore } from '../utils/search';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -698,6 +699,9 @@ export function TabSwitcherModal({
 		});
 	}, []);
 
+	// Cmd/Ctrl+Shift+[ / ] also cycles the view-mode pills, wherever focus is.
+	useBracketCycle((step) => toggleViewMode(step === -1), true);
+
 	// Keyboard handler: Tab for view mode, delegate rest to list navigation
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
@@ -705,21 +709,6 @@ export function TabSwitcherModal({
 				e.preventDefault();
 				toggleViewMode(e.shiftKey);
 				return;
-			}
-			// Cmd/Ctrl+Shift+[ / ] also cycles the view-mode pills (matches the
-			// app-wide prev/next-tab shortcut). Use e.code so it works regardless
-			// of the brace characters Shift produces on macOS.
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-				if (e.code === 'BracketRight') {
-					e.preventDefault();
-					toggleViewMode(false);
-					return;
-				}
-				if (e.code === 'BracketLeft') {
-					e.preventDefault();
-					toggleViewMode(true);
-					return;
-				}
 			}
 			// Stop propagation on Enter to prevent parent handlers
 			if (e.key === 'Enter') {

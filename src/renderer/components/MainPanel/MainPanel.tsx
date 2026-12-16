@@ -58,6 +58,7 @@ import {
 } from '../../utils/tabHelpers';
 import { useStuckTabSignature } from '../../stores/retryStore';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
+import { MAIN_PANEL_MIN_WIDTH } from '../../utils/sidePanelFit';
 import { useModalStore } from '../../stores/modalStore';
 import { useFilePreviewHandlers } from '../../hooks/mainPanel/useFilePreviewHandlers';
 import { useGitInfo } from '../../hooks/mainPanel/useGitInfo';
@@ -1439,7 +1440,7 @@ export const MainPanel = React.memo(
 					<div
 						className="flex-1 h-full min-h-0 max-h-full flex flex-col relative isolate overflow-hidden"
 						style={{
-							minWidth: phone ? undefined : '300px',
+							minWidth: phone ? undefined : `${MAIN_PANEL_MIN_WIDTH}px`,
 							backgroundColor: theme.colors.bgMain,
 						}}
 						onClick={() => useUIStore.getState().setActiveFocus('main')}

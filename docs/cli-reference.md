@@ -1022,12 +1022,13 @@ Stop a group chat's moderator and participants
 
 ## `maestro-cli group-chat workflow <chat>`
 
-Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it
+Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner
 
 | Option      | Description                                                      | Default |
 | ----------- | ---------------------------------------------------------------- | ------- |
 | `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
 | `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
+| `--dismiss` | Dismiss a finished (complete or failed) run's banner in the chat | -       |
 | `--json`    | Output as JSON (for scripting)                                   | -       |
 
 ## `maestro-cli group-chat add <chat> <agent>`
@@ -1742,6 +1743,41 @@ Turn a Cue subscription off without deleting it
 | `-a, --agent <id>`  | Disambiguate a name several agents share                                        | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue pipelines`
+
+List Cue pipelines with their owning agent, group, and suspended state
+
+| Option                     | Description                                                                     | Default |
+| -------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Only pipelines this agent owns                                                  | -       |
+| `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group                         | -       |
+| `--json`                   | Output as JSON (for scripting)                                                  | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue suspend [pipelines...]`
+
+Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns
+
+| Option                     | Description                                                                     | Default |
+| -------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Suspend every pipeline this agent owns                                          | -       |
+| `-g, --group <id-or-name>` | Suspend every pipeline owned by an agent in this Left Bar group                 | -       |
+| `--dry-run`                | Show which pipelines would change without writing anything                      | -       |
+| `--json`                   | Output as JSON (for scripting)                                                  | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue resume [pipelines...]`
+
+Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns
+
+| Option                     | Description                                                                     | Default |
+| -------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Resume every pipeline this agent owns                                           | -       |
+| `-g, --group <id-or-name>` | Resume every pipeline owned by an agent in this Left Bar group                  | -       |
+| `--dry-run`                | Show which pipelines would change without writing anything                      | -       |
+| `--json`                   | Output as JSON (for scripting)                                                  | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 
 ## `maestro-cli cue activity`
 
@@ -2993,6 +3029,19 @@ Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interf
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli live tunnel-config`
+
+Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.
+
+| Option                | Description                                                                       | Default |
+| --------------------- | --------------------------------------------------------------------------------- | ------- |
+| `--hostname <host>`   | Public hostname routed to the tunnel (e.g. maestro.example.com)                   | -       |
+| `--token <token>`     | Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file) | -       |
+| `--token-file <path>` | Read the tunnel token from a file                                                 | -       |
+| `--name <tunnel>`     | Name or UUID of a tunnel made with `cloudflared tunnel create`                    | -       |
+| `--clear`             | Forget the named tunnel and go back to quick tunnels                              | -       |
+| `--json`              | Output as JSON (for scripting)                                                    | -       |
 
 ## `maestro-cli tab`
 
@@ -5380,7 +5429,7 @@ Float the window above other windows ("off" lets it fall behind them)
 
 ## `maestro-cli quick-chat tab [target]`
 
-Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)
+Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -5751,6 +5800,16 @@ Show your leaderboard standing (About's standing strip): your rank, and the cond
 | Option   | Description                        | Default |
 | -------- | ---------------------------------- | ------- |
 | `--json` | Output the standing object as JSON | -       |
+
+## `maestro-cli achievement-card`
+
+Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
+
+| Option               | Description                                     | Default |
+| -------------------- | ----------------------------------------------- | ------- |
+| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
+| `--copy`             | Put the card on the clipboard                   | -       |
+| `--json`             | Output the result as JSON                       | -       |
 
 ## `maestro-cli stats-project-tokens`
 

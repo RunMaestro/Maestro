@@ -12,7 +12,8 @@ import {
 } from '../../../renderer/hooks/input/composerKeyDown';
 import type { AgentMentionSuggestion } from '../../../shared/maestro-lib/mentions/roster';
 import { buildMentionAccept } from '../../../renderer/hooks/input/useMentionPicker';
-import { isImeComposing } from '../../../renderer/utils/ime';
+import { IME_COMPOSITION_END_GRACE_MS, isImeComposing } from '../../../renderer/utils/ime';
+import { beginImeComposition, endImeComposition } from '../../helpers/ime';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../../../renderer/hooks/ui/useOutputSearchLayer';
 
@@ -26,7 +27,11 @@ type KeyInit = {
 	nativeEvent?: { isComposing?: boolean };
 };
 
-/** An Enter as Chromium reports it mid-composition, and as Safari reports the confirming one. */
+/**
+ * An Enter as Chromium reports it mid-composition, and as Safari reports the
+ * confirming one. SAFARI_CONFIRM counts as IME only while the tracker sees a
+ * composition, so a test that presses it calls `beginImeComposition()` first.
+ */
 const CHROMIUM_COMPOSING = { nativeEvent: { isComposing: true }, keyCode: 229 };
 const SAFARI_CONFIRM = { nativeEvent: { isComposing: false }, keyCode: 229 };
 
@@ -53,6 +58,7 @@ function textareaRef() {
 
 describe('isImeComposing', () => {
 	it('reads isComposing and keyCode 229', () => {
+		beginImeComposition();
 		expect(isImeComposing(keyEvent({ key: 'Enter', ...CHROMIUM_COMPOSING }).event)).toBe(true);
 		expect(isImeComposing(keyEvent({ key: 'Enter', ...SAFARI_CONFIRM }).event)).toBe(true);
 		expect(
@@ -71,6 +77,8 @@ describe('isImeComposing', () => {
 			key: 'Escape',
 			keyCode: 229,
 		} as KeyboardEventInit);
+		expect(isImeComposing(native229)).toBe(false);
+		beginImeComposition();
 		expect(isImeComposing(native229)).toBe(true);
 
 		const nativePlain = new KeyboardEvent('keydown', { key: 'Escape' });
@@ -80,6 +88,7 @@ describe('isImeComposing', () => {
 
 describe('yieldKeyToIme', () => {
 	it('claims a listed key mid-composition without preventDefault, in both shapes', () => {
+		beginImeComposition();
 		for (const shape of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 			for (const key of ['Enter', 'Tab', 'ArrowDown', 'ArrowUp']) {
 				const { event, preventDefault, stopPropagation } = keyEvent({ key, ...shape });
@@ -292,6 +301,7 @@ describe('handleComposerPickerKey', () => {
 			{ key: 'ArrowUp' },
 			{ key: 'Escape' },
 		])('leaves %o to the IME', (init) => {
+			beginImeComposition();
 			for (const ime of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 				const p = picker({ selectedIndex: 1 });
 				const { event, preventDefault } = keyEvent({ ...init, ...ime });
@@ -471,6 +481,7 @@ describe('handleComposerSendKey', () => {
 
 	describe('during an IME composition', () => {
 		it.each([true, false])('never sends on any Enter (enterToSend %s)', (enterToSend) => {
+			beginImeComposition();
 			for (const ime of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 				for (const mods of [{}, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
 					const { handled, preventDefault } = press({ key: 'Enter', ...mods, ...ime }, enterToSend);
@@ -489,6 +500,31 @@ describe('handleComposerSendKey', () => {
 			expect(send).not.toHaveBeenCalled();
 		});
 
+		it('sends a keyCode-229 Enter outside any composition (iPadOS hardware keyboard)', () => {
+			// iPadOS Safari routes plain hardware keys through autocorrect and
+			// predictive text: Enter arrives as keyCode 229 with no composition events.
+			const { handled, preventDefault } = press({ key: 'Enter', ...SAFARI_CONFIRM }, true);
+			expect(handled).toBe(true);
+			expect(preventDefault).toHaveBeenCalled();
+			expect(send).toHaveBeenCalledTimes(1);
+		});
+
+		it('yields a keyCode-229 Enter that lands right after compositionend (macOS Safari)', () => {
+			const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+			endImeComposition();
+			now.mockReturnValue(1000 + IME_COMPOSITION_END_GRACE_MS);
+			const confirm = press({ key: 'Enter', ...SAFARI_CONFIRM }, true);
+			expect(confirm.handled).toBe(true);
+			expect(confirm.preventDefault).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+
+			// A later Enter is a deliberate keypress, not the confirmation.
+			now.mockReturnValue(1000 + IME_COMPOSITION_END_GRACE_MS + 1);
+			press({ key: 'Enter', ...SAFARI_CONFIRM }, true);
+			expect(send).toHaveBeenCalledTimes(1);
+			now.mockRestore();
+		});
+
 		it('sends again once the composition is over', () => {
 			press({ key: 'Enter', ...CHROMIUM_COMPOSING }, true);
 			press({ key: 'Enter', nativeEvent: { isComposing: false }, keyCode: 13 }, true);
@@ -498,6 +534,7 @@ describe('handleComposerSendKey', () => {
 		it.each([true, false])(
 			'claims Escape without preventDefault or blur (with target: %s)',
 			(hasTarget) => {
+				beginImeComposition();
 				for (const ime of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 					const inputRef = textareaRef();
 					inputRef.current!.focus();
@@ -524,6 +561,7 @@ describe('handleComposerSendKey', () => {
 		);
 
 		it('stops composing Escape even when isolateFromWindowKeys is true (room surface)', () => {
+			beginImeComposition();
 			for (const ime of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 				const inputRef = textareaRef();
 				const { event, preventDefault, stopPropagation } = keyEvent({ key: 'Escape', ...ime });
@@ -719,6 +757,7 @@ describe('handleComposerAgentTabKey', () => {
 		inputRef.current!.value = 'ask @co';
 		inputRef.current!.selectionStart = inputRef.current!.selectionEnd = 7;
 
+		beginImeComposition();
 		for (const ime of [CHROMIUM_COMPOSING, SAFARI_CONFIRM]) {
 			const { event, preventDefault } = keyEvent({ key: 'Tab', ...ime });
 			const accept = vi.fn();

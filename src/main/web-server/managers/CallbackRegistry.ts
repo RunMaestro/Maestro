@@ -36,6 +36,7 @@ import type {
 	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	AutoRunProgrammeCommandCallback,
+	AchievementCardCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
@@ -202,6 +203,7 @@ export interface WebServerCallbacks {
 	chatShellCommand: ChatShellCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback | null;
+	achievementCardCommand: AchievementCardCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
 	throughputGaugeCommand: ThroughputGaugeCommandCallback | null;
@@ -441,6 +443,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
+	achievementCardCommand: () => notConfigured('The achievement card is not configured'),
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),
 	throughputGaugeCommand: () => notConfigured('Throughput Gauge commands are not configured'),

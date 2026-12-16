@@ -14,6 +14,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Theme, Shortcut } from '../types';
 import type { FileNode } from '../types/fileTree';
 import { fuzzyMatchWithScore } from '../utils/search';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -270,6 +271,8 @@ export function FileSearchModal({
 		},
 		[category, handleCategoryChange, visibleCategories]
 	);
+	// The category pills are tabs, so the app-wide tab chord walks them too.
+	useBracketCycle(stepCategory, visibleCategories.length > 1);
 
 	// Scroll the selection into view. This is the ONLY thing allowed to move this
 	// list on its own, and it fires only when `selectedIndex` actually changes -

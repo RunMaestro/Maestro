@@ -73,10 +73,16 @@ export interface GroupChatWorkflowRun {
 	 * cannot turn a read-only plan into a read-write run.
 	 */
 	readOnly?: boolean;
+	/**
+	 * When the user dismissed the finished run's banner (the Stage Strip's X, or
+	 * `maestro-cli group-chat workflow --dismiss`). Set only on a complete or aborted run;
+	 * a new plan is a new run without it, so its banner shows again.
+	 */
+	dismissedAt?: number;
 }
 
 /** What a caller can do to a chat's workflow run: the Stage Strip's buttons, and the CLI's flags. */
-export const GROUP_CHAT_WORKFLOW_ACTIONS = ['show', 'approve', 'cancel'] as const;
+export const GROUP_CHAT_WORKFLOW_ACTIONS = ['show', 'approve', 'cancel', 'dismiss'] as const;
 export type GroupChatWorkflowAction = (typeof GROUP_CHAT_WORKFLOW_ACTIONS)[number];
 
 export function isGroupChatWorkflowAction(value: unknown): value is GroupChatWorkflowAction {

@@ -498,7 +498,8 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 ### Rules for a new surface
 
 - Gate a simplification on `usePhoneLayout()` (or the CSS twin), never on `isCoarsePointer()` alone.
-- A touch gesture gates on `isCoarsePointer()`; use `LongPressable` for long-press and `useSwipeGestures` for swipes rather than hand-rolling timers.
+- A touch AFFORDANCE that changes what a mouse sees (always-visible row actions, tap instead of hover) gates on `isCoarsePointer()`; use `LongPressable` for long-press and `useSwipeGestures` for swipes rather than hand-rolling timers. A handler wired to `onTouch*` needs no pointer gate at all: it only ever runs for a touch, and the query fails on a tablet with a trackpad attached, where the primary pointer is fine and the finger still works.
+- A swipe gesture reuses the shared start guards in `src/renderer/utils/touch.ts`: `SWIPE_START_IGNORED_SELECTOR` (text fields, resize grips, `data-no-swipe-dismiss`) and, for a horizontal swipe, `swipeWouldScroll()` so a tab strip or a wide table keeps its own scroll.
 - A tab chip's menu renders through `TabOverlayPortal`; do not `createPortal` a `fixed z-[100]` shell by hand. Any OTHER surface that needs a bottom sheet uses `<PhoneBottomSheet>` directly - it is the shell `TabOverlayPortal` itself draws, so the scrim, the grip swipe, the close button and the safe-area padding are written once.
 - A three-state setting that tap-cycles beside a mouse becomes a LIST on a phone. Cycling one step per tap hides the options, offers no way back, and makes the user tap through a state they did not want (see `ComposerOptionsSheet`, which lists Access, Thinking, Effort, and Model instead of stepping them). Write the "set this mode" field patch beside the existing cycle patch in `tabHelpers/focusFields.ts` and have the cycle delegate to it, rather than adding a second copy of the invariant.
 - A control that hides its label on a phone keeps its `title` (or `aria-label`), so it keeps an accessible name and a long-press tooltip.
@@ -513,6 +514,56 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 - A surface that pans on drag (a canvas, a graph) opts out of the swipe-to-dismiss safety net with `data-no-swipe-dismiss` on its root.
 - Never host a gesture in an invisible `position: fixed` strip. The drawer-opening edge swipes used to live in two such strips, and the left one sat above the tab bar and swallowed every tap on the magnifier and the first chip. Gate the gesture on WHERE the touch starts instead (`useEdgeSwipeHandlers`, spread on the app shell).
 - A sheet that covers the element that opened it must ignore the synthesized mouse and click events that trail a long-press release (`PHONE_SHEET_SCRIM_ARM_MS`, the `scrimArmMs` default on `<PhoneBottomSheet>`), or it closes the instant the finger lifts. A sheet opened by a plain TAP has no such trailer and passes `scrimArmMs={0}`, so its first dismissal is not swallowed.
+
+---
+
+### Tablets
+
+A tablet is not a phone and not a desktop: it has a finger and it has room. An
+iPad mini is 744pt wide upright (`sm`, so the panels are drawers) and 1133pt
+sideways (`lg`, so they are columns), and the same person turns it between the
+two. Nothing may therefore depend on "narrow" to work for a finger.
+
+- **Side panel swipes work at every width** (`useDrawerSwipes`). Swipe in from
+  the left or right screen edge to open the Left Bar or Right Bar; swipe an open
+  panel toward its own edge to close it. As drawers one is open at a time and
+  the backdrop closes it. As columns both can be open, so each edge is armed on
+  its own and each panel closes only itself. The gesture was once armed only
+  below 768px, which left a sideways tablet with the header buttons alone.
+- **Anything with previous / next pages with a swipe** (`useSwipeNavigation`).
+  Swipe left for the next item, right for the previous one: image lightboxes,
+  History and table-row detail, calendar months, tour steps, the media queue,
+  Did You Know tips, Crew pushbacks and Crew replay beats. A
+  new surface with chevrons spreads the same hook on its content.
+- **Side panel widths belong to the device.** A browser keeps its own Left Bar
+  and Right Bar widths in `localStorage` (`sidePanelWidth.ts`) and never reads
+  or writes the desktop's `leftSidebarWidth` / `rightPanelWidth`. Widths picked
+  for a 27 inch monitor are wrong on a 744pt screen, and a drag on the tablet
+  must not rearrange the desktop.
+- **The grip resizes columns and tablet drawers alike.** At `sm` in web-desktop
+  the drawer takes its width from `--maestro-side-panel-width` (capped at
+  85vw); the base drawer rule's `!important` width used to swallow the drag.
+  Phone drawers are full-width and have no grip.
+- **Both panels are open only when both fit** (`useSidePanelFit`). The Left Bar,
+  a 300px main panel, and a 360px Right Bar need 916pt at the default Left Bar
+  width. An upright iPad Air (820pt) or Pro 11 (834pt) does not have it, so
+  opening one panel there folds the other instead of pushing the Right Bar off
+  the screen.
+- **The coarse-pointer reveal skips tooltips.** `(pointer: coarse)` forces every
+  `opacity-0 group-hover:opacity-100` control visible, because a finger cannot
+  hover. A hover tooltip uses the same classes, so the rule excludes anything
+  carrying `pointer-events-none`. Without that, the folded Left Bar (shown at
+  `sm` and up, hidden on a phone) painted the hover card of every agent over
+  the main panel at once. A new hover tooltip must carry `pointer-events-none`.
+- **Size a row to its container, not the viewport.** With both panels open at
+  1133pt the main panel is about 490px wide while the viewport still reads
+  `lg`, so an `isNarrow` branch never fires. The composer toolbar overlapped its
+  own pills there until its primary group stopped shrinking and let the toggle
+  group wrap. Reach for `flex-wrap` with unshrinkable groups, `FittingPillRow`,
+  or `useElementWidth()` before a viewport breakpoint.
+
+Verify a tablet change the same way as a phone change, with the emulated
+viewport set to 744x1133 and 1133x744 and touch emulation on.
 
 ---
 
@@ -668,25 +719,29 @@ Wiring the factory into the bridge therefore requires an echo-suppression design
 
 ## Key Files Reference
 
-| Concern               | Primary Files                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Browser entry / boot  | `src/web-desktop/bootstrap.ts`, `src/web-desktop/index.html`                                                           |
-| Electron/Sentry shims | `src/web-desktop/electron-shim.ts`, `src/web-desktop/sentry-shim.ts`                                                   |
-| Bundle build          | `vite.config.web-desktop.mts` (`npm run dev:web-desktop` / `build:web-desktop`)                                        |
-| Web server + bridge   | `src/main/web-server/WebServer.ts`, `src/main/web-server/routes/staticRoutes.ts`                                       |
-| Push-event fan-out    | `src/main/utils/safe-send.ts` (`broadcastBridgeEvent`)                                                                 |
-| Cross-client sessions | `src/renderer/hooks/session/useSessionLifecycleSync.ts`, `src/renderer/utils/activeSessionPersistence.ts`              |
-| Touch primitives      | `src/renderer/utils/touch.ts`                                                                                          |
-| Touch/keyboard/voice  | `src/renderer/hooks/utils/{useKeyboardVisibility,useLongPress,useSwipeGestures,useVoiceInput}.ts`                      |
-| Phone layout gate     | `src/renderer/hooks/ui/useViewportBreakpoint.ts` (`usePhoneLayout`), `src/renderer/index.css` ("Phone layout")         |
-| Phone tab sheet       | `src/renderer/components/TabBar/TabOverlayPortal.tsx`, `src/renderer/components/shared/LongPressable.tsx`              |
-| Phone composer fold   | `src/renderer/components/InputArea/components/PhoneComposerHandle.tsx`                                                 |
-| Edge-swipe openers    | `src/renderer/hooks/utils/useEdgeSwipeHandlers.ts` (spread on the shell root in `AppShell.tsx`)                        |
-| Swipe-to-dismiss      | `src/renderer/hooks/ui/useLayerSwipeDismiss.ts` (mounted in `LayerStackContext.tsx`)                                   |
-| Web image route       | `src/main/web-server/routes/imageRoutes.ts`, `src/renderer/utils/sessionImageSrc.ts`, `src/shared/sessionImageRefs.ts` |
-| Terminal touch        | `src/renderer/components/TerminalTouchBar.tsx`, `src/renderer/utils/terminalKeys.ts`                                   |
-| PWA assets            | `src/web/public/` (manifest.json, sw.js, icons/)                                                                       |
-| PWA registration      | `src/web/utils/serviceWorker.ts`                                                                                       |
+| Concern               | Primary Files                                                                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser entry / boot  | `src/web-desktop/bootstrap.ts`, `src/web-desktop/index.html`                                                                                        |
+| Electron/Sentry shims | `src/web-desktop/electron-shim.ts`, `src/web-desktop/sentry-shim.ts`                                                                                |
+| Bundle build          | `vite.config.web-desktop.mts` (`npm run dev:web-desktop` / `build:web-desktop`)                                                                     |
+| Web server + bridge   | `src/main/web-server/WebServer.ts`, `src/main/web-server/routes/staticRoutes.ts`                                                                    |
+| Push-event fan-out    | `src/main/utils/safe-send.ts` (`broadcastBridgeEvent`)                                                                                              |
+| Cross-client sessions | `src/renderer/hooks/session/useSessionLifecycleSync.ts`, `src/renderer/utils/activeSessionPersistence.ts`                                           |
+| Touch primitives      | `src/renderer/utils/touch.ts`                                                                                                                       |
+| Touch/keyboard/voice  | `src/renderer/hooks/utils/{useKeyboardVisibility,useLongPress,useSwipeGestures,useVoiceInput}.ts`                                                   |
+| Phone layout gate     | `src/renderer/hooks/ui/useViewportBreakpoint.ts` (`usePhoneLayout`), `src/renderer/index.css` ("Phone layout")                                      |
+| Phone tab sheet       | `src/renderer/components/TabBar/TabOverlayPortal.tsx`, `src/renderer/components/shared/LongPressable.tsx`                                           |
+| Phone composer fold   | `src/renderer/components/InputArea/components/PhoneComposerHandle.tsx`                                                                              |
+| Side panel widths     | `src/renderer/utils/sidePanelWidth.ts` (per-client persistence, the drawer width variable), `src/renderer/hooks/ui/useResizablePanel.ts` (the drag) |
+| Side panel fit        | `src/renderer/utils/sidePanelFit.ts`, `src/renderer/hooks/ui/useSidePanelFit.ts` (one panel at a time when both do not fit)                         |
+| Side panel swipes     | `src/renderer/hooks/ui/useDrawerSwipes.ts` (edge openers on the shell root, a closer on each panel, in `AppShell.tsx`)                              |
+| Edge-swipe gate       | `src/renderer/hooks/utils/useEdgeSwipeHandlers.ts` (composed by `useDrawerSwipes`)                                                                  |
+| Swipe-to-dismiss      | `src/renderer/hooks/ui/useLayerSwipeDismiss.ts` (mounted in `LayerStackContext.tsx`)                                                                |
+| Swipe previous / next | `src/renderer/hooks/ui/useSwipeNavigation.ts` (start guard in `hooks/utils/swipeStartGuard.ts`)                                                     |
+| Web image route       | `src/main/web-server/routes/imageRoutes.ts`, `src/renderer/utils/sessionImageSrc.ts`, `src/shared/sessionImageRefs.ts`                              |
+| Terminal touch        | `src/renderer/components/TerminalTouchBar.tsx`, `src/renderer/utils/terminalKeys.ts`                                                                |
+| PWA assets            | `src/web/public/` (manifest.json, sw.js, icons/)                                                                                                    |
+| PWA registration      | `src/web/utils/serviceWorker.ts`                                                                                                                    |
 
 ---
 
@@ -743,4 +798,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A tab chip on a phone:** mark the label `data-tab-label` and the close button `data-tab-close`; the phone rules key on those attributes
 - **A modal that fills a phone:** nothing to write: pass a `resizeKey` and the phone stylesheet makes the modal full-screen
 - **Swipe down to close a modal on a phone:** `useLayerSwipeDismiss()` in `src/renderer/hooks/ui/useLayerSwipeDismiss.ts`; a panning surface opts out with `data-no-swipe-dismiss`
+- **Opening and closing the side panels with a finger (every width):** `useDrawerSwipes()` in `src/renderer/hooks/ui/useDrawerSwipes.ts`; start guards `SWIPE_START_IGNORED_SELECTOR`, `swipeWouldScroll()` in `src/renderer/utils/touch.ts`
+- **Where a side panel width is remembered (per client, never synced):** `persistSidePanelWidth()`, `readPersistedSidePanelWidth()`, `SIDE_PANEL_WIDTH_CSS_VAR` in `src/renderer/utils/sidePanelWidth.ts`.
+- **Whether both side panels fit as columns:** `sidePanelsFit()`, `MAIN_PANEL_MIN_WIDTH` in `src/renderer/utils/sidePanelFit.ts`, enforced by `useSidePanelFit()` in `src/renderer/hooks/ui/useSidePanelFit.ts`.
+- **Swipe to the previous / next item:** `useSwipeNavigation({ onPrevious, onNext })` in `src/renderer/hooks/ui/useSwipeNavigation.ts`, over the shared start guard `canStartHorizontalSwipe()` / `guardSwipeStart()` in `src/renderer/hooks/utils/swipeStartGuard.ts`.
 - **Clearing the iOS status bar in a home-screen web app:** `--maestro-top-inset` and `--maestro-viewport-height` in `src/renderer/index.css`, fed by `installStandaloneStatusBarInset()` in `src/renderer/utils/standaloneStatusBar.ts`

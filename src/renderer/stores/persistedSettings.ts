@@ -17,6 +17,12 @@ export interface PersistedSettingOptions<T> {
 	/** Optional gate deciding whether to persist after updating state. Defaults to always persist. */
 	shouldPersist?: (value: T) => boolean;
 	/**
+	 * Write the value somewhere other than the shared settings store (a side
+	 * panel width a web-desktop client keeps per device). Defaults to
+	 * `window.maestro.settings.set(key, value)`.
+	 */
+	persist?: (value: T) => void;
+	/**
 	 * Parse/validate a loaded value from `allSettings[key]`.
 	 * Return `undefined` to ignore an invalid stored value and keep the current/default value.
 	 */
@@ -151,7 +157,8 @@ export function createPersistedSettings<S extends Record<string, unknown>>(
 				const next = spec?.sanitize ? spec.sanitize(value) : value;
 				set({ [field]: next } as Partial<PersistedState<S>>);
 				if (!spec?.shouldPersist || spec.shouldPersist(next)) {
-					window.maestro.settings.set(storageKey, next);
+					if (spec?.persist) spec.persist(next);
+					else window.maestro.settings.set(storageKey, next);
 				}
 			};
 		}

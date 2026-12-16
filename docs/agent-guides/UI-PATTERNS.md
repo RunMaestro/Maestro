@@ -262,15 +262,26 @@ sixty.
 
 Who persists the width depends on where the pane lives:
 
-- **A top-level chrome pane** (Left Bar, Right Bar) is a real setting. Pass
-  `settingsKey` and back it with a `settingsStore` field, so it round-trips
-  through settings like any other preference.
+The hook never writes a setting itself. The `setWidth` it is handed commits the
+width AND owns persistence:
+
+- **A top-level chrome pane** (Left Bar, Right Bar) is backed by a
+  `settingsStore` action (`setLeftSidebarWidth`, `setRightPanelWidth`), which
+  persists through `persistSidePanelWidth()` in
+  `src/renderer/utils/sidePanelWidth.ts`. That is per client: the desktop keeps
+  the width in the shared settings, a web-desktop browser keeps its own in
+  `localStorage`, and neither moves the other's panels.
 - **A pane inside another surface** (a preview inside a modal, a split inside a
   panel) is a view preference, not a setting. Pair the hook with
   `usePersistedPanelWidth(storageKey, { defaultWidth, minWidth, maxWidth })`
   from `src/renderer/hooks/ui/usePersistedPanelWidth.ts` - the numeric
-  counterpart to `usePersistedToggle` - and **omit `settingsKey`**, or the hook
-  writes the same number a second time under a key nothing reads back.
+  counterpart to `usePersistedToggle`.
+
+A drag starts from the width the pane HAS and commits the width it ended at on
+screen, not the number the pointer asked for. A pane the layout is squeezing
+(two wide panels on a small screen) otherwise has a dead grip: the stored width
+is larger than the rendered one, so nothing moves until the pointer has crossed
+the whole difference.
 
 Stored bounds and the live clamp are two different questions, and conflating
 them is what lets a pane swallow its own container. The stored bounds decide
@@ -822,6 +833,8 @@ Reach for it whenever a box has BOTH a capped height and content that arrives ov
 **Pinning is derived from geometry, never remembered.** The hook recomputes "are we at the bottom" from `scrollHeight - scrollTop - clientHeight` on every scroll event rather than tracking whether a scroll was the user's or its own. A remembered flag needs to tell those apart, which means a guard flag, which means a race the moment a scroll event does not arrive - scrolling to where you already are fires nothing. Geometry has no such ambiguity: after the hook scrolls to the bottom it IS at the bottom, so the event its own scroll produces recomputes to exactly the state it just set. Do NOT "optimize" this into a boolean the hook sets and trusts.
 
 It uses `useLayoutEffect`, not `useEffect`: the scroll has to land in the same frame as the new content, or the box paints once at the old position and the output visibly jumps afterwards. The 50px bottom threshold matches the transcript's own in `TerminalOutput`, so a card follows its output on the same terms the conversation around it does.
+
+**A pill that takes the reader back.** A conversation that floats a "jump to the latest" pill once the reader scrolls up uses `useStickToBottomState(contentKey, { itemCount })`, the same hook with its state exposed: `isAtBottom` (show the pill while false), `hasNewContent` (something grew below the reader), `newItemCount` (items added while scrolled up, from `itemCount`; pass only what is news to the reader, so Quick Chat counts replies and not the user's own messages), and `scrollToBottom()` for the pill and the Jump to Bottom shortcut. The pill itself is `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`, shared by the AI Terminal and Quick Chat. A box that mounts again (Quick Chat's conversation returning from behind a picker) starts back at its newest content.
 
 Distinct from `useScrollIntoView` (brings ONE element into view inside a list, for keyboard navigation) and from `TerminalOutput`'s MutationObserver auto-scroll (owns the whole conversation pane). Pick by scope: one self-contained box, one element in a list, or the whole pane.
 

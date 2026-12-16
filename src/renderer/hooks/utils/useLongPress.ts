@@ -25,8 +25,8 @@ export interface UseLongPressOptions {
 }
 
 export interface UseLongPressReturn {
-	/** Ref to attach to the pressable element */
-	elementRef: React.RefObject<HTMLElement | null>;
+	/** Ref to attach to the pressable element (mutable, so a callback ref can share it) */
+	elementRef: React.MutableRefObject<HTMLElement | null>;
 	/** Touch event handlers to spread onto the element */
 	handlers: {
 		onTouchStart: (e: React.TouchEvent) => void;

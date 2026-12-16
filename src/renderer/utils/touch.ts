@@ -23,6 +23,12 @@ export const GESTURE_THRESHOLDS = {
 	swipeDistance: 50,
 	/** Maximum time (ms) for swipe gesture */
 	swipeTime: 300,
+	/**
+	 * Maximum time (ms) for a deliberate swipe across a panel or a page (side
+	 * panels, previous / next). A finger crossing a tablet-sized surface is
+	 * slower than a phone flick, and 300ms dropped real swipes.
+	 */
+	deliberateSwipeTime: 500,
 	/** Distance (px) for pull-to-refresh trigger */
 	pullToRefresh: 80,
 	/** Long press duration (ms) */
@@ -50,6 +56,46 @@ export function isTapGesture(
 	tolerance: number = GESTURE_THRESHOLDS.tapMoveTolerance
 ): boolean {
 	return Math.abs(end.x - start.x) <= tolerance && Math.abs(end.y - start.y) <= tolerance;
+}
+
+/**
+ * Elements a swipe gesture never STARTS from: a text field (a drag there moves
+ * the caret or selects), a resize grip (the drag is the resize), and any
+ * surface that pans on drag and opted out with `data-no-swipe-dismiss`.
+ */
+export const SWIPE_START_IGNORED_SELECTOR =
+	'input, textarea, select, [contenteditable="true"], [data-no-swipe-dismiss], .resize-handle, [data-resize-handle]';
+
+/** Which way the finger travels in a horizontal swipe. */
+export type HorizontalSwipeDirection = 'left' | 'right';
+
+/**
+ * True when a horizontal swipe in `direction` that starts on `target` would
+ * scroll something: an ancestor (up to, not including, `boundary`) that scrolls
+ * sideways and still has room to move that way. A swipe there is the user
+ * scrolling that strip (a tab bar, a wide table, a code block), not asking for
+ * a drawer. A strip already at its end passes the gesture on, the way a native
+ * scroller hands a swipe to whatever is under it.
+ *
+ * A finger moving RIGHT pulls content from the left, so it scrolls only while
+ * `scrollLeft > 0`; a finger moving LEFT scrolls while content remains past
+ * the right edge.
+ */
+export function swipeWouldScroll(
+	target: Element | null,
+	direction: HorizontalSwipeDirection,
+	boundary?: Element | null
+): boolean {
+	for (let el = target; el && el !== boundary && el !== document.body; el = el.parentElement) {
+		const room = el.scrollWidth - el.clientWidth;
+		// Truncated text also reports scrollWidth > clientWidth, so the cheap
+		// size test only selects candidates; the computed overflow decides.
+		if (room <= 1) continue;
+		const overflowX = getComputedStyle(el).overflowX;
+		if (overflowX !== 'auto' && overflowX !== 'scroll') continue;
+		if (direction === 'right' ? el.scrollLeft > 0 : el.scrollLeft < room - 1) return true;
+	}
+	return false;
 }
 
 /**

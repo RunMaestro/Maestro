@@ -22,6 +22,7 @@ import { getStatusForeground } from '../../shared/colorContrast';
 import type { FileNode } from '../types/fileTree';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -150,6 +151,12 @@ export function HistoryDetailModal({
 		}
 	}, [hasNext, filteredEntries, currentIndex, onNavigate]);
 
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: hasPrev ? goToPrev : undefined,
+		onNext: hasNext ? goToNext : undefined,
+		enabled: !showDeleteConfirm,
+	});
+
 	useModalLayer(MODAL_PRIORITIES.CONFIRM, undefined, () => {
 		if (showDeleteConfirm) {
 			setShowDeleteConfirm(false);
@@ -263,6 +270,7 @@ export function HistoryDetailModal({
 					borderColor: theme.colors.border,
 				}}
 				data-modal-resize-key="history-detail"
+				{...swipeNavigation}
 			>
 				<ResizeHandles
 					onResizeStart={resizableModal.onResizeStart}

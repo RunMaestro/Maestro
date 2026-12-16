@@ -1,10 +1,15 @@
 /**
- * Tests for `listUncheckedTaskTexts()` in shared/markdownTaskScan.ts: the
- * names the Auto Run programme prints for tasks a run left undone.
+ * Tests for `listUncheckedTaskTexts()` and `firstMarkdownHeading()` in
+ * shared/markdownTaskScan.ts: the names the Auto Run programme prints for
+ * tasks a run left undone, and for the documents it worked.
  */
 
 import { describe, it, expect } from 'vitest';
-import { countMarkdownTasks, listUncheckedTaskTexts } from '../../shared/markdownTaskScan';
+import {
+	countMarkdownTasks,
+	firstMarkdownHeading,
+	listUncheckedTaskTexts,
+} from '../../shared/markdownTaskScan';
 
 describe('listUncheckedTaskTexts', () => {
 	it('lists each unchecked task text, in document order, without the box', () => {
@@ -30,5 +35,27 @@ describe('listUncheckedTaskTexts', () => {
 
 	it('lists nothing for a finished document', () => {
 		expect(listUncheckedTaskTexts('- [x] done\n- [X] also done')).toEqual([]);
+	});
+});
+
+describe('firstMarkdownHeading', () => {
+	it('prefers the first top-level heading, past front matter and a fence', () => {
+		const doc = [
+			'---',
+			'title: ignored',
+			'---',
+			'## Overview',
+			'```md',
+			'# Not this one',
+			'```',
+			'# Harness Deep Dives ##',
+			'# Later',
+		].join('\n');
+		expect(firstMarkdownHeading(doc)).toBe('Harness Deep Dives');
+	});
+
+	it('falls back to the first heading of any level, and to nothing', () => {
+		expect(firstMarkdownHeading('intro\n### Tasks\n## More')).toBe('Tasks');
+		expect(firstMarkdownHeading('- [ ] just a task\n#hashtag')).toBeUndefined();
 	});
 });

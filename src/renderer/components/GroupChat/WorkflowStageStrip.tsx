@@ -1,16 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
-import type { GroupChatWorkflowStageStatus } from '../../../shared/group-chat-workflow-types';
+import { X } from 'lucide-react';
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowStageStatus,
+} from '../../../shared/group-chat-workflow-types';
+import { isRunDismissed } from '../../../shared/maestro-lib/groupchat/workflow/state';
 import type { Theme } from '../../types';
 import { selectWorkflowRun, useGroupChatStore } from '../../stores/groupChatStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { ipcErrorMessage } from '../../../shared/serializeError';
+import { Markdown } from '../Markdown';
+import { GhostIconButton } from '../ui/GhostIconButton';
 
 interface WorkflowStageStripProps {
 	theme: Theme;
 	groupChatId: string;
 }
 
-type PendingAction = 'start' | 'discard' | 'cancel' | null;
+type PendingAction = 'start' | 'discard' | 'cancel' | 'dismiss' | null;
+type StripAction = Exclude<PendingAction, null>;
+
+/** The workflow action each Stage Strip control sends (Discard ends a waiting plan, as Cancel does). */
+const STRIP_ACTIONS: Record<StripAction, GroupChatWorkflowAction> = {
+	start: 'approve',
+	discard: 'cancel',
+	cancel: 'cancel',
+	dismiss: 'dismiss',
+};
+
+const STRIP_ACTION_REFUSED: Record<StripAction, string> = {
+	start: 'Could not start the workflow',
+	discard: 'Could not cancel the workflow',
+	cancel: 'Could not cancel the workflow',
+	dismiss: 'Could not dismiss the workflow result',
+};
 
 /** Compact, chat-native status and controls for the active workflow run. */
 export function WorkflowStageStrip({
@@ -46,26 +69,27 @@ export function WorkflowStageStrip({
 		}
 	}, [isTerminal, setWorkflowRun, userMessageCount]);
 
-	if (!run) return null;
+	// A finished run the user dismissed stays hidden (the mark is saved on the run, so it
+	// survives a reload); a new plan is a new run and shows again.
+	if (!run || isRunDismissed(run)) return null;
 
 	const { plan } = run;
 	const stageCount = plan.stages.length;
 	const stageLabel = `${stageCount} stage${stageCount === 1 ? '' : 's'}`;
 
-	const runAction = async (action: Exclude<PendingAction, null>): Promise<void> => {
+	const runAction = async (action: StripAction): Promise<void> => {
 		if (pendingAction) return;
 		setPendingAction(action);
 		try {
 			const result = await window.maestro.groupChat.workflowAction(
 				groupChatId,
-				action === 'start' ? 'approve' : 'cancel'
+				STRIP_ACTIONS[action]
 			);
 			// The run's change also arrives on `workflowRunChanged`; a refusal arrives only here.
 			if (!result.ok) {
 				notifyToast({
 					color: 'yellow',
-					title:
-						action === 'start' ? 'Could not start the workflow' : 'Could not cancel the workflow',
+					title: STRIP_ACTION_REFUSED[action],
 					message: result.error,
 					flashWhenToastsOff: true,
 				});
@@ -88,38 +112,70 @@ export function WorkflowStageStrip({
 		color: theme.colors.textMain,
 	};
 
+	const dismissButton = (
+		<GhostIconButton
+			onClick={() => void runAction('dismiss')}
+			disabled={pendingAction !== null}
+			ariaLabel="Dismiss workflow result"
+			title="Dismiss"
+			color={theme.colors.textDim}
+			className="shrink-0"
+			testId="workflow-strip-dismiss"
+		>
+			<X className="w-3.5 h-3.5" />
+		</GhostIconButton>
+	);
+
 	if (run.status === 'complete') {
 		return (
 			<div
-				className="select-none shrink-0 border-t px-4 py-2 text-xs"
+				className="select-none shrink-0 flex items-center gap-2 border-t px-4 py-2 text-xs"
 				style={rootStyle}
 				role="status"
 				aria-live="polite"
 				data-testid="workflow-stage-strip"
 			>
-				<span className="font-medium" style={{ color: theme.colors.success }}>
-					Workflow complete:
-				</span>{' '}
-				{plan.title} · {stageLabel} finished
+				<span className="min-w-0 flex-1 truncate">
+					<span className="font-medium" style={{ color: theme.colors.success }}>
+						Workflow complete:
+					</span>{' '}
+					{plan.title} · {stageLabel} finished
+				</span>
+				{dismissButton}
 			</div>
 		);
 	}
 
 	if (run.status === 'aborted') {
 		const failedStage = plan.stages.find((stage) => run.stageStatuses[stage.id] === 'failed');
+		// The reason is often the moderator's whole reply (tables, code), already shown in
+		// full in the transcript above: render it as markdown in a short scrolling box.
+		const reason = run.abortReason?.trim();
 		return (
 			<div
-				className="select-none shrink-0 border-t px-4 py-2 text-xs"
+				className="select-none shrink-0 flex items-start gap-2 border-t px-4 py-2 text-xs"
 				style={rootStyle}
 				role="status"
 				aria-live="polite"
 				data-testid="workflow-stage-strip"
 				data-status={failedStage ? 'failed' : 'aborted'}
 			>
-				<span className="font-medium" style={{ color: theme.colors.error }}>
-					{failedStage ? `Workflow failed at ${failedStage.name}:` : 'Workflow aborted:'}
-				</span>{' '}
-				{run.abortReason ?? plan.title}
+				<div className="min-w-0 flex-1">
+					<span className="font-medium" style={{ color: theme.colors.error }}>
+						{failedStage ? `Workflow failed at ${failedStage.name}:` : 'Workflow aborted:'}
+					</span>
+					{reason ? (
+						<div
+							className="select-text mt-1 max-h-24 overflow-y-auto"
+							data-testid="workflow-abort-reason"
+						>
+							<Markdown content={reason} theme={theme} preset="chat" className="text-xs" />
+						</div>
+					) : (
+						<> {plan.title}</>
+					)}
+				</div>
+				{dismissButton}
 			</div>
 		);
 	}

@@ -462,7 +462,9 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'The newest finished Auto Run, printed as a theatre programme.',
 		shortcutId: 'autoRunProgramme',
 		commandPalette: 'Show last Auto Run programme',
-		click: 'Auto Run Programme in the Left Bar hamburger menu, or View programme on a finished run',
+		// No hamburger menu entry on purpose (the maintainer's call): the
+		// programme is reached from the run it prints, not from the places menu.
+		click: "View programme on the finished notice or on the run's History entry",
 	},
 	{
 		id: 'about',

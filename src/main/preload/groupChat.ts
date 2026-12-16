@@ -156,7 +156,7 @@ export function createGroupChatApi() {
 		getModeratorSessionId: (id: string) =>
 			ipcRenderer.invoke('groupChat:getModeratorSessionId', id),
 
-		// Staged workflow runs: read the run, approve its plan, or cancel it
+		// Staged workflow runs: read the run, approve its plan, cancel it, or dismiss a finished one
 		workflowAction: (
 			id: string,
 			action: GroupChatWorkflowAction

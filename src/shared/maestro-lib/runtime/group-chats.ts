@@ -669,6 +669,7 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 					{
 						getRun: (id) => engine.getWorkflowRun(id),
 						cancel: (id) => engine.cancelWorkflow(id),
+						dismiss: (id) => engine.dismissWorkflow(id),
 						// The approval is a message like any other: refused while the chat works.
 						sendApproval: async (id, message) => {
 							const sent = await api.send(id, message);

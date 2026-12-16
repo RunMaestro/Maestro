@@ -332,6 +332,8 @@ describe('agents IPC handlers', () => {
 				'agents:getCodexUsageAccountKeys',
 				// Codex models_cache.json access programs (Daybreak compatibility).
 				'agents:getCodexModelAccess',
+				// Is a Codex account signed in right now (gates the re-auth login).
+				'agents:checkCodexSignIn',
 				// Codex rate-limit reset credits: READ the list, WRITE one back.
 				'agents:getCodexResetCredits',
 				'agents:consumeCodexResetCredit',

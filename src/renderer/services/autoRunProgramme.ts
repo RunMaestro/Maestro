@@ -56,7 +56,7 @@ export async function loadAutoRunProgramme(target: {
 	const entry = target.entryId
 		? entries.find((candidate) => candidate.id === target.entryId)
 		: findLatestProgrammeEntry(entries);
-	return entry ? buildAutoRunProgramme(entry) : null;
+	return entry ? buildAutoRunProgramme(entry, entries) : null;
 }
 
 /** Open the programme of one run (or the newest run of one agent). */
@@ -82,10 +82,18 @@ export async function openAutoRunProgramme(target: {
 
 /**
  * Open the programme of a History entry already in hand (the History panel's
- * button). Built from the row itself, so a mirrored row opens too.
+ * button). Built from the row itself, so a mirrored row opens too; the agent's
+ * local History, when it has one, only adds the notes of a run that kept none.
  */
-export function openAutoRunProgrammeForEntry(entry: HistoryEntry): boolean {
-	const programme = buildAutoRunProgramme(entry);
+export async function openAutoRunProgrammeForEntry(entry: HistoryEntry): Promise<boolean> {
+	if (!buildAutoRunProgramme(entry)) return false;
+	const runEntries = entry.sessionId
+		? await readHistory(entry.sessionId).catch((error: unknown) => {
+				captureException(error, { extra: { area: 'autoRunProgramme', action: 'readRunHistory' } });
+				return [];
+			})
+		: [];
+	const programme = buildAutoRunProgramme(entry, runEntries);
 	if (!programme) return false;
 	useModalStore.getState().openModal('autoRunProgramme', { programme });
 	return true;

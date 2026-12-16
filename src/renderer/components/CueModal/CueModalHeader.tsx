@@ -58,6 +58,9 @@ const TABS: ReadonlyArray<{
 	{ id: 'safety', label: 'Safety', icon: Shield },
 ];
 
+/** Tab ids in strip order, the order Cmd/Ctrl+Shift+[ / ] walks them. */
+export const CUE_MODAL_TAB_IDS: readonly CueModalTab[] = TABS.map((tab) => tab.id);
+
 export interface CueModalHeaderProps {
 	theme: Theme;
 	activeTab: CueModalTab;

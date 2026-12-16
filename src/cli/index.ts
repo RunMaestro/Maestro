@@ -192,6 +192,7 @@ const cueTrigger = lazyFn('cue', 'cueTrigger');
 const cueList = lazyFn('cue', 'cueList');
 const cueStatus = lazyFn('cue', 'cueStatus');
 const cueCtrlCmd = lazyNs('cue', 'cueCtrlCmd');
+const cueSuspendCmd = lazyNs('cue', 'cueSuspendCmd');
 const marketplaceCmd = lazyNs('extra', 'marketplaceCmd');
 const cueSchedule = lazyFn('cue', 'cueSchedule');
 const cueModel = lazyFn('cue', 'cueModel');
@@ -268,6 +269,7 @@ const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
+const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
@@ -1085,10 +1087,11 @@ registerGroup(
 		],
 		'stop <chat>': ["Stop a group chat's moderator and participants", groupChatCmd.groupChatStop],
 		'workflow <chat>': [
-			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it",
+			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner",
 			{
 				'--approve': 'Approve the plan waiting for approval (sends the moderator "go")',
 				'--cancel': 'Cancel the workflow that is running or waiting for approval',
+				'--dismiss': "Dismiss a finished (complete or failed) run's banner in the chat",
 			},
 			groupChatCmd.groupChatWorkflow,
 		],
@@ -1643,6 +1646,36 @@ registerSubcommands(
 			'Turn a Cue subscription off without deleting it',
 			{ '-a, --agent <id>': 'Disambiguate a name several agents share' },
 			cueCtrlCmd.cueDisable,
+		],
+		// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
+		// buttons. Writes the agents' cue.yaml directly, so it works with the app closed.
+		pipelines: [
+			'List Cue pipelines with their owning agent, group, and suspended state',
+			{
+				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
+				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+			},
+			cueSuspendCmd.cuePipelines,
+		],
+		'suspend [pipelines...]': [
+			'Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Suspend every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Suspend every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueSuspend,
+		],
+		'resume [pipelines...]': [
+			'Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Resume every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Resume every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueResume,
 		],
 		activity: [
 			'Show recent Cue runs, newest first',
@@ -2802,6 +2835,18 @@ registerGroup(
 		'tunnel <state>': [
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
 			(state, options) => liveCmd.liveTunnel(state, options),
+		],
+		'tunnel-config': [
+			'Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.',
+			{
+				'--hostname <host>': 'Public hostname routed to the tunnel (e.g. maestro.example.com)',
+				'--token <token>':
+					'Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file)',
+				'--token-file <path>': 'Read the tunnel token from a file',
+				'--name <tunnel>': 'Name or UUID of a tunnel made with `cloudflared tunnel create`',
+				'--clear': 'Forget the named tunnel and go back to quick tunnels',
+			},
+			(options) => liveCmd.liveTunnelConfig(options),
 		],
 	},
 	{ json: true }
@@ -4221,7 +4266,7 @@ registerSubcommands(
 		),
 		'tab [target]': qcState(
 			'tab',
-			"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
+			"Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)"
 		),
 		'thinking [mode]': qcState(
 			'thinking',
@@ -4512,6 +4557,16 @@ registerSubcommands(program, {
 		undefined,
 		leaderboardCmd.leaderboardStanding,
 		{ json: 'Output the standing object as JSON' },
+	],
+	// Not gated: About Maestro's "Share Your Card", which this mirrors, is not.
+	'achievement-card': [
+		"Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows",
+		{
+			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
+			'--copy': 'Put the card on the clipboard',
+		},
+		achievementCard,
+		{ json: 'Output the result as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",

@@ -9,6 +9,9 @@
  *   with unmount-safe cleanup of all delayed bursts and the delayed close timer
  * - Escape / optional Enter dismissal (IME-guarded)
  * - Centered, themed card chrome with zoom-in / fade-out close transition
+ * - Opt-in "Opening Night" playbill dressing (`playbill`): a gilt-edged card
+ *   under a velvet curtain band with the marquee (CelebrationPlaybill.tsx).
+ *   Without it the card is plain, as the Standing Ovation wants.
  */
 
 import {
@@ -25,6 +28,8 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { Z_LAYERS } from '../../constants/zLayers';
 import { isImeComposing } from '../../utils/ime';
+import { THEATRE_COLORS } from '../../utils/theatrePalette';
+import { PlaybillHeader, type PlaybillHeaderProps } from './CelebrationPlaybill';
 
 /** Celebratory confetti color palette shared across celebration overlays. */
 export const CELEBRATION_CONFETTI_COLORS = [
@@ -50,7 +55,8 @@ export interface CelebrationOverlayProps {
 	priority: number;
 	layerName: string;
 	ariaLabel?: string;
-	borderColor: string;
+	/** The card's border. Defaults to gilt on a playbill, the theme accent otherwise. */
+	borderColor?: string;
 	boxShadow?: string;
 	maxWidthClass?: string;
 	backdropOpacity?: number;
@@ -68,8 +74,16 @@ export interface CelebrationOverlayProps {
 	disableConfetti?: boolean;
 	onFireConfetti?: (launch: ConfettiLauncher) => void;
 	onClose: () => void;
+	/**
+	 * Dress the card as an Opening Night playbill: the velvet curtain band with
+	 * the marquee over the content, and a gilt edge. Off by default.
+	 */
+	playbill?: PlaybillHeaderProps;
 	children: ReactNode | ((ctx: CelebrationOverlayRenderProps) => ReactNode);
 }
+
+/** A gilt-edged celebration card's edge and glow (the playbill, the Standing Ovation). */
+export const GILT_CARD_SHADOW = `0 0 0 1px ${THEATRE_COLORS.goldBright}40, 0 24px 80px rgba(0, 0, 0, 0.75), 0 0 60px ${THEATRE_COLORS.gold}30`;
 
 export function CelebrationOverlay({
 	theme,
@@ -89,8 +103,11 @@ export function CelebrationOverlay({
 	disableConfetti = false,
 	onFireConfetti,
 	onClose,
+	playbill,
 	children,
 }: CelebrationOverlayProps): JSX.Element {
+	const edge = borderColor ?? (playbill ? THEATRE_COLORS.gold : theme.colors.accent);
+	const shadow = boxShadow ?? (playbill ? GILT_CARD_SHADOW : `0 0 40px ${edge}40`);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
@@ -196,11 +213,12 @@ export function CelebrationOverlay({
 					onClick={(e) => e.stopPropagation()}
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
-						border: `2px solid ${borderColor}`,
-						boxShadow: boxShadow ?? `0 0 40px ${borderColor}40`,
+						border: `2px solid ${edge}`,
+						boxShadow: shadow,
 						...cardStyle,
 					}}
 				>
+					{playbill && <PlaybillHeader {...playbill} />}
 					{typeof children === 'function' ? children({ isClosing, handleClose }) : children}
 				</div>
 			</div>

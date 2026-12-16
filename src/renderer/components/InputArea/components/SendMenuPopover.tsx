@@ -359,7 +359,8 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 					/>
 				</div>
 				<p className="text-xs-plus leading-snug mt-1.5" style={{ color: theme.colors.textDim }}>
-					Right-click always shows this menu.
+					Right-click, or a long-press on a touch screen, always shows this menu. A tap always
+					sends.
 				</p>
 			</div>
 		</div>,
