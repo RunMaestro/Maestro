@@ -301,8 +301,8 @@ export function ensureCadenzaHudWindow(
 
 	win.once('ready-to-show', () => {
 		if (win.isDestroyed()) return;
-		if (hudWindow === win) hudSpaces?.summon();
-		win.showInactive();
+		if (hudWindow === win && hudSpaces) hudSpaces.summon(() => win.showInactive());
+		else win.showInactive();
 	});
 
 	win.on('closed', () => {
@@ -356,8 +356,9 @@ export function deliverCadenzaToHud(
 ): boolean {
 	const win = ensureCadenzaHudWindow(parent, deps);
 	if (win.isDestroyed()) return false;
-	// A cadenza delivered over a full-screen app shows in that app's space.
-	hudSpaces?.summon();
+	// A cadenza delivered over a full-screen app shows in that app's space. A HUD
+	// not yet painted is shown (and summoned) by its ready-to-show handler.
+	if (hudSpaces && win.isVisible()) hudSpaces.summon(() => win.showInactive());
 	if (hudReady) {
 		win.webContents.send('remote:cadenza', payload);
 	} else {

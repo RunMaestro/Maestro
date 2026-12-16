@@ -399,8 +399,8 @@ export function showQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		if (saved?.pinned === false) floatUntilBlur(win);
 		// Summoned over a full-screen app, the window must show in that app's
 		// space, not on a desktop the user cannot see.
-		quickWindowSpaces?.summon();
-		win.show();
+		if (quickWindowSpaces) quickWindowSpaces.summon(() => win.show());
+		else win.show();
 		win.focus();
 		win.webContents.send('quickChat:focusInput');
 	};

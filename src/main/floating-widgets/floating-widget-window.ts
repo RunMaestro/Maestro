@@ -234,8 +234,8 @@ export function createFloatingWidgetWindow(
 		revealPending = false;
 		if (target.isDestroyed()) return;
 		// Shown over a full-screen app, the widget appears in that app's space.
-		if (target === win) spaces?.summon();
-		target.showInactive();
+		if (target === win && spaces) spaces.summon(() => target.showInactive());
+		else target.showInactive();
 	}
 
 	function create(): BrowserWindow {
