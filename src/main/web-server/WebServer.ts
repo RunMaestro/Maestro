@@ -47,7 +47,7 @@ import {
 } from '../utils/network-address-watcher';
 import { captureException } from '../utils/sentry';
 import { WebSocketMessageHandler } from './handlers';
-import { BroadcastService } from './services';
+import { BroadcastService, startClientHeartbeat } from './services';
 import {
 	ApiRoutes,
 	AuthRoutes,
@@ -303,6 +303,8 @@ export class WebServer {
 
 	/** Releases the Web Login revocation watcher installed in start(). */
 	private unsubscribeWebUsers: (() => void) | null = null;
+	/** Stops the server-side ping loop that drops clients which stopped answering. */
+	private stopClientHeartbeat: (() => void) | null = null;
 
 	// Route instances
 	private apiRoutes: ApiRoutes;
@@ -1788,6 +1790,7 @@ export class WebServer {
 			}
 
 			this.isRunning = true;
+			this.stopClientHeartbeat = startClientHeartbeat(() => this.webClients.values());
 			if (this.lanAccess) this.startAddressWatcher();
 
 			return {
@@ -1844,6 +1847,9 @@ export class WebServer {
 
 		this.addressWatcher?.stop();
 		this.addressWatcher = null;
+
+		this.stopClientHeartbeat?.();
+		this.stopClientHeartbeat = null;
 
 		this.unsubscribeWebUsers?.();
 		this.unsubscribeWebUsers = null;

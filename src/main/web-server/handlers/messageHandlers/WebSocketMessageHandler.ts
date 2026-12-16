@@ -34,6 +34,7 @@ import { app } from 'electron';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getCommitHash } from '../../../utils/build-info';
+import { sendToClient } from '../../services/clientLiveness';
 import { LOG_CONTEXT } from './shared';
 import type {
 	WebClientMessage,
@@ -234,7 +235,7 @@ export class WebSocketMessageHandler {
 	 * Helper to send a JSON message to a client with timestamp
 	 */
 	private send(client: WebClient, data: Record<string, unknown>): void {
-		client.socket.send(JSON.stringify({ ...data, timestamp: Date.now() }));
+		sendToClient(client, JSON.stringify({ ...data, timestamp: Date.now() }));
 	}
 
 	/**
@@ -908,7 +909,9 @@ export class WebSocketMessageHandler {
 		await handleBridgeInvoke(
 			client,
 			message as unknown as Parameters<typeof handleBridgeInvoke>[1],
-			(c, payload) => c.socket.send(JSON.stringify(payload))
+			(c, payload) => {
+				sendToClient(c, JSON.stringify(payload));
+			}
 		);
 	}
 

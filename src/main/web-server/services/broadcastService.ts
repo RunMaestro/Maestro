@@ -21,8 +21,8 @@
  */
 
 import { randomUUID } from 'crypto';
-import { WebSocket } from 'ws';
 import { logger } from '../../utils/logger';
+import { sendToClient } from './clientLiveness';
 import type {
 	Theme,
 	WebClient,
@@ -155,11 +155,8 @@ export class BroadcastService {
 	private deliver(frame: ReplayFrame): void {
 		if (!this.getWebClients) return;
 		for (const client of this.getWebClients().values()) {
-			if (
-				client.socket.readyState === WebSocket.OPEN &&
-				frameReaches(frame.scope, client.subscribedSessionId)
-			) {
-				client.socket.send(frame.data);
+			if (frameReaches(frame.scope, client.subscribedSessionId)) {
+				sendToClient(client, frame.data);
 			}
 		}
 	}

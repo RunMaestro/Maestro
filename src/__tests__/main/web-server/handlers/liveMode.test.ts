@@ -54,6 +54,7 @@ function makeCtx() {
 function makeClient() {
 	let flush: (() => void) | null = null;
 	const socket = {
+		readyState: 1,
 		send: vi.fn((_data: string, cb?: () => void) => {
 			flush = cb ?? null;
 		}),
