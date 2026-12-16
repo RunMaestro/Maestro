@@ -21,11 +21,14 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import {
-	getTrackedAutoRunId,
+	autoRunCursorsMatch,
+	getLiveAutoRunCursor,
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
+	type AutoRunResumeCursor,
 } from './autoRunRestartResume';
 import { flushSessionsBeforeQuit } from './confirmQuit';
+import { hasActiveShellCommands } from './shellCommand';
 import type { RestartPendingMode } from '../stores/restartPendingStore';
 import {
 	decideAutoUpdateRestart,
@@ -110,7 +113,8 @@ export function buildAutoUpdateRestartInput(
 	const interactiveWork =
 		sessionState.sessions.some((s) => s.state === 'busy' && !runningIds.has(s.id)) ||
 		selectHasAnyRunnableQueuedWork(sessionState) ||
-		hasBusyGroupChat;
+		hasBusyGroupChat ||
+		hasActiveShellCommands();
 
 	return {
 		interactiveWork,
@@ -224,13 +228,13 @@ function refusalMessage(
 
 function decisionMatchesSavedRuns(
 	decision: AutoUpdateRestartDecision,
-	savedRuns: Map<string, string>
+	savedRuns: Map<string, AutoRunResumeCursor>
 ): decision is Extract<AutoUpdateRestartDecision, { action: 'restart' }> {
 	if (decision.action !== 'restart') return false;
 	for (const sessionId of decision.resumeSessionIds) {
-		const savedRunId = savedRuns.get(sessionId);
-		const currentRunId = getTrackedAutoRunId(sessionId);
-		if (!savedRunId || !currentRunId || savedRunId !== currentRunId) {
+		const savedCursor = savedRuns.get(sessionId);
+		const currentCursor = getLiveAutoRunCursor(sessionId);
+		if (!savedCursor || !currentCursor || !autoRunCursorsMatch(savedCursor, currentCursor)) {
 			return false;
 		}
 	}
@@ -238,14 +242,15 @@ function decisionMatchesSavedRuns(
 }
 
 /**
- * Exact-equality check against the runs that were committed to disk. Unlike
- * `decisionMatchesSavedRuns`, a run that finished and dropped out during the
- * commit await returns false so its committed checkpoint is discarded instead
- * of resuming a finished run on the next launch.
+ * Exact-equality check against the runs and cursors that were committed to
+ * disk. Unlike `decisionMatchesSavedRuns`, a run that finished and dropped out
+ * during the commit await, or advanced to a different document/loop/working
+ * copy/goal iteration, returns false so its committed checkpoint is discarded
+ * instead of resuming a finished or stale run on the next launch.
  */
 function decisionEqualsCommittedRuns(
 	decision: AutoUpdateRestartDecision,
-	committedRuns: Map<string, string>
+	committedRuns: Map<string, AutoRunResumeCursor>
 ): decision is Extract<AutoUpdateRestartDecision, { action: 'restart' }> {
 	if (decision.action !== 'restart') return false;
 	if (decision.resumeSessionIds.length !== committedRuns.size) return false;
@@ -329,11 +334,11 @@ async function performDeferredRestartExclusive(
 	}
 
 	let savedAutoRuns = false;
-	const savedRuns = new Map<string, string>();
+	const savedRuns = new Map<string, AutoRunResumeCursor>();
 	if (decision.resumeSessionIds.length > 0) {
 		for (const sessionId of decision.resumeSessionIds) {
-			const runId = getTrackedAutoRunId(sessionId);
-			if (runId) savedRuns.set(sessionId, runId);
+			const cursor = getLiveAutoRunCursor(sessionId);
+			if (cursor) savedRuns.set(sessionId, cursor);
 		}
 		try {
 			const savedCount = await saveAutoRunsForRestart('update', { attemptId, committed: false });
@@ -361,6 +366,10 @@ async function performDeferredRestartExclusive(
 			});
 			return { ok: false, stage: 'flush', error: flush.error };
 		}
+		// Switch main from the forced-quit save timeout to an abort-only prep
+		// deadline so slow post-flush Cue/terminal checks cannot close Maestro
+		// without relaunching.
+		window.maestro.app.restartPrepPending?.();
 	}
 
 	if (options?.isCancelled?.()) {
@@ -396,14 +405,14 @@ async function performDeferredRestartExclusive(
 
 	// Reconcile and commit this attempt's checkpoints: any run that finished during
 	// the save/flush drops out of activeRunIds and is removed from disk.
-	const committedRuns = new Map<string, string>();
+	const committedRuns = new Map<string, AutoRunResumeCursor>();
 	if (savedAutoRuns) {
 		const activeRunIds: string[] = [];
 		for (const sessionId of latestDecision.resumeSessionIds) {
-			const runId = savedRuns.get(sessionId);
-			if (runId) {
-				committedRuns.set(sessionId, runId);
-				activeRunIds.push(runId);
+			const cursor = savedRuns.get(sessionId);
+			if (cursor) {
+				committedRuns.set(sessionId, cursor);
+				activeRunIds.push(cursor.runId);
 			}
 		}
 		try {
@@ -416,28 +425,28 @@ async function performDeferredRestartExclusive(
 			});
 			return { ok: false, stage: 'checkpoint', error };
 		}
+	}
 
-		// Re-check Cue and terminal work that may have started during the commit await.
-		if (options?.isCancelled?.()) {
-			disarmQuitSave();
-			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-			return { ok: false, stage: 'cancelled' };
-		}
-		if ((await isCueRunActive()) || (await hasActiveTerminalWork())) {
-			disarmQuitSave();
-			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-			const waitDecision: AutoUpdateRestartDecision = {
-				action: 'wait',
-				reason: 'interactive-work',
-				sessionIds: [],
-			};
-			logger.info(
-				`${LOG_CONTEXT} Terminal or Cue work started during commit; returning to waiting`
-			);
-			return { ok: false, stage: 'busy', decision: waitDecision };
-		}
+	// Re-check Cue and terminal work on EVERY path (both with and without saved
+	// Auto Runs) right before the final synchronous check, catching commands
+	// started during the commit await or while another terminal was scanning.
+	if (options?.isCancelled?.()) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		return { ok: false, stage: 'cancelled' };
+	}
+	if ((await isCueRunActive()) || (await hasActiveTerminalWork())) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		const waitDecision: AutoUpdateRestartDecision = {
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		};
+		logger.info(`${LOG_CONTEXT} Terminal or Cue work started before commit; returning to waiting`);
+		return { ok: false, stage: 'busy', decision: waitDecision };
 	}
 
 	// Final synchronous check with zero awaits between decision and IPC call.
@@ -470,9 +479,18 @@ async function performDeferredRestartExclusive(
 		});
 		// Point of no return: updates.install() quits and installs the update.
 		options?.onCommit?.();
-		const installResult = await window.maestro.updates.install();
+		const installResult = await window.maestro.updates.install({ requireCueIdle: true });
 		if (installResult && installResult.accepted === false) {
 			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (installResult.busy) {
+				if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+				logger.info(`${LOG_CONTEXT} Update install deferred: active Cue run in main`);
+				return {
+					ok: false,
+					stage: 'busy',
+					decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+				};
+			}
 			logger.warn(`${LOG_CONTEXT} Update install refused`, undefined, {
 				error: installResult.error,
 			});
@@ -493,6 +511,15 @@ async function performDeferredRestartExclusive(
 	const result = await window.maestro.app.relaunch();
 	if (!result.success) {
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (result.busy) {
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			logger.info(`${LOG_CONTEXT} Relaunch deferred: active Cue run in main`);
+			return {
+				ok: false,
+				stage: 'busy',
+				decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+			};
+		}
 		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });
 		return {
 			ok: false,

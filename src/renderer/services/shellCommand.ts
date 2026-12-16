@@ -45,6 +45,16 @@ export const SHELL_COMMAND_OUTPUT_LIMIT = 200_000;
  */
 const activeRuns = new Map<string, { runSessionId: string; markCancelled: () => void }>();
 
+/** Count of in-flight command-card shell runs (`!` commands) in this renderer. */
+export function getActiveShellCommandCount(): number {
+	return activeRuns.size;
+}
+
+/** Whether any command-card shell run (`!` command) is currently active. */
+export function hasActiveShellCommands(): boolean {
+	return activeRuns.size > 0;
+}
+
 /** Build the per-run process id. Exported for tests. */
 export function buildShellRunSessionId(sessionId: string, runId: string): string {
 	return `${sessionId}-shell-${runId}`;

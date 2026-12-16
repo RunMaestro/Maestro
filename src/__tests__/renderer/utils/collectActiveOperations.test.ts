@@ -214,4 +214,55 @@ describe('collectActiveOperations', () => {
 		expect(ops.activeCueRunCount).toBe(0);
 		expect(ops.hasActiveOperations).toBe(false);
 	});
+
+	it('counts in-flight command-card shell runs as active operations', async () => {
+		const { runShellCommand } = await import('../../../renderer/services/shellCommand');
+		let resolveCmd!: (value: { exitCode: number }) => void;
+		let emitExit: ((sid: string, code: number) => void) | null = null;
+		const runCommand = vi.fn(
+			() =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					resolveCmd = resolve;
+				})
+		);
+		vi.stubGlobal('window', {
+			setTimeout: globalThis.setTimeout,
+			clearTimeout: globalThis.clearTimeout,
+			maestro: {
+				process: {
+					getActiveProcesses: mockGetActiveProcesses,
+					runCommand,
+					onData: vi.fn(() => () => {}),
+					onStderr: vi.fn(() => () => {}),
+					onCommandExit: vi.fn((cb: (sid: string, code: number) => void) => {
+						emitExit = cb;
+						return () => {};
+					}),
+				},
+				cue: { getActiveRuns: mockGetActiveCueRuns },
+			},
+		});
+		const session = createMockSession({ id: 'sess-cmd', name: 'Shell' });
+		useSessionStore.setState({ sessions: [session] });
+
+		const cmdPromise = runShellCommand({
+			session,
+			tabId: session.aiTabs[0]?.id ?? 'tab-1',
+			command: 'sleep 300',
+			reveal: false,
+		});
+
+		const busyOps = await collectActiveOperations();
+		expect(busyOps.activeShellCommandCount).toBe(1);
+		expect(busyOps.hasActiveOperations).toBe(true);
+
+		const runSessionId = runCommand.mock.calls[0][0].sessionId as string;
+		emitExit?.(runSessionId, 0);
+		resolveCmd({ exitCode: 0 });
+		await cmdPromise;
+
+		const idleOps = await collectActiveOperations();
+		expect(idleOps.activeShellCommandCount).toBe(0);
+		expect(idleOps.hasActiveOperations).toBe(false);
+	});
 });

@@ -17,6 +17,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { getBusyGroupChatIds } from './groupChatStatus';
+import { getActiveShellCommandCount } from '../services/shellCommand';
 
 export interface ActiveOperationsSnapshot {
 	/** Number of AI agents currently thinking (busySource 'ai', non-terminal). */
@@ -29,6 +30,8 @@ export interface ActiveOperationsSnapshot {
 	activeCueRunCount: number;
 	/** Count of group chats that aren't idle (moderator thinking or agents working). */
 	activeGroupChatCount: number;
+	/** Count of in-flight command-card shell runs (`!` commands). */
+	activeShellCommandCount: number;
 	/**
 	 * True when at least one real operation is in flight. This is the gate the
 	 * idle-quit watcher waits to clear.
@@ -114,13 +117,15 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 	// state pair for the active room versus the rest.
 	const gcStore = useGroupChatStore.getState();
 	const activeGroupChatCount = getBusyGroupChatIds(gcStore.groupChats, gcStore).length;
+	const activeShellCommandCount = getActiveShellCommandCount();
 
 	const hasActiveOperations =
 		busyAgents.length > 0 ||
 		activeBatchSessionIds.length > 0 ||
 		activeTerminalTasks.length > 0 ||
 		activeCueRunCount > 0 ||
-		activeGroupChatCount > 0;
+		activeGroupChatCount > 0 ||
+		activeShellCommandCount > 0;
 
 	return {
 		busyAgentCount: busyAgents.length,
@@ -128,6 +133,7 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 		activeTerminalTasks,
 		activeCueRunCount,
 		activeGroupChatCount,
+		activeShellCommandCount,
 		hasActiveOperations,
 	};
 }

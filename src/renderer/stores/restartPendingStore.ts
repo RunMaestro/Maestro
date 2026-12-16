@@ -35,6 +35,8 @@ interface RestartPendingState {
 	) => void;
 	/** Mark the active restart as committed (point of no return). */
 	markCommitted: () => void;
+	/** Re-enable Cancel if main declined commit as busy and the watcher returns to waiting. */
+	clearCommitted: () => void;
 	/** Cancel any pending restart unless already past the point of no return. */
 	cancel: () => void;
 	/** Unconditionally clear pending state after execution finishes or fails. */
@@ -58,6 +60,7 @@ export const useRestartPendingStore = create<RestartPendingState>((set) => ({
 					}
 		),
 	markCommitted: () => set({ committed: true }),
+	clearCommitted: () => set({ committed: false }),
 	cancel: () =>
 		set((s) =>
 			s.committed

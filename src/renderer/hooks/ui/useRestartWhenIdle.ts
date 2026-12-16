@@ -38,6 +38,7 @@ export function useRestartWhenIdle(): void {
 	const mode = useRestartPendingStore((s) => s.mode);
 	const downloadKind = useRestartPendingStore((s) => s.downloadKind);
 	const markCommitted = useRestartPendingStore((s) => s.markCommitted);
+	const clearCommitted = useRestartPendingStore((s) => s.clearCommitted);
 	const clear = useRestartPendingStore((s) => s.clear);
 	const maxWaitHours = useSettingsStore((s) => s.autoInstallUpdatesMaxWaitHours);
 
@@ -82,16 +83,35 @@ export function useRestartWhenIdle(): void {
 
 			evaluatingRef.current = true;
 			try {
-				// For update restarts, derive whether the downloaded target is a forward
-				// update or a rollback from the actual updater status so a rollback
-				// started outside UpdateCheckModal (e.g. CLI) never gets save-and-resume.
+				// For update restarts, verify the updater still has a downloaded
+				// package ready and derive whether the target is a forward update or
+				// a rollback from the actual updater status so a rollback started
+				// outside UpdateCheckModal (e.g. CLI) never gets save-and-resume.
 				let effectiveAllowAutoRunResume = allowAutoRunResume;
-				if (activeMode === 'update' && effectiveAllowAutoRunResume) {
+				if (activeMode === 'update') {
 					try {
 						const status = await window.maestro.updates.getStatus?.();
+						if (disposed || isRestartCancelled()) return;
 						if (status) {
-							effectiveAllowAutoRunResume =
-								resolveUpdateDownloadKind(status.info?.version, __APP_VERSION__) === 'update';
+							if (status.status === 'downloading') {
+								logger.debug('[RestartWhenIdle] Waiting for update download to finish');
+								return;
+							}
+							if (status.status !== 'downloaded') {
+								if (!isCurrentRequest()) return;
+								clear();
+								notifyToast({
+									type: 'error',
+									title: 'Restart Canceled',
+									message: status.error || 'The downloaded update is no longer ready to install.',
+									dismissible: true,
+								});
+								return;
+							}
+							if (effectiveAllowAutoRunResume) {
+								effectiveAllowAutoRunResume =
+									resolveUpdateDownloadKind(status.info?.version, __APP_VERSION__) === 'update';
+							}
 						}
 					} catch (error) {
 						// Unknown target: treat it as a rollback and never save and resume.
@@ -122,6 +142,9 @@ export function useRestartWhenIdle(): void {
 					return;
 				}
 				if (result.stage === 'cancelled' || result.stage === 'busy') {
+					if (result.stage === 'busy' && isCurrentRequest()) {
+						clearCommitted();
+					}
 					restartingRef.current = false;
 					return;
 				}
@@ -170,6 +193,7 @@ export function useRestartWhenIdle(): void {
 		mode,
 		downloadKind,
 		markCommitted,
+		clearCommitted,
 		clear,
 		maxWaitHours,
 		anySessionBusy,

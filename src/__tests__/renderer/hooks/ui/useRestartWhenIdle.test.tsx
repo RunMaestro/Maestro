@@ -403,4 +403,46 @@ describe('useRestartWhenIdle', () => {
 		rerender();
 		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
 	});
+
+	it('clears and toasts instead of installing when update status is no longer downloaded', async () => {
+		updates.getStatus.mockResolvedValue({
+			status: 'error',
+			error: 'Download interrupted',
+		});
+		useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'update' });
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(useRestartPendingStore.getState().mode).toBeNull());
+		expect(updates.install).not.toHaveBeenCalled();
+		expect(useNotificationStore.getState().toasts).toHaveLength(1);
+		expect(useNotificationStore.getState().toasts[0].message).toContain('Download interrupted');
+	});
+
+	it('keeps waiting without installing when update status is still downloading', async () => {
+		updates.getStatus.mockResolvedValue({ status: 'downloading' });
+		useRestartPendingStore.getState().requestRestart('update', { downloadKind: 'update' });
+
+		renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(useRestartPendingStore.getState().mode).toBe('update');
+		expect(updates.install).not.toHaveBeenCalled();
+		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+	});
+
+	it('clears committed and stays waiting when main refuses app.relaunch as busy', async () => {
+		relaunch.mockResolvedValueOnce({
+			success: false,
+			busy: true,
+			error: 'A Maestro Cue run is currently active.',
+		});
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+		await act(async () => {});
+
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+		expect(useRestartPendingStore.getState().committed).toBe(false);
+		expect(useNotificationStore.getState().toasts).toHaveLength(0);
+	});
 });

@@ -72,6 +72,67 @@ export function getTrackedAutoRunId(sessionId: string): string | undefined {
 	return launches.get(sessionId)?.runId;
 }
 
+/**
+ * Resume cursor snapshot for a running Auto Run: the exact fields
+ * `buildRestartEntries()` writes to disk so `performDeferredRestart()` can
+ * detect if the run advanced during an async flush or check.
+ */
+export interface AutoRunResumeCursor {
+	runId: string;
+	documentIndex: number;
+	loopIteration: number;
+	workingCopyPath?: string;
+	goalIterationsCompleted?: number;
+}
+
+function computeAutoRunCursor(
+	state: ReturnType<typeof useBatchStore.getState>['batchRunStates'][string],
+	launch: TrackedLaunch
+): AutoRunResumeCursor {
+	const lastDocumentIndex = Math.max(0, launch.config.documents.length - 1);
+	const documentIndex = Math.min(Math.max(0, state.currentDocumentIndex || 0), lastDocumentIndex);
+	const loopIteration = Math.max(0, state.loopIteration || 0);
+	const workingCopy = launch.workingCopy;
+	const workingCopyPath =
+		workingCopy &&
+		workingCopy.documentIndex === documentIndex &&
+		workingCopy.loopIteration === loopIteration
+			? workingCopy.path
+			: undefined;
+	return {
+		runId: launch.runId,
+		documentIndex,
+		loopIteration,
+		...(workingCopyPath && { workingCopyPath }),
+		...(state.goalMode && {
+			// The runner sets `goalIteration` only after a loop finishes, so it
+			// already counts finished loops (0 while the first loop runs).
+			goalIterationsCompleted: Math.max(0, state.goalIteration ?? 0),
+		}),
+	};
+}
+
+/** Read the current live resume cursor for a tracked Auto Run, if it is running. */
+export function getLiveAutoRunCursor(sessionId: string): AutoRunResumeCursor | undefined {
+	const launch = launches.get(sessionId);
+	const state = useBatchStore.getState().batchRunStates[sessionId];
+	if (!launch || !state || !state.isRunning || state.isStopping || state.mirrored) {
+		return undefined;
+	}
+	return computeAutoRunCursor(state, launch);
+}
+
+/** Compare two Auto Run resume cursors for exact equality. */
+export function autoRunCursorsMatch(a: AutoRunResumeCursor, b: AutoRunResumeCursor): boolean {
+	return (
+		a.runId === b.runId &&
+		a.documentIndex === b.documentIndex &&
+		a.loopIteration === b.loopIteration &&
+		a.workingCopyPath === b.workingCopyPath &&
+		a.goalIterationsCompleted === b.goalIterationsCompleted
+	);
+}
+
 /** Called by a runner once it knows the Usage Dashboard row it records into. */
 export function noteAutoRunStatsId(sessionId: string, statsAutoRunId: string | null): void {
 	const launch = launches.get(sessionId);
@@ -123,16 +184,7 @@ export function buildRestartEntries(
 	for (const sessionId of selectResumableAutoRunIds(batchRunStates)) {
 		const state = batchRunStates[sessionId];
 		const launch = launches.get(sessionId)!;
-		const lastDocumentIndex = Math.max(0, launch.config.documents.length - 1);
-		const documentIndex = Math.min(Math.max(0, state.currentDocumentIndex || 0), lastDocumentIndex);
-		const loopIteration = Math.max(0, state.loopIteration || 0);
-		const workingCopy = launch.workingCopy;
-		const workingCopyPath =
-			workingCopy &&
-			workingCopy.documentIndex === documentIndex &&
-			workingCopy.loopIteration === loopIteration
-				? workingCopy.path
-				: undefined;
+		const cursor = computeAutoRunCursor(state, launch);
 		const sessionName = selectSessionById(sessionId)(sessionState)?.name;
 		const elapsedMs = Math.max(0, Math.round(autoRunActiveElapsedMs(state, now)));
 
@@ -141,16 +193,18 @@ export function buildRestartEntries(
 			...(sessionName && { sessionName }),
 			folderPath: launch.folderPath,
 			config: launch.config,
-			resumeFrom: { documentIndex, loopIteration, ...(workingCopyPath && { workingCopyPath }) },
-			...(state.goalMode && {
-				// The runner sets `goalIteration` only after a loop finishes, so it
-				// already counts finished loops (0 while the first loop runs).
-				goalIterationsCompleted: Math.max(0, state.goalIteration ?? 0),
+			resumeFrom: {
+				documentIndex: cursor.documentIndex,
+				loopIteration: cursor.loopIteration,
+				...(cursor.workingCopyPath && { workingCopyPath: cursor.workingCopyPath }),
+			},
+			...(cursor.goalIterationsCompleted !== undefined && {
+				goalIterationsCompleted: cursor.goalIterationsCompleted,
 			}),
 			elapsedMs,
 			...(launch.statsAutoRunId && { statsAutoRunId: launch.statsAutoRunId }),
 			reason,
-			runId: launch.runId,
+			runId: cursor.runId,
 			...(options?.attemptId && {
 				attemptId: options.attemptId,
 				committed: options.committed ?? false,

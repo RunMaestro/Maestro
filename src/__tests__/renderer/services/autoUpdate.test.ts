@@ -55,10 +55,15 @@ const updates = {
 const canRelaunch = vi.fn();
 const relaunch = vi.fn();
 const quitSavePending = vi.fn();
+const restartPrepPending = vi.fn();
 const cancelQuitSave = vi.fn();
 const commitRestartResume = vi.fn();
 const discardRestartResume = vi.fn();
 const getActiveProcesses = vi.fn();
+const runCommand = vi.fn();
+const onData = vi.fn(() => () => {});
+const onStderr = vi.fn(() => () => {});
+const onCommandExit = vi.fn(() => () => {});
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
@@ -88,15 +93,34 @@ beforeEach(() => {
 	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
 	quitSavePending.mockReset();
+	restartPrepPending.mockReset();
 	cancelQuitSave.mockReset();
 	commitRestartResume.mockReset().mockResolvedValue(undefined);
 	discardRestartResume.mockReset().mockResolvedValue(undefined);
 	getActiveProcesses.mockReset().mockResolvedValue([]);
+	runCommand.mockReset().mockResolvedValue({ exitCode: 0 });
+	onData.mockReset().mockReturnValue(() => {});
+	onStderr.mockReset().mockReturnValue(() => {});
+	onCommandExit.mockReset().mockReturnValue(() => {});
 	Object.assign(window.maestro, {
 		updates,
-		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending, cancelQuitSave },
+		app: {
+			...window.maestro.app,
+			canRelaunch,
+			relaunch,
+			quitSavePending,
+			restartPrepPending,
+			cancelQuitSave,
+		},
 		autorun: { ...window.maestro.autorun, commitRestartResume, discardRestartResume },
-		process: { ...window.maestro.process, getActiveProcesses },
+		process: {
+			...window.maestro.process,
+			getActiveProcesses,
+			runCommand,
+			onData,
+			onStderr,
+			onCommandExit,
+		},
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
@@ -615,7 +639,7 @@ describe('performDeferredRestart (relaunch)', () => {
 			action: 'restart',
 			resumeSessionIds: ['agent-a'],
 		});
-		await vi.waitFor(() => expect(resolveFlush).toBeDefined());
+		await vi.waitFor(() => expect(resolveFlush).toBeDefined(), { interval: 5 });
 
 		// Overlapping second call gets busy immediately and does not overwrite the first checkpoint.
 		const second = await performDeferredRestart('update', {
@@ -711,5 +735,140 @@ describe('performDeferredRestart (relaunch)', () => {
 		expect(result).toMatchObject({ ok: false, stage: 'busy' });
 		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('calls restartPrepPending after session flush succeeds so post-flush checks cannot force-quit', async () => {
+		const callOrder: string[] = [];
+		registerSessionPersistenceFlush(async () => {
+			callOrder.push('flush');
+			return true;
+		});
+		restartPrepPending.mockImplementation(() => {
+			callOrder.push('restartPrepPending');
+		});
+		getActiveProcesses.mockImplementation(async () => {
+			callOrder.push('getActiveProcesses');
+			return [];
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(callOrder.indexOf('flush')).toBeGreaterThanOrEqual(0);
+		expect(callOrder.indexOf('restartPrepPending')).toBeGreaterThan(callOrder.indexOf('flush'));
+		expect(callOrder.indexOf('getActiveProcesses')).toBeGreaterThan(
+			callOrder.indexOf('restartPrepPending')
+		);
+	});
+
+	it('re-checks terminal activity before commit even when no Auto Runs were saved', async () => {
+		// First scan (during reEvaluate) reports idle; second scan (pre-commit) sees a running build.
+		getActiveProcesses.mockResolvedValueOnce([]).mockResolvedValueOnce([
+			{
+				sessionId: 'agent-a-term',
+				isTerminal: true,
+				childProcesses: [{ pid: 9001, command: 'sleep 300' }],
+			},
+		]);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+	});
+
+	it('discards the attempt and returns busy when a saved Auto Run advances its cursor before commit', async () => {
+		const twoDocConfig: BatchRunConfig = {
+			documents: [
+				{ id: 'd1', filename: 'tasks-1', resetOnCompletion: false, isDuplicate: false },
+				{ id: 'd2', filename: 'tasks-2', resetOnCompletion: false, isDuplicate: false },
+			],
+			prompt: 'Do the next task',
+			loopEnabled: false,
+		};
+		trackAutoRunLaunch('agent-a', twoDocConfig, '/f');
+		useBatchStore.setState({
+			batchRunStates: { 'agent-a': taskRun(4, 100, { currentDocumentIndex: 0 }) },
+		});
+		commitRestartResume.mockImplementationOnce(async () => {
+			// Run advances to document 1 while commitRestartResume is in flight.
+			useBatchStore.setState({
+				batchRunStates: { 'agent-a': taskRun(5, 100, { currentDocumentIndex: 1 }) },
+			});
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('treats main-process Cue busy refusal from updates.install and app.relaunch as stage busy', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			error: 'A Maestro Cue run is currently active.',
+		});
+
+		const updateRes = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(updateRes).toMatchObject({ ok: false, stage: 'busy' });
+		expect(updates.install).toHaveBeenCalledWith({ requireCueIdle: true });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+
+		relaunch.mockResolvedValueOnce({
+			success: false,
+			busy: true,
+			error: 'A Maestro Cue run is currently active.',
+		});
+		const relaunchRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(relaunchRes).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(2);
+	});
+
+	it('holds restart while a command-card shell run is active and clears when it settles', async () => {
+		const { runShellCommand } = await import('../../../renderer/services/shellCommand');
+		let resolveCmd!: (value: { exitCode: number }) => void;
+		runCommand.mockImplementationOnce(
+			() =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					resolveCmd = resolve;
+				})
+		);
+		const session = useSessionStore.getState().sessions[0];
+		const cmdPromise = runShellCommand({
+			session,
+			tabId: session.aiTabs[0]?.id ?? 'tab-1',
+			command: 'sleep 300',
+		});
+
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
+		expect(await evaluateAutoUpdateRestart(NOW)).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+
+		resolveCmd({ exitCode: 0 });
+		await cmdPromise;
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(false);
 	});
 });
