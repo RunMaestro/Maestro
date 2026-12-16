@@ -39,6 +39,7 @@ import {
 	finishProgrammeTasks,
 	loadAutoRunProgramme,
 	openAutoRunProgramme,
+	openAutoRunProgrammeForEntry,
 	openLastAutoRunProgramme,
 	runRemoteAutoRunProgrammeCommand,
 	saveAutoRunProgrammeImage,
@@ -136,6 +137,40 @@ describe('opening the programme', () => {
 	it('falls back from the active agent to the newest run of any agent', async () => {
 		await expect(openLastAutoRunProgramme()).resolves.toBe(true);
 		expect(openedProgramme()?.entryId).toBe('run-2');
+	});
+
+	it("writes an older run's notes from the agent's own task turns in History", async () => {
+		const turn: HistoryEntry = {
+			...entry('task', 'agent-2', 19, false),
+			summary: 'Wrote the release plan and checked off its task.',
+			success: true,
+			completedTaskCount: 1,
+		};
+		entriesBySession['agent-2'].push(turn);
+		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-2' });
+		expect(openedProgramme()?.notes).toEqual([
+			{ text: 'Wrote the release plan. Two further tasks besides.' },
+		]);
+	});
+
+	it("opens a History row's programme with its notes, and still opens when History cannot be read", async () => {
+		entriesBySession['agent-2'].push({
+			...entry('task', 'agent-2', 19, false),
+			summary: 'Wrote the release plan.',
+			completedTaskCount: 1,
+		});
+		const row = entriesBySession['agent-2'][0];
+		await expect(openAutoRunProgrammeForEntry(row)).resolves.toBe(true);
+		expect(openedProgramme()?.notes[0]?.text).toMatch(/^Wrote the release plan\./);
+
+		resetStore(useModalStore);
+		vi.mocked(window.maestro.history.getAll).mockRejectedValueOnce(new Error('mirror only'));
+		await expect(openAutoRunProgrammeForEntry(row)).resolves.toBe(true);
+		expect(openedProgramme()?.notes).toEqual([]);
+
+		await expect(openAutoRunProgrammeForEntry(entry('plain', 'agent-2', 1, false))).resolves.toBe(
+			false
+		);
 	});
 
 	it("prefers the active agent's own newest run", async () => {

@@ -1590,6 +1590,28 @@ describe('useBatchProcessor hook', () => {
 				})
 			);
 		});
+
+		it("records the document's heading and each finished task's summary on the programme", async () => {
+			mockOnSpawnAgent.mockResolvedValue(
+				makeSpawnResult({
+					response: '**Summary:** Created the schema\n\n**Details:** Two tables.',
+				})
+			);
+			mockSingleTaskDoc(2, '# Ship the Schema\n- [ ] Task', '# Ship the Schema\n- [x] Task');
+
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
+
+			const finalEntry = mockOnAddHistoryEntry.mock.calls
+				.map((call) => call[0])
+				.find((entry) => entry?.autoRunProgramme);
+			expect(finalEntry?.autoRunProgramme.acts).toEqual([
+				expect.objectContaining({
+					name: 'task',
+					heading: 'Ship the Schema',
+					highlights: ['Created the schema'],
+				}),
+			]);
+		});
 	});
 
 	describe('hasAnyActiveBatch and activeBatchSessionIds', () => {

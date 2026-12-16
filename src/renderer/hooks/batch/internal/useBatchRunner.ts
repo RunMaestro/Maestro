@@ -41,7 +41,7 @@ import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../../../services/systemSleep';
 import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
-import { listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
+import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
 import { getBasename } from '../../../../shared/formatters';
 import { generateId } from '../../../utils/ids';
 import { getClientInstanceId } from '../../../utils/clientInstance';
@@ -902,9 +902,11 @@ export function useBatchRunner({
 
 					let docTasksCompleted = 0;
 					let skipCurrentDocumentAfterError = false;
-					// The programme's act for this document: its active time and turns.
+					// The programme's act for this document: its active time, its turns,
+					// and what the agent said each finished task did (the notes).
 					const actSpan = beginSleepAwareSpan();
 					let actTurns = 0;
+					const actHighlights: string[] = [];
 
 					// Process tasks in this document until none remain
 					while (remainingTasks > 0) {
@@ -1206,6 +1208,9 @@ export function useBatchRunner({
 							docTasksCompleted += tasksCompletedThisRun;
 							totalCompletedTasks += tasksCompletedThisRun;
 							loopTasksCompleted += tasksCompletedThisRun;
+							if (success && tasksCompletedThisRun > 0 && shortSummary) {
+								actHighlights.push(shortSummary);
+							}
 
 							// Record this agent TURN in the stats database (if stats tracking
 							// is active). Every invocation is recorded, including turns that
@@ -1532,6 +1537,7 @@ export function useBatchRunner({
 					// an error the user skipped past, and the act names the first undone task.
 					if (actTurns > 0) {
 						let undoneTasks: string[] = [];
+						let heading: string | undefined;
 						try {
 							const { content: actEndContent } = await readDocAndCountTasks(
 								folderPath,
@@ -1539,6 +1545,7 @@ export function useBatchRunner({
 								sshRemoteId
 							);
 							undoneTasks = listUncheckedTaskTexts(actEndContent);
+							heading = firstMarkdownHeading(actEndContent);
 						} catch (readError) {
 							logger.warn('[BatchProcessor] Failed to read document for programme:', undefined, {
 								document: docEntry.filename,
@@ -1549,6 +1556,8 @@ export function useBatchRunner({
 							elapsedMs: sleepAwareElapsedMs(actSpan),
 							tasksCompleted: docTasksCompleted,
 							undoneTasks,
+							heading,
+							highlights: actHighlights,
 						});
 					}
 

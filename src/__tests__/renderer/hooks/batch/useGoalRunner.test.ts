@@ -270,12 +270,18 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(summary.success).toBe(true);
 
 		// The summary carries the run's programme: one act per pass, titled by the
-		// goal, and names itself to onComplete so the notice can link to it.
+		// goal, each keeping its synopsis for the notes, and names itself to
+		// onComplete so the notice can link to it.
 		expect(summary.autoRunProgramme).toMatchObject({
 			kind: 'goal-driven',
 			title: 'Ship the feature',
 			acts: [
-				{ name: 'Pass 1', tasksCompleted: 30, tasksTotal: 100 },
+				{
+					name: 'Pass 1',
+					tasksCompleted: 30,
+					tasksTotal: 100,
+					highlights: ['Synopsis: did work toward iteration 30.'],
+				},
 				{ name: 'Pass 2', tasksCompleted: 70, tasksTotal: 100 },
 				{ name: 'Pass 3', tasksCompleted: 100, tasksTotal: 100 },
 			],

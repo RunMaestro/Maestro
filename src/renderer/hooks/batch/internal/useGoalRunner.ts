@@ -758,7 +758,6 @@ export function useGoalRunner({
 				const { reported: reportedProgress, display: displayProgress } =
 					resolveGoalIterationProgress(markers, history, finalProgress);
 				finalProgress = displayProgress;
-				programmeLedger.recordGoalPass({ elapsedMs: elapsedTimeMs, progress: displayProgress });
 
 				history.push({
 					iteration,
@@ -808,6 +807,12 @@ export function useGoalRunner({
 				const synopsis = result.success
 					? extractGoalSynopsis(result.response, iteration)
 					: `Iteration ${iteration} failed`;
+				// The programme notes quote a pass by its synopsis; a failed pass has none.
+				programmeLedger.recordGoalPass({
+					elapsedMs: elapsedTimeMs,
+					progress: displayProgress,
+					...(result.success ? { highlight: synopsis } : {}),
+				});
 				const rawFullResponse = result.success
 					? result.response || synopsis
 					: isFailedGrokTurn
