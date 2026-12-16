@@ -14,6 +14,12 @@ interface QuitWhenIdleState {
 	/** True while the app is waiting for operations to finish before quitting. */
 	armed: boolean;
 	/**
+	 * True while an idle quit has passed the idle check and is awaiting `quitApp()`
+	 * (saving Auto Runs / flushing sessions). Restart requests are refused during
+	 * this window so they cannot race a quit already in progress.
+	 */
+	quitting: boolean;
+	/**
 	 * True when the user chose to resume Auto Runs on the next launch. Then a
 	 * resumable Auto Run does not hold the quit up: the watcher waits only for
 	 * the other work, saves the runs, and quits. False waits for every Auto Run
@@ -24,10 +30,13 @@ interface QuitWhenIdleState {
 	arm: (options?: { resumeAutoRuns?: boolean }) => void;
 	/** Cancel the deferred quit - the app keeps running normally. */
 	cancel: () => void;
+	/** Mark whether an idle quit is currently executing `quitApp()`. */
+	setQuitting: (quitting: boolean) => void;
 }
 
 export const useQuitWhenIdleStore = create<QuitWhenIdleState>((set) => ({
 	armed: false,
+	quitting: false,
 	resumeAutoRuns: false,
 	arm: (options) => {
 		const restartState = useRestartPendingStore.getState();
@@ -55,4 +64,5 @@ export const useQuitWhenIdleStore = create<QuitWhenIdleState>((set) => ({
 		}
 	},
 	cancel: () => set({ armed: false, resumeAutoRuns: false }),
+	setQuitting: (quitting) => set({ quitting }),
 }));

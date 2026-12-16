@@ -51,6 +51,15 @@ export const useRestartPendingStore = create<RestartPendingState>((set) => ({
 	committed: false,
 	requestId: 0,
 	requestRestart: (mode, options) => {
+		if (useQuitWhenIdleStore.getState().quitting) {
+			notifyToast({
+				type: 'error',
+				title: 'Quit Already In Progress',
+				message: 'Maestro is already quitting; Restart When Idle cannot replace it.',
+				dismissible: true,
+			});
+			return;
+		}
 		let replacedQuit = false;
 		set((s) => {
 			if (s.committed) return s;
