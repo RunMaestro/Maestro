@@ -240,6 +240,34 @@ export function filterExtensions(
 	});
 }
 
+/**
+ * The pills worth drawing: 'all' always, and every other filter only when at
+ * least one extension belongs to it. Judged on the unfiltered list so the bar
+ * does not reflow while the user types in the search box.
+ */
+export function availableCategoryFilters(all: UnifiedExtension[]): CategoryFilter[] {
+	return CATEGORY_FILTERS.filter(
+		(filter) =>
+			filter === 'all' ||
+			filterExtensions(all, { category: filter, onlyInstalled: false, query: '' }).length > 0
+	);
+}
+
+/**
+ * How many tiles each pill would show, under the other active filters (search
+ * and Only installed). The number on a pill is what clicking it puts on screen.
+ */
+export function countByCategoryFilter(
+	all: UnifiedExtension[],
+	opts: { onlyInstalled: boolean; query: string }
+): Record<CategoryFilter, number> {
+	const counts = {} as Record<CategoryFilter, number>;
+	for (const filter of CATEGORY_FILTERS) {
+		counts[filter] = filterExtensions(all, { category: filter, ...opts }).length;
+	}
+	return counts;
+}
+
 /** How the grid is ordered. */
 export type ExtensionSort = 'name' | 'newest';
 

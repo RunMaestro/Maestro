@@ -98,6 +98,33 @@ describe('Extensions Encore filter pill', () => {
 		expect(names()).toHaveLength(4);
 	});
 
+	it('draws a pill only for categories that have tiles', () => {
+		renderView();
+		const drawn = screen.getAllByTestId('extensions-filter').map((p) => p.dataset.category);
+		expect(drawn).toEqual(['all', 'encore', 'automation', 'insights', 'ui', 'other']);
+		expect(drawn).not.toContain('devtools');
+	});
+
+	it('shows how many tiles each pill holds', () => {
+		renderView();
+		const counts = Object.fromEntries(
+			screen
+				.getAllByTestId('extensions-filter')
+				.map((p) => [
+					p.dataset.category,
+					p.querySelector('[data-testid="extensions-filter-count"]')?.textContent,
+				])
+		);
+		expect(counts).toEqual({
+			all: '4',
+			encore: '2',
+			automation: '1',
+			insights: '1',
+			ui: '1',
+			other: '1',
+		});
+	});
+
 	it('badges graduated tiles Encore, opt-in tiles Beta, and plugins not at all', () => {
 		renderView();
 		const badges = new Map(

@@ -6,8 +6,10 @@ import {
 	PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS,
 } from '../../../../../shared/plugins/first-party';
 import {
+	availableCategoryFilters,
 	buildExtensions,
 	builtinExtension,
+	countByCategoryFilter,
 	extensionBadge,
 	filterExtensions,
 	filterLabel,
@@ -255,6 +257,64 @@ describe('extensionModel Encore filter', () => {
 			query: named,
 		});
 		expect(hits.map((e) => e.name)).toContain(named);
+	});
+});
+
+describe('extensionModel filter pill availability and counts', () => {
+	function ext(over: Partial<UnifiedExtension> & { id: string }): UnifiedExtension {
+		return {
+			key: `plugin:${over.id}`,
+			kind: 'plugin',
+			name: over.id,
+			description: '',
+			category: 'other',
+			state: 'installed',
+			...over,
+		};
+	}
+
+	const TILES: UnifiedExtension[] = [
+		ext({ id: 'cue', kind: 'builtin', category: 'automation', encore: true, state: 'enabled' }),
+		ext({ id: 'stats', kind: 'builtin', category: 'insights', encore: true, state: 'enabled' }),
+		ext({ id: 'pianola', kind: 'builtin', category: 'ui', beta: true, state: 'not-installed' }),
+		ext({ id: 'tool', category: 'automation' }),
+	];
+
+	it('drops every category no extension belongs to, but always keeps All', () => {
+		expect(availableCategoryFilters(TILES)).toEqual([
+			'all',
+			'encore',
+			'automation',
+			'insights',
+			'ui',
+		]);
+		expect(availableCategoryFilters([])).toEqual(['all']);
+	});
+
+	it('keeps pill order the same as CATEGORY_FILTERS', () => {
+		const available = availableCategoryFilters(TILES);
+		const order = available.map((f) => CATEGORY_FILTERS.indexOf(f));
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+	});
+
+	it('counts what each pill would show', () => {
+		const counts = countByCategoryFilter(TILES, { onlyInstalled: false, query: '' });
+		expect(counts.all).toBe(4);
+		expect(counts.encore).toBe(2);
+		expect(counts.automation).toBe(2);
+		expect(counts.insights).toBe(1);
+		expect(counts.ui).toBe(1);
+		expect(counts.devtools).toBe(0);
+	});
+
+	it('counts under the search box and Only installed', () => {
+		const installed = countByCategoryFilter(TILES, { onlyInstalled: true, query: '' });
+		expect(installed.all).toBe(3);
+		expect(installed.ui).toBe(0);
+		const searched = countByCategoryFilter(TILES, { onlyInstalled: false, query: 'cue' });
+		expect(searched.all).toBe(1);
+		expect(searched.automation).toBe(1);
+		expect(searched.insights).toBe(0);
 	});
 });
 
