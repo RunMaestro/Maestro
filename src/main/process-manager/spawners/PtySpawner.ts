@@ -74,6 +74,7 @@ export class PtySpawner {
 		try {
 			let ptyCommand: string;
 			let ptyArgs: string[];
+			let windowsCommandLine: string | undefined;
 
 			if (isTerminal) {
 				if (!shell) {
@@ -122,7 +123,11 @@ export class PtySpawner {
 										'Command Prompt cannot run a multiline code block. Select PowerShell or another shell and try again.',
 								};
 							}
-							ptyArgs.push('/c', oneShotCommand);
+							// cmd strips the outer quotes with /s. Passing a string to
+							// node-pty preserves the script's inner quotes verbatim.
+							const flags = shellArgs?.trim();
+							windowsCommandLine = `${flags ? `${flags} ` : ''}/d /s /c "${oneShotCommand}"`;
+							ptyArgs.push('/d', '/s', '/c', oneShotCommand);
 						} else if (isWindows() && /(?:^|[/\\])wsl(?:\.exe)?$/i.test(ptyCommand)) {
 							ptyArgs.push('--exec', 'bash', '-l', '-i', '-c', oneShotCommand);
 						} else {
@@ -177,7 +182,7 @@ export class PtySpawner {
 				);
 			}
 
-			const ptyProcess = getNodePty().spawn(ptyCommand, ptyArgs, {
+			const ptyProcess = getNodePty().spawn(ptyCommand, windowsCommandLine ?? ptyArgs, {
 				name: 'xterm-256color',
 				cols: config.cols || 100,
 				rows: config.rows || 30,

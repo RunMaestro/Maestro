@@ -831,7 +831,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			async (config: {
 				sessionId: string;
 				cwd: string;
-				oneShotCommand?: string;
+				oneShotCommand?: unknown;
 				shell?: string;
 				shellArgs?: string;
 				shellEnvVars?: Record<string, string>;
@@ -848,6 +848,14 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				const { oneShotCommand } = config;
+				if (oneShotCommand !== undefined && typeof oneShotCommand !== 'string') {
+					return {
+						success: false,
+						pid: 0,
+						error: 'The one-shot terminal command must be a string.',
+					};
+				}
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -960,8 +968,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						// while still having the ~/.zshrc additions. Local terminals already spawn with
 						// `-l -i` (see PtySpawner), so this keeps remote terminals consistent.
 						remoteParts.push(
-							config.oneShotCommand
-								? `exec "$SHELL" -l -i -c ${shellEscape(config.oneShotCommand)}`
+							oneShotCommand
+								? `exec "$SHELL" -l -i -c ${shellEscape(oneShotCommand)}`
 								: 'exec "$SHELL" -l'
 						);
 						sshArgs.push(remoteParts.join(' && '));
@@ -1043,7 +1051,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						sessionId: config.sessionId,
 						cwd: config.cwd,
 						shell: shellToUse,
-						...(config.oneShotCommand && { oneShotCommand: config.oneShotCommand }),
+						...(oneShotCommand && { oneShotCommand }),
 						shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
 						shellEnvVars: mergedEnvVars,
 						cols: config.cols || 80,

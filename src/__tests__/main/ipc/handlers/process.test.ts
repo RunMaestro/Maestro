@@ -3399,6 +3399,30 @@ describe('process IPC handlers', () => {
 			expect(result).toEqual({ pid: 5001, success: true });
 		});
 
+		it.each([
+			['local', undefined, 42],
+			['SSH', { enabled: true, remoteId: 'remote-1' }, { script: 'echo complete' }],
+		])(
+			'rejects a non-string one-shot command before starting a %s terminal',
+			async (_, ssh, command) => {
+				const handler = handlers.get('process:spawnTerminalTab')!;
+				const result = await handler({} as any, {
+					sessionId: 'session-1-terminal-tab-1',
+					cwd: '/local/project',
+					oneShotCommand: command,
+					sessionSshRemoteConfig: ssh,
+				});
+
+				expect(result).toEqual({
+					success: false,
+					pid: 0,
+					error: 'The one-shot terminal command must be a string.',
+				});
+				expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			}
+		);
+
 		it('starts a one-shot command on the SSH PTY with the complete script quoted', async () => {
 			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
 				key === 'sshRemotes' ? [mockSshRemoteForTerminal] : defaultValue

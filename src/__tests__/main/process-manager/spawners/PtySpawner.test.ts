@@ -10,6 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
+import { createRequire } from 'node:module';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -149,13 +150,23 @@ describe('PtySpawner', () => {
 			);
 		});
 
-		it('passes a single line to Windows Command Prompt', () => {
+		it.each([
+			['echo complete', '', 'cmd.exe /d /s /c "echo complete"'],
+			[
+				String.raw`"C:\Program Files\Git\bin\git.exe" --version`,
+				'/q',
+				String.raw`cmd.exe /q /d /s /c ""C:\Program Files\Git\bin\git.exe" --version"`,
+			],
+		])('preserves %s in the Windows command line', (command, shellArgs, expected) => {
 			vi.mocked(isWindows).mockReturnValue(true);
 			const { spawner } = createTestContext();
-			const command = 'echo "complete"';
-			spawner.spawn(createBaseConfig({ shell: 'cmd.exe', oneShotCommand: command }));
+			const { argsToCommandLine } = createRequire(import.meta.url)(
+				'node-pty/lib/windowsPtyAgent'
+			) as { argsToCommandLine: (file: string, args: string[] | string) => string };
+			spawner.spawn(createBaseConfig({ shell: 'cmd.exe', shellArgs, oneShotCommand: command }));
 
-			expect(mockPtySpawn).toHaveBeenCalledWith('cmd.exe', ['/c', command], expect.anything());
+			const [file, args] = mockPtySpawn.mock.calls[0];
+			expect(argsToCommandLine(file, args)).toBe(expected);
 		});
 
 		it('rejects a multiline command before starting Windows Command Prompt', () => {
