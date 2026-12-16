@@ -1360,6 +1360,35 @@ describe('app-lifecycle/quit-handler', () => {
 			});
 		});
 
+		it('uses PORTABLE_EXECUTABLE_FILE on Windows portable builds and execPath otherwise', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'win32',
+					execPath: 'C:\\Users\\user\\AppData\\Local\\Temp\\2xyz\\Maestro.exe',
+					portableExecutableFile: 'C:\\Tools\\Maestro-Portable.exe',
+					argv: ['--lite', '--updated', 'maestro:run/secret-token'],
+				})
+			).toEqual({
+				command: 'C:\\Tools\\Maestro-Portable.exe',
+				args: ['--lite'],
+				targetPath: 'C:\\Tools\\Maestro-Portable.exe',
+			});
+
+			expect(
+				resolveRelaunchCommand({
+					platform: 'win32',
+					execPath: 'C:\\Program Files\\Maestro\\Maestro.exe',
+					portableExecutableFile: '',
+					argv: ['--lite'],
+				})
+			).toEqual({
+				command: 'C:\\Program Files\\Maestro\\Maestro.exe',
+				args: ['--lite'],
+				targetPath: 'C:\\Program Files\\Maestro\\Maestro.exe',
+			});
+		});
+
 		it('uses open -n on the .app bundle on macOS', async () => {
 			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
 			expect(

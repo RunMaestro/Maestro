@@ -142,7 +142,10 @@ const ONE_SHOT_LAUNCH_FLAGS = new Set([
  *   new instance properly, refreshes Dock/window association, and handles a
  *   bundle replaced in place. Falls back to `process.execPath` if not inside a
  *   standard `.app/Contents/MacOS/` layout.
- * - Linux deb/rpm & Windows: `process.execPath`.
+ * - Windows portable: `process.env.PORTABLE_EXECUTABLE_FILE` (because the
+ *   portable launcher extracts to a temp folder and sets `process.execPath` to
+ *   that copy, not the wrapper `.exe` replaced on disk).
+ * - Linux deb/rpm & Windows NSIS: `process.execPath`.
  */
 export function resolveRelaunchCommand(
 	options: {
@@ -151,6 +154,7 @@ export function resolveRelaunchCommand(
 		argv?: string[];
 		appImage?: string;
 		appDir?: string;
+		portableExecutableFile?: string;
 	} = {}
 ): { command: string; args: string[]; targetPath: string } {
 	const platform = options.platform ?? process.platform;
@@ -168,6 +172,16 @@ export function resolveRelaunchCommand(
 		});
 		if (appImage) {
 			return { command: appImage, args, targetPath: appImage };
+		}
+	}
+
+	if (platform === 'win32') {
+		const portableFile =
+			'portableExecutableFile' in options
+				? options.portableExecutableFile
+				: process.env.PORTABLE_EXECUTABLE_FILE;
+		if (portableFile) {
+			return { command: portableFile, args, targetPath: portableFile };
 		}
 	}
 
