@@ -1169,12 +1169,43 @@ describe('app-lifecycle/quit-handler', () => {
 					platform: 'linux',
 					execPath: '/tmp/.mount_Maestro123/maestro',
 					appImage: '/home/user/Applications/Maestro.AppImage',
+					appDir: '/tmp/.mount_Maestro123',
 					argv: ['--foo', '--updated'],
 				})
 			).toEqual({
 				command: '/home/user/Applications/Maestro.AppImage',
 				args: ['--foo'],
 				targetPath: '/home/user/Applications/Maestro.AppImage',
+			});
+		});
+
+		it('ignores APPIMAGE on Linux when APPDIR is missing or does not contain execPath', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '/home/user/Applications/Other.AppImage',
+					appDir: undefined,
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '/home/user/Applications/Other.AppImage',
+					appDir: '/tmp/.mount_Other123',
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
 			});
 		});
 
@@ -1326,6 +1357,22 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.advanceTimersByTime(750);
 			expect(order).toEqual(['release-lock', 'spawn', 'hard-exit']);
 
+			vi.useRealTimers();
+		});
+
+		it('disarms the save deadline when app:quitSaveCancelled arrives', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			ipcHandlers.get('app:quitSaveCancelled')!();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
 			vi.useRealTimers();
 		});
 	});

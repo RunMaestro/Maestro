@@ -151,6 +151,8 @@ export function createAutorunApi() {
 
 		takeRestartResume: (): Promise<AutoRunRestartEntry[]> =>
 			ipcRenderer.invoke('autorun:takeRestartResume'),
+		clearRestartResume: (): Promise<void> =>
+			ipcRenderer.invoke('autorun:clearRestartResume'),
 
 		onStatusChanged: (
 			handler: (data: { projectPath: string; status: PlaybookStatus | null }) => void

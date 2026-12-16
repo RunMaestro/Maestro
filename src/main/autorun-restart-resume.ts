@@ -28,6 +28,7 @@ const QUEUE_KEY = 'entries';
 export interface AutoRunRestartResumeStore {
 	save(entries: AutoRunRestartEntry[]): Promise<number>;
 	take(): Promise<AutoRunRestartEntry[]>;
+	clear(): Promise<void>;
 }
 
 export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRestartResumeStore {
@@ -72,6 +73,10 @@ export function createAutoRunRestartResumeStore(userDataDir: string): AutoRunRes
 				await remove();
 				return entries;
 			}),
+		clear: () =>
+			queue.enqueue(QUEUE_KEY, async () => {
+				await remove();
+			}),
 	};
 }
 
@@ -81,4 +86,5 @@ export function registerAutoRunRestartResumeHandlers(userDataDir: string): void 
 		store.save(entries)
 	);
 	ipcMain.handle('autorun:takeRestartResume', () => store.take());
+	ipcMain.handle('autorun:clearRestartResume', () => store.clear());
 }

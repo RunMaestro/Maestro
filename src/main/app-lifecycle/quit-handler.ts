@@ -8,6 +8,7 @@ import { accessSync, constants } from 'fs';
 import { app, ipcMain, BrowserWindow } from 'electron';
 import type Store from 'electron-store';
 import { logger } from '../utils/logger';
+import { resolveAppImagePath } from '../utils/app-image';
 import type { ProcessManager } from '../process-manager';
 import type { WebServer } from '../web-server';
 import type { WindowState } from '../stores/types';
@@ -147,16 +148,23 @@ export function resolveRelaunchCommand(
 		execPath?: string;
 		argv?: string[];
 		appImage?: string;
+		appDir?: string;
 	} = {}
 ): { command: string; args: string[]; targetPath: string } {
 	const platform = options.platform ?? process.platform;
 	const execPath = options.execPath ?? process.execPath;
 	const rawArgs = options.argv ?? process.argv.slice(1);
-	const appImage = options.appImage ?? process.env.APPIMAGE;
 	const args = rawArgs.filter((arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg));
 
-	if (platform === 'linux' && appImage) {
-		return { command: appImage, args, targetPath: appImage };
+	if (platform === 'linux') {
+		const appImage = resolveAppImagePath({
+			execPath,
+			...('appImage' in options && { appImage: options.appImage }),
+			...('appDir' in options && { appDir: options.appDir }),
+		});
+		if (appImage) {
+			return { command: appImage, args, targetPath: appImage };
+		}
 	}
 
 	if (platform === 'darwin') {
@@ -530,6 +538,15 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 					QUIT_SAVE_TIMEOUT_MS,
 					'Quit save timed out - renderer did not confirm, forcing quit'
 				);
+			});
+
+			// Deferred restart aborted during its session flush (user canceled,
+			// flush failed, or new work arrived). Disarm the save deadline so main
+			// does not force-quit after QUIT_SAVE_TIMEOUT_MS.
+			ipcMain.on('app:quitSaveCancelled', () => {
+				if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+				logger.info('Quit save cancelled by renderer - disarming save deadline', 'Window');
+				resetPendingQuitState();
 			});
 
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!

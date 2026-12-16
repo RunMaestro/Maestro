@@ -20,12 +20,15 @@ import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPers
  */
 export const QUIT_SAVE_MAX_MS = 30_000;
 
+export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
+
 /**
  * Flush debounced output and sessions before telling main to exit or relaunch.
- * The caller has already decided to proceed, so a failed or stuck save is
- * reported and does not throw.
+ * Returns whether the save succeeded so a deferred restart can abort on
+ * failure; `saveSessionsAndConfirmQuit` ignores the result so an explicit user
+ * quit stays fail-open.
  */
-export async function flushSessionsBeforeQuit(): Promise<void> {
+export async function flushSessionsBeforeQuit(): Promise<FlushSessionsResult> {
 	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
 	// finish, while a renderer crash during the save still lets main complete the quit.
 	window.maestro.app.quitSavePending?.();
@@ -45,11 +48,13 @@ export async function flushSessionsBeforeQuit(): Promise<void> {
 		if (!saved) {
 			throw new Error('Session save failed before quit');
 		}
+		return { ok: true };
 	} catch (error) {
 		logger.error('[Quit] Could not save sessions before quitting', undefined, {
 			error: String(error),
 		});
 		captureException(error, { extra: { context: 'saveSessionsAndConfirmQuit' } });
+		return { ok: false, error };
 	} finally {
 		clearTimeout(giveUp);
 	}

@@ -227,6 +227,13 @@ export function createAppApi() {
 			ipcRenderer.send('app:quitSavePending');
 		},
 		/**
+		 * Tell the main process a deferred restart aborted during session save
+		 * so the save deadline timer is disarmed.
+		 */
+		cancelQuitSave: () => {
+			ipcRenderer.send('app:quitSaveCancelled');
+		},
+		/**
 		 * Listen for system resume event (after sleep/suspend)
 		 * Used to refresh settings that may have been reset during sleep, and to
 		 * subtract the measured sleep gap from Auto Run durations. `sleptMs` is the
