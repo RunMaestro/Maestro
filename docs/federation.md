@@ -181,11 +181,11 @@ maestro-cli remote-host uninstall build-box
 
 The Left Bar shows the agents you moved to a host, added individually, or included by linking a station.
 
-To add one, open **Add Hosted Agent** from the command palette or the Left Bar hamburger menu. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
+To add one, open **Add Hosted Agent** from the command palette. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
 
 ### Link a station
 
-Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the Left Bar hamburger menu or command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
+Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
 
 Select an agent in the group to use the usual chat, tabs, streaming output, and Stop control. The host owns the turns and queue. During a disconnect, the group keeps its last known rows, and work already on the host can continue there. When the connection returns, Maestro refreshes the roster and open conversation from the host. For rows added by a station, the host also owns any retry of work it already accepted. Those rows can run AI turns only on their station.
 

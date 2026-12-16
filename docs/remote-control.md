@@ -231,7 +231,7 @@ tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage acc
 #### Enable the host once
 
 1. Keep full Maestro running on the host computer. Open
-   **Remote Control → Remote Desktop Access (Pair)** (or **Menu → Remote Desktop Access**).
+   **Remote Control → Remote Desktop Access (Pair)**.
 2. Choose **Tailscale**, **Local network (LAN)**, or **Cloudflare Tunnel (HTTPS)**. For LAN, select the local network
    interface. For Cloudflare Tunnel, start the tunnel if it is off (or install `cloudflared`). Read and select the access consent box, then turn on access.
    LAN does not require Tailscale. For Tailscale, the app checks the existing local daemon and assigned
