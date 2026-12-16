@@ -16,9 +16,15 @@ import { useGroupChatStore } from '../stores/groupChatStore';
 import { selectHasAnyRunnableQueuedWork, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getBusyGroupChatIds } from '../utils/groupChatStatus';
+import { getActiveTerminalTasks } from '../utils/collectActiveOperations';
+import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
-import { saveAutoRunsForRestart, selectResumableAutoRunIds } from './autoRunRestartResume';
+import {
+	getTrackedAutoRunId,
+	saveAutoRunsForRestart,
+	selectResumableAutoRunIds,
+} from './autoRunRestartResume';
 import { flushSessionsBeforeQuit } from './confirmQuit';
 import type { RestartPendingMode } from '../stores/restartPendingStore';
 import {
@@ -130,15 +136,37 @@ async function isCueRunActive(): Promise<boolean> {
 	}
 }
 
+/**
+ * Whether any terminal tab has a running child process (build, test, etc.).
+ * Fails closed on IPC error: an unattended restart must not guess that nothing
+ * is running in a terminal.
+ */
+async function hasActiveTerminalWork(): Promise<boolean> {
+	if (!window.maestro.process?.getActiveProcesses) return false;
+	try {
+		const tasks = await getActiveTerminalTasks(useSessionStore.getState().sessions, {
+			failClosed: true,
+		});
+		return tasks.length > 0;
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not read active terminal processes; waiting`, undefined, {
+			error: String(error),
+		});
+		return true;
+	}
+}
+
 /** Decide, from the live state, whether the downloaded update may restart now. */
 export async function evaluateAutoUpdateRestart(
 	now: number = Date.now(),
 	options?: { allowAutoRunResume?: boolean }
 ): Promise<AutoUpdateRestartDecision> {
-	const input = buildAutoUpdateRestartInput(now, options);
-	if (!input.interactiveWork && (await isCueRunActive())) {
+	// Run async main-process checks BEFORE reading the renderer snapshot so a
+	// turn or group chat that starts while an IPC is in flight is never missed.
+	if ((await isCueRunActive()) || (await hasActiveTerminalWork())) {
 		return { action: 'wait', reason: 'interactive-work', sessionIds: [] };
 	}
+	const input = buildAutoUpdateRestartInput(now, options);
 	return decideAutoUpdateRestart(input);
 }
 
@@ -148,6 +176,8 @@ export type DeferredRestartResult =
 	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision }
 	| { ok: false; stage: 'save'; error: unknown }
 	| { ok: false; stage: 'flush'; error: unknown }
+	| { ok: false; stage: 'checkpoint'; error: unknown }
+	| { ok: false; stage: 'install'; message: string }
 	| { ok: false; stage: 'relaunch'; message: string };
 
 export interface DeferredRestartOptions {
@@ -157,32 +187,61 @@ export interface DeferredRestartOptions {
 	onCommit?: () => void;
 	/** Whether Auto Runs may be saved and resumed across this restart. */
 	allowAutoRunResume?: boolean;
-	/** Override for idle re-evaluation right before relaunch (for tests). */
+	/** Override for idle re-evaluation right before commit (for tests). */
 	reEvaluate?: () => Promise<AutoUpdateRestartDecision>;
 }
 
-async function clearSavedAutoRunsIfNeeded(savedAutoRuns: boolean): Promise<void> {
-	if (!savedAutoRuns) return;
+async function discardAttemptCheckpoints(
+	attemptId: string,
+	savedAutoRuns: boolean
+): Promise<{ ok: true } | { ok: false; error: unknown }> {
+	if (!savedAutoRuns) return { ok: true };
 	try {
-		await window.maestro.autorun.clearRestartResume?.();
+		await window.maestro.autorun.discardRestartResume?.(attemptId);
+		return { ok: true };
 	} catch (error) {
-		logger.warn(`${LOG_CONTEXT} Could not clear saved Auto Run resume entries`, undefined, {
+		logger.warn(`${LOG_CONTEXT} Could not discard saved Auto Run resume entries`, undefined, {
+			attemptId,
 			error: String(error),
 		});
+		return { ok: false, error };
 	}
+}
+
+function decisionMatchesSavedRuns(
+	decision: AutoUpdateRestartDecision,
+	savedRuns: Map<string, string>
+): decision is Extract<AutoUpdateRestartDecision, { action: 'restart' }> {
+	if (decision.action !== 'restart') return false;
+	for (const sessionId of decision.resumeSessionIds) {
+		const savedRunId = savedRuns.get(sessionId);
+		const currentRunId = getTrackedAutoRunId(sessionId);
+		if (!savedRunId || !currentRunId || savedRunId !== currentRunId) {
+			return false;
+		}
+	}
+	return true;
 }
 
 /**
  * Save any Auto Runs the decision names, then either install the downloaded
  * update or relaunch into the build on disk. Returns `{ ok: false }` (and
- * leaves the app running) when canceled, busy, saving fails, or relaunch is
- * refused, so no run is lost to a restart it would not come back from.
+ * leaves the app running) when canceled, busy, saving/checkpointing fails, or
+ * install/relaunch is refused, so no run is lost to a restart it would not
+ * come back from.
  */
 export async function performDeferredRestart(
 	mode: RestartPendingMode,
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
 	options?: DeferredRestartOptions
 ): Promise<DeferredRestartResult> {
+	const attemptId = generateId();
+	const disarmQuitSave = () => {
+		if (mode === 'relaunch') {
+			window.maestro.app.cancelQuitSave?.();
+		}
+	};
+
 	// Validate relaunch BEFORE saving Auto Runs or arming app:quitSavePending,
 	// so a refused relaunch never starts the 35 s pre-quit save timer.
 	if (mode === 'relaunch') {
@@ -201,9 +260,14 @@ export async function performDeferredRestart(
 	}
 
 	let savedAutoRuns = false;
+	const savedRuns = new Map<string, string>();
 	if (decision.resumeSessionIds.length > 0) {
+		for (const sessionId of decision.resumeSessionIds) {
+			const runId = getTrackedAutoRunId(sessionId);
+			if (runId) savedRuns.set(sessionId, runId);
+		}
 		try {
-			await saveAutoRunsForRestart('update');
+			await saveAutoRunsForRestart('update', { attemptId, committed: false });
 			savedAutoRuns = true;
 		} catch (error) {
 			logger.warn(`${LOG_CONTEXT} Could not save Auto Runs; ${mode} restart postponed`, undefined, {
@@ -211,41 +275,28 @@ export async function performDeferredRestart(
 			});
 			return { ok: false, stage: 'save', error };
 		}
-		if (options?.isCancelled?.()) {
-			await clearSavedAutoRunsIfNeeded(savedAutoRuns);
-			return { ok: false, stage: 'cancelled' };
+	}
+
+	if (mode === 'relaunch') {
+		const flush = await flushSessionsBeforeQuit();
+		if (!flush.ok) {
+			disarmQuitSave();
+			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
+				error: String(flush.error),
+			});
+			return { ok: false, stage: 'flush', error: flush.error };
 		}
 	}
 
-	if (mode === 'update') {
-		logger.info(`${LOG_CONTEXT} Restarting into the downloaded update`, undefined, {
-			resumedAutoRuns: decision.resumeSessionIds,
-		});
-		// Point of no return: updates.install() quits and installs the update.
-		options?.onCommit?.();
-		await window.maestro.updates.install();
-		return { ok: true };
-	}
-
-	logger.info(`${LOG_CONTEXT} Relaunching into installed build`, undefined, {
-		resumedAutoRuns: decision.resumeSessionIds,
-	});
-	const flush = await flushSessionsBeforeQuit();
-	if (!flush.ok) {
-		window.maestro.app.cancelQuitSave?.();
-		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
-		logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
-			error: String(flush.error),
-		});
-		return { ok: false, stage: 'flush', error: flush.error };
-	}
-
 	if (options?.isCancelled?.()) {
-		window.maestro.app.cancelQuitSave?.();
-		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
 
+	// Re-evaluate idle state for BOTH update and relaunch after async saves/flushes.
 	const reEvaluate =
 		options?.reEvaluate ??
 		(() =>
@@ -254,28 +305,88 @@ export async function performDeferredRestart(
 			}));
 	const latestDecision = await reEvaluate();
 	if (options?.isCancelled?.()) {
-		window.maestro.app.cancelQuitSave?.();
-		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
-	const savedSet = new Set(decision.resumeSessionIds);
-	if (
-		latestDecision.action !== 'restart' ||
-		latestDecision.resumeSessionIds.some((id) => !savedSet.has(id))
-	) {
-		window.maestro.app.cancelQuitSave?.();
-		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
-		logger.info(`${LOG_CONTEXT} New work started during flush; returning to waiting`, undefined, {
+	if (!decisionMatchesSavedRuns(latestDecision, savedRuns)) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(`${LOG_CONTEXT} New work started during save; returning to waiting`, undefined, {
 			latestDecision,
 		});
 		return { ok: false, stage: 'busy', decision: latestDecision };
 	}
 
+	// Reconcile and commit this attempt's checkpoints: any run that finished during
+	// the save/flush drops out of activeRunIds and is removed from disk.
+	if (savedAutoRuns) {
+		const activeRunIds = latestDecision.resumeSessionIds
+			.map((id) => savedRuns.get(id))
+			.filter((id): id is string => Boolean(id));
+		try {
+			await window.maestro.autorun.commitRestartResume?.(attemptId, activeRunIds);
+		} catch (error) {
+			disarmQuitSave();
+			logger.warn(`${LOG_CONTEXT} Could not commit Auto Run checkpoints`, undefined, {
+				attemptId,
+				error: String(error),
+			});
+			return { ok: false, stage: 'checkpoint', error };
+		}
+	}
+
+	// Final synchronous check with zero awaits between decision and IPC call.
+	if (options?.isCancelled?.()) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		return { ok: false, stage: 'cancelled' };
+	}
+	const syncDecision = decideAutoUpdateRestart(
+		buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })
+	);
+	if (!decisionMatchesSavedRuns(syncDecision, savedRuns)) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(`${LOG_CONTEXT} New work started before commit; returning to waiting`, undefined, {
+			syncDecision,
+		});
+		return { ok: false, stage: 'busy', decision: syncDecision };
+	}
+
+	if (mode === 'update') {
+		logger.info(`${LOG_CONTEXT} Restarting into the downloaded update`, undefined, {
+			resumedAutoRuns: latestDecision.resumeSessionIds,
+		});
+		// Point of no return: updates.install() quits and installs the update.
+		options?.onCommit?.();
+		const installResult = await window.maestro.updates.install();
+		if (installResult && installResult.accepted === false) {
+			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			logger.warn(`${LOG_CONTEXT} Update install refused`, undefined, {
+				error: installResult.error,
+			});
+			return {
+				ok: false,
+				stage: 'install',
+				message: installResult.error ?? 'Could not install update.',
+			};
+		}
+		return { ok: true };
+	}
+
+	logger.info(`${LOG_CONTEXT} Relaunching into installed build`, undefined, {
+		resumedAutoRuns: latestDecision.resumeSessionIds,
+	});
 	// Point of no return: app.relaunch() quits and spawns the replacement build.
 	options?.onCommit?.();
 	const result = await window.maestro.app.relaunch();
 	if (!result.success) {
-		await clearSavedAutoRunsIfNeeded(savedAutoRuns);
+		await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });
 		return {
 			ok: false,

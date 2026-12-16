@@ -56,7 +56,9 @@ const canRelaunch = vi.fn();
 const relaunch = vi.fn();
 const quitSavePending = vi.fn();
 const cancelQuitSave = vi.fn();
-const clearRestartResume = vi.fn();
+const commitRestartResume = vi.fn();
+const discardRestartResume = vi.fn();
+const getActiveProcesses = vi.fn();
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
@@ -80,18 +82,21 @@ beforeEach(() => {
 		autoInstallUpdatesMaxWaitHours: 6,
 		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
 	});
-	updates.install.mockReset().mockResolvedValue(undefined);
+	updates.install.mockReset().mockResolvedValue({ accepted: true });
 	updates.getStatus.mockReset().mockResolvedValue({ status: 'idle' });
 	updates.download.mockReset().mockResolvedValue({ success: true });
 	canRelaunch.mockReset().mockResolvedValue({ success: true });
 	relaunch.mockReset().mockResolvedValue({ success: true });
 	quitSavePending.mockReset();
 	cancelQuitSave.mockReset();
-	clearRestartResume.mockReset().mockResolvedValue(undefined);
+	commitRestartResume.mockReset().mockResolvedValue(undefined);
+	discardRestartResume.mockReset().mockResolvedValue(undefined);
+	getActiveProcesses.mockReset().mockResolvedValue([]);
 	Object.assign(window.maestro, {
 		updates,
 		app: { ...window.maestro.app, canRelaunch, relaunch, quitSavePending, cancelQuitSave },
-		autorun: { ...window.maestro.autorun, clearRestartResume },
+		autorun: { ...window.maestro.autorun, commitRestartResume, discardRestartResume },
+		process: { ...window.maestro.process, getActiveProcesses },
 	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
@@ -358,7 +363,7 @@ describe('performDeferredRestart (relaunch)', () => {
 		);
 
 		expect(result).toEqual({ ok: false, stage: 'cancelled' });
-		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 		expect(relaunch).not.toHaveBeenCalled();
 		expect(updates.install).not.toHaveBeenCalled();
 	});
@@ -380,7 +385,7 @@ describe('performDeferredRestart (relaunch)', () => {
 
 		expect(result).toEqual({ ok: false, stage: 'cancelled' });
 		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
-		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 
@@ -396,7 +401,7 @@ describe('performDeferredRestart (relaunch)', () => {
 
 		expect(result).toMatchObject({ ok: false, stage: 'flush' });
 		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
-		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 
@@ -421,7 +426,7 @@ describe('performDeferredRestart (relaunch)', () => {
 			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
 		});
 		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
-		expect(clearRestartResume).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 
@@ -435,5 +440,145 @@ describe('performDeferredRestart (relaunch)', () => {
 			reason: 'auto-run-not-resumable',
 			sessionIds: ['agent-a'],
 		});
+	});
+
+	it('waits when a terminal child process is running (both deferred restart and auto-update)', async () => {
+		getActiveProcesses.mockResolvedValue([
+			{
+				sessionId: 'agent-a-term',
+				isTerminal: true,
+				childProcesses: [{ pid: 999, command: 'npm test' }],
+			},
+		]);
+
+		const decision = await evaluateAutoUpdateRestart(NOW);
+		expect(decision).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+	});
+
+	it('waits when a turn starts while the Cue IPC read is delayed', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		let resolveCue!: (runs: unknown[]) => void;
+		vi.mocked(window.maestro.cue.getActiveRuns).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveCue = resolve;
+				})
+		);
+
+		const evalPromise = evaluateAutoUpdateRestart(NOW);
+		// Turn starts while Cue IPC is in flight.
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-a', name: 'Alpha', state: 'busy' })],
+		});
+		resolveCue([]);
+
+		expect(await evalPromise).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+	});
+
+	it('drops finished runs from commitRestartResume when a run finishes during flush', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			// Run finishes during session flush.
+			useBatchStore.setState({ batchRunStates: {} });
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(commitRestartResume).toHaveBeenCalledWith(expect.any(String), []);
+	});
+
+	it('rejects a replacement run on the same agent instead of matching an old checkpoint', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			// A brand-new run starts on the same agent with a new runId.
+			trackAutoRunLaunch('agent-a', docConfig, '/f');
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('reports stage checkpoint when discarding a canceled attempt fails', async () => {
+		let cancelled = false;
+		const discardErr = new Error('EACCES');
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			cancelled = true;
+			return 1;
+		});
+		discardRestartResume.mockRejectedValue(discardErr);
+
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'checkpoint', error: discardErr });
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('rechecks before installing on the update branch and returns busy if new work started', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-b', name: 'Beta', state: 'busy' })],
+			});
+			return 1;
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards attempt checkpoints and reports install failure when updates.install refuses', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValue({ accepted: false, error: 'no_new_privs blocked sudo' });
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({
+			ok: false,
+			stage: 'install',
+			message: 'no_new_privs blocked sudo',
+		});
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 	});
 });

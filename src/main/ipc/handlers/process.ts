@@ -188,6 +188,8 @@ export interface ProcessHandlerDependencies {
 	 * can omit it cleanly.
 	 */
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
+	/** Returns true once a restart or update install is committed in main. */
+	isRestartCommitted?: () => boolean;
 }
 
 /**
@@ -329,6 +331,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
+		if (deps.isRestartCommitted?.()) {
+			throw new Error('Maestro is restarting; new turns cannot start right now.');
+		}
 		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
 		// and so does a named stateless helper (`HOSTED_STATELESS_HELPERS`): it writes nothing into

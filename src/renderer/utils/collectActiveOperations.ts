@@ -37,6 +37,37 @@ export interface ActiveOperationsSnapshot {
 }
 
 /**
+ * Query the main process for running child processes inside terminal tabs.
+ *
+ * When `failClosed` is false (the default, used by quit confirmation and Quit
+ * when idle), an IPC failure degrades to `[]`. When `failClosed` is true (used
+ * by unattended update/relaunch checks), the error is rethrown so the caller
+ * holds the restart instead of guessing that nothing is running.
+ */
+export async function getActiveTerminalTasks(
+	sessions: ReturnType<typeof useSessionStore.getState>['sessions'],
+	options?: { failClosed?: boolean }
+): Promise<string[]> {
+	try {
+		const activeProcesses = await window.maestro.process.getActiveProcesses();
+		return activeProcesses
+			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
+			.flatMap((p) => {
+				const session = sessions.find((s) => p.sessionId.startsWith(s.id));
+				const agentName = session?.name ?? 'Terminal';
+				return p.childProcesses!.map((child) => {
+					const cmdBasename = child.command.split('/').pop() || child.command;
+					return `${agentName}: ${cmdBasename}`;
+				});
+			});
+	} catch (error) {
+		if (options?.failClosed) throw error;
+		// If we can't fetch processes, treat as no terminal tasks.
+		return [];
+	}
+}
+
+/**
  * Snapshots every active-operation source. Reads stores synchronously via
  * getState() and queries the main process for terminal/Cue activity. Never
  * throws - IPC failures degrade to "nothing running" for that source.
@@ -54,22 +85,7 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState());
 
 	// Running terminal child processes (long builds, test runs, etc.).
-	let activeTerminalTasks: string[] = [];
-	try {
-		const activeProcesses = await window.maestro.process.getActiveProcesses();
-		activeTerminalTasks = activeProcesses
-			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
-			.flatMap((p) => {
-				const session = sessions.find((s) => p.sessionId.startsWith(s.id));
-				const agentName = session?.name ?? 'Terminal';
-				return p.childProcesses!.map((child) => {
-					const cmdBasename = child.command.split('/').pop() || child.command;
-					return `${agentName}: ${cmdBasename}`;
-				});
-			});
-	} catch {
-		// If we can't fetch processes, treat as no terminal tasks.
-	}
+	const activeTerminalTasks = await getActiveTerminalTasks(sessions);
 
 	// In-flight Maestro Cue runs across all executors.
 	let activeCueRunCount = 0;

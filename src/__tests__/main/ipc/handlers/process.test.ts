@@ -5044,4 +5044,45 @@ describe('process IPC handlers', () => {
 			}
 		);
 	});
+
+	describe('process:spawn restart admission gate', () => {
+		it('refuses process:spawn while a restart is committed and allows it once cleared', async () => {
+			let committed = true;
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => committed,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnHandler = handlers.get('process:spawn')!;
+
+			await expect(
+				spawnHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-ai-tab1',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			committed = false;
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const allowed = await spawnHandler(
+				{ sender: { id: 1, isDestroyed: () => false } },
+				{
+					sessionId: 'session-1-ai-tab1',
+					toolType: 'terminal',
+					cwd: '/project',
+					command: '/bin/sh',
+					args: [],
+				}
+			);
+			expect(allowed).toBeDefined();
+		});
+	});
 });

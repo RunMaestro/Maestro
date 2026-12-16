@@ -768,6 +768,7 @@ const windowManager = createWindowManager({
 	useNativeTitleBar,
 	autoHideMenuBar,
 	getConfirmQuit: () => quitHandler?.confirmQuit,
+	getResetInstallConfirmation: () => quitHandler?.resetInstallConfirmation,
 	// Multi-window wiring: the manager registers the primary as `isMain` and every
 	// secondary window it builds. `getIsQuitting` lets a closing secondary skip
 	// registry churn once a quit is already in flight (the registry dies with the
@@ -2958,6 +2959,7 @@ app
 		const ipcBootstrapDeps = {
 			debugPackageDeps,
 			getMainWindow: () => mainWindow,
+			isRestartCommitted: () => quitHandler?.isRestartCommitted() ?? false,
 			ensureMainWindow: () => {
 				if (!mainWindow || mainWindow.isDestroyed()) createWindow();
 			},
