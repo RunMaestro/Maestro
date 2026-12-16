@@ -10,6 +10,10 @@ import {
 	resetAutoRunRestartTrackingForTests,
 	trackAutoRunLaunch,
 } from '../../../renderer/services/autoRunRestartResume';
+import {
+	performDeferredRestart,
+	runExclusiveRestartAttempt,
+} from '../../../renderer/services/autoUpdate';
 
 if (!(window.maestro as any).updates) {
 	(window.maestro as any).updates = {
@@ -224,5 +228,53 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 		fireEvent.click(screen.getByText('Restart to Update'));
 		expect(screen.getByText('Restart When Idle').closest('button')).toBeDisabled();
+	});
+
+	it('does not overwrite checkpoints when immediate restart overlaps a deferred restart', async () => {
+		startResumableRun();
+		await renderDownloaded();
+
+		// Hold the exclusive guard as if a deferred restart is already saving/flushing.
+		let releaseDeferred!: () => void;
+		const deferredHolder = runExclusiveRestartAttempt(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseDeferred = resolve;
+				})
+		);
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		// Immediate restart sees the guard held and does not write a competing checkpoint or install.
+		await waitFor(() => {
+			expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		});
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+
+		releaseDeferred();
+		await deferredHolder;
+
+		// Reverse direction: while immediate restart holds the guard, performDeferredRestart gets busy.
+		let resolveInstall!: (res: { accepted: boolean }) => void;
+		(window.maestro.updates.install as any).mockImplementationOnce(
+			() =>
+				new Promise<{ accepted: boolean }>((resolve) => {
+					resolveInstall = resolve;
+				})
+		);
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await waitFor(() => {
+			expect(resolveInstall).toBeDefined();
+		});
+
+		const overlapping = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(overlapping).toMatchObject({ ok: false, stage: 'busy' });
+		expect(window.maestro.autorun.saveRestartResume).toHaveBeenCalledTimes(1);
+
+		resolveInstall({ accepted: true });
 	});
 });

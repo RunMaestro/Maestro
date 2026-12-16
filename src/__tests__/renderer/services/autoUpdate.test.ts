@@ -598,4 +598,117 @@ describe('performDeferredRestart (relaunch)', () => {
 			/^no_new_privs blocked sudo The saved Auto Run progress could not be cleared either: .*disk full/
 		);
 	});
+
+	it('serializes overlapping performDeferredRestart calls and releases the guard after success, failure, and throw', async () => {
+		let resolveFlush!: (ok: boolean) => void;
+		registerSessionPersistenceFlush(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFlush = resolve;
+				})
+		);
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		const first = performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		await vi.waitFor(() => expect(resolveFlush).toBeDefined());
+
+		// Overlapping second call gets busy immediately and does not overwrite the first checkpoint.
+		const second = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(second).toMatchObject({ ok: false, stage: 'busy' });
+		expect(window.maestro.autorun.saveRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+
+		// First attempt finishes and releases the guard.
+		resolveFlush(true);
+		expect(await first).toEqual({ ok: true });
+		expect(commitRestartResume).toHaveBeenCalledTimes(1);
+
+		// Guard is released after a failure.
+		useBatchStore.setState({ batchRunStates: {} });
+		relaunch.mockResolvedValueOnce({ success: false, error: 'refused' });
+		registerSessionPersistenceFlush(async () => true);
+		expect(
+			await performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).toMatchObject({ ok: false, stage: 'relaunch' });
+
+		// Guard is released after a thrown error.
+		canRelaunch.mockRejectedValueOnce(new Error('ipc crashed'));
+		await expect(
+			performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).rejects.toThrow('ipc crashed');
+
+		// Next call acquires the guard cleanly.
+		relaunch.mockResolvedValueOnce({ success: true });
+		expect(
+			await performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).toEqual({ ok: true });
+	});
+
+	it('discards the attempt and returns busy when a run finishes during commitRestartResume', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			// Run completes while commitRestartResume is in flight.
+			useBatchStore.setState({ batchRunStates: {} });
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards the attempt and returns busy when a terminal command starts during commitRestartResume', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			getActiveProcesses.mockResolvedValue([
+				{
+					sessionId: 'agent-a-term',
+					isTerminal: true,
+					childProcesses: [{ pid: 4242, command: 'npm run build' }],
+				},
+			]);
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards the attempt and returns busy when a Cue run starts during commitRestartResume', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValue([{ runId: 'cue-1' }] as never);
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
 });

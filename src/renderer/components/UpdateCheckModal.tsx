@@ -35,6 +35,7 @@ import {
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
 } from '../services/autoRunRestartResume';
+import { runExclusiveRestartAttempt } from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { generateId } from '../utils/ids';
 import { formatSize } from '../../shared/formatters';
@@ -278,39 +279,49 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	};
 
 	const handleRestartNow = async () => {
-		let attemptId: string | undefined;
-		if (resumableCount > 0) {
-			attemptId = generateId();
-			setSavingAutoRuns(true);
-			try {
-				await saveAutoRunsForRestart('update', { attemptId, committed: true });
-			} catch (error) {
-				// Restarting now would drop the runs the user was told would resume.
-				setSavingAutoRuns(false);
-				notifyToast({
-					type: 'error',
-					title: 'Restart Canceled',
-					message: `Could not save Auto Run progress: ${ipcErrorMessage(error)}`,
-					dismissible: true,
-				});
-				return;
-			}
-		}
-		setShowBusyWarning(false);
-		cancelRestart();
-		const installResult = await window.maestro.updates.install();
-		if (installResult && installResult.accepted === false) {
-			setSavingAutoRuns(false);
-			let message = installResult.error ?? 'Could not install update.';
-			if (attemptId) {
+		const attempt = await runExclusiveRestartAttempt(async () => {
+			let attemptId: string | undefined;
+			if (resumableCount > 0) {
+				attemptId = generateId();
+				setSavingAutoRuns(true);
 				try {
-					await window.maestro.autorun.discardRestartResume?.(attemptId);
+					await saveAutoRunsForRestart('update', { attemptId, committed: true });
 				} catch (error) {
-					// Already committed, so they would resume on the next launch.
-					message += ` The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`;
+					// Restarting now would drop the runs the user was told would resume.
+					setSavingAutoRuns(false);
+					notifyToast({
+						type: 'error',
+						title: 'Restart Canceled',
+						message: `Could not save Auto Run progress: ${ipcErrorMessage(error)}`,
+						dismissible: true,
+					});
+					return;
 				}
 			}
-			setDownloadError(message);
+			setShowBusyWarning(false);
+			cancelRestart();
+			const installResult = await window.maestro.updates.install();
+			if (installResult && installResult.accepted === false) {
+				setSavingAutoRuns(false);
+				let message = installResult.error ?? 'Could not install update.';
+				if (attemptId) {
+					try {
+						await window.maestro.autorun.discardRestartResume?.(attemptId);
+					} catch (error) {
+						// Already committed, so they would resume on the next launch.
+						message += ` The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`;
+					}
+				}
+				setDownloadError(message);
+			}
+		});
+		if (!attempt.acquired) {
+			notifyToast({
+				type: 'error',
+				title: 'Restart Already In Progress',
+				message: 'Another restart attempt is already running. Wait a moment and try again.',
+				dismissible: true,
+			});
 		}
 	};
 

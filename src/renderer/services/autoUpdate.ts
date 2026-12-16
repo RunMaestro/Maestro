@@ -238,13 +238,68 @@ function decisionMatchesSavedRuns(
 }
 
 /**
+ * Exact-equality check against the runs that were committed to disk. Unlike
+ * `decisionMatchesSavedRuns`, a run that finished and dropped out during the
+ * commit await returns false so its committed checkpoint is discarded instead
+ * of resuming a finished run on the next launch.
+ */
+function decisionEqualsCommittedRuns(
+	decision: AutoUpdateRestartDecision,
+	committedRuns: Map<string, string>
+): decision is Extract<AutoUpdateRestartDecision, { action: 'restart' }> {
+	if (decision.action !== 'restart') return false;
+	if (decision.resumeSessionIds.length !== committedRuns.size) return false;
+	return decisionMatchesSavedRuns(decision, committedRuns);
+}
+
+/**
+ * Module-level mutual-exclusion guard shared by every restart path in this
+ * renderer (`useAutoInstallUpdates`, `useRestartWhenIdle`, and the update
+ * dialog's immediate restart). Prevents overlapping attempts from overwriting
+ * each other's per-session Auto Run checkpoints on disk.
+ */
+let restartAttemptInFlight = false;
+
+export async function runExclusiveRestartAttempt<T>(
+	fn: () => Promise<T>
+): Promise<{ acquired: true; value: T } | { acquired: false }> {
+	if (restartAttemptInFlight) {
+		return { acquired: false };
+	}
+	restartAttemptInFlight = true;
+	try {
+		return { acquired: true, value: await fn() };
+	} finally {
+		restartAttemptInFlight = false;
+	}
+}
+
+/**
  * Save any Auto Runs the decision names, then either install the downloaded
  * update or relaunch into the build on disk. Returns `{ ok: false }` (and
- * leaves the app running) when canceled, busy, saving/checkpointing fails, or
- * install/relaunch is refused, so no run is lost to a restart it would not
- * come back from.
+ * leaves the app running) when another restart attempt is already in flight,
+ * canceled, busy, saving/checkpointing fails, or install/relaunch is refused,
+ * so no run is lost to a restart it would not come back from.
  */
 export async function performDeferredRestart(
+	mode: RestartPendingMode,
+	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
+	options?: DeferredRestartOptions
+): Promise<DeferredRestartResult> {
+	const attempt = await runExclusiveRestartAttempt(() =>
+		performDeferredRestartExclusive(mode, decision, options)
+	);
+	if (!attempt.acquired) {
+		return {
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		};
+	}
+	return attempt.value;
+}
+
+async function performDeferredRestartExclusive(
 	mode: RestartPendingMode,
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
 	options?: DeferredRestartOptions
@@ -336,10 +391,16 @@ export async function performDeferredRestart(
 
 	// Reconcile and commit this attempt's checkpoints: any run that finished during
 	// the save/flush drops out of activeRunIds and is removed from disk.
+	const committedRuns = new Map<string, string>();
 	if (savedAutoRuns) {
-		const activeRunIds = latestDecision.resumeSessionIds
-			.map((id) => savedRuns.get(id))
-			.filter((id): id is string => Boolean(id));
+		const activeRunIds: string[] = [];
+		for (const sessionId of latestDecision.resumeSessionIds) {
+			const runId = savedRuns.get(sessionId);
+			if (runId) {
+				committedRuns.set(sessionId, runId);
+				activeRunIds.push(runId);
+			}
+		}
 		try {
 			await window.maestro.autorun.commitRestartResume?.(attemptId, activeRunIds);
 		} catch (error) {
@@ -349,6 +410,28 @@ export async function performDeferredRestart(
 				error: String(error),
 			});
 			return { ok: false, stage: 'checkpoint', error };
+		}
+
+		// Re-check Cue and terminal work that may have started during the commit await.
+		if (options?.isCancelled?.()) {
+			disarmQuitSave();
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			return { ok: false, stage: 'cancelled' };
+		}
+		if ((await isCueRunActive()) || (await hasActiveTerminalWork())) {
+			disarmQuitSave();
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			const waitDecision: AutoUpdateRestartDecision = {
+				action: 'wait',
+				reason: 'interactive-work',
+				sessionIds: [],
+			};
+			logger.info(
+				`${LOG_CONTEXT} Terminal or Cue work started during commit; returning to waiting`
+			);
+			return { ok: false, stage: 'busy', decision: waitDecision };
 		}
 	}
 
@@ -362,13 +445,17 @@ export async function performDeferredRestart(
 	const syncDecision = decideAutoUpdateRestart(
 		buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })
 	);
-	if (!decisionMatchesSavedRuns(syncDecision, savedRuns)) {
+	if (!decisionEqualsCommittedRuns(syncDecision, committedRuns)) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		logger.info(`${LOG_CONTEXT} New work started before commit; returning to waiting`, undefined, {
-			syncDecision,
-		});
+		logger.info(
+			`${LOG_CONTEXT} Active runs changed during commit; returning to waiting`,
+			undefined,
+			{
+				syncDecision,
+			}
+		);
 		return { ok: false, stage: 'busy', decision: syncDecision };
 	}
 
