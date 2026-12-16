@@ -29,6 +29,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import type { Theme } from '../../types';
 import { splitOnMatches } from '../../utils/highlightMatches';
+import { copyMirroredStyles } from '../../utils/textFieldMirror';
 
 export interface TextareaHighlightOverlayProps {
 	/** The textarea to mirror. */
@@ -44,32 +45,6 @@ export interface TextareaHighlightOverlayProps {
 	 */
 	backgroundColor?: string;
 }
-
-/** Style properties that must match the textarea or the highlights drift. */
-const MIRRORED_STYLE_PROPS = [
-	'fontFamily',
-	'fontSize',
-	'fontWeight',
-	'fontStyle',
-	'lineHeight',
-	'letterSpacing',
-	'wordSpacing',
-	'textTransform',
-	'textIndent',
-	'tabSize',
-	'whiteSpace',
-	'wordBreak',
-	'overflowWrap',
-	'paddingTop',
-	'paddingRight',
-	'paddingBottom',
-	'paddingLeft',
-	'borderTopWidth',
-	'borderRightWidth',
-	'borderBottomWidth',
-	'borderLeftWidth',
-	'borderRadius',
-] as const;
 
 export function TextareaHighlightOverlay({
 	textareaRef,
@@ -89,10 +64,7 @@ export function TextareaHighlightOverlay({
 		const textarea = textareaRef.current;
 		const backdrop = backdropRef.current;
 		if (!textarea || !backdrop) return;
-		const computed = window.getComputedStyle(textarea);
-		for (const prop of MIRRORED_STYLE_PROPS) {
-			backdrop.style[prop] = computed[prop];
-		}
+		copyMirroredStyles(window.getComputedStyle(textarea), backdrop.style);
 		// A transparent border of the same width keeps the backdrop's CONTENT box
 		// aligned with the textarea's, which is what the text is laid out in.
 		backdrop.style.borderStyle = 'solid';

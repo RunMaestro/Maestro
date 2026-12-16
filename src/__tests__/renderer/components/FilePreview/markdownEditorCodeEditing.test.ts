@@ -76,8 +76,19 @@ function boundKeys(state: EditorState): string[] {
 describe('code-editing extension set', () => {
 	it('is off unless asked for, so prose editors keep their behavior', () => {
 		const plain = stateWith('x');
-		expect(plain.facet(EditorState.allowMultipleSelections)).toBe(false);
+		// Prose editors allow several selections (Cmd+D works everywhere) but
+		// get no completion, and Cmd/Ctrl-click does not add a cursor there.
+		expect(plain.facet(EditorState.allowMultipleSelections)).toBe(true);
 		expect(plain.languageDataAt('autocomplete', 0)).not.toContain(completeAnyWord);
+		const click = new MouseEvent('mousedown', { ctrlKey: true, metaKey: true });
+		expect(plain.facet(EditorView.clickAddsSelectionRange)[0](click)).toBe(false);
+		const code = stateWith('x', { codeEditing: CODE });
+		expect(code.facet(EditorView.clickAddsSelectionRange)[0](click)).toBe(true);
+	});
+
+	it('keeps a read-only editor to a single selection', () => {
+		const readOnly = stateWith('x', { readOnly: true });
+		expect(readOnly.facet(EditorState.allowMultipleSelections)).toBe(false);
 	});
 
 	it('turns on multiple selections and document-word completion', () => {
@@ -143,6 +154,17 @@ describe('editing chords', () => {
 			[0, 3],
 			[8, 11],
 		]);
+		view.destroy();
+	});
+
+	it('Ctrl+D tracks the shortcut under its FIXED_SHORTCUTS id', () => {
+		const onShortcutUsed = vi.fn();
+		const view = mount('foo bar foo', { codeEditing: { completion: 'off', onShortcutUsed } });
+		view.dispatch({ selection: EditorSelection.single(0, 3) });
+
+		press(view, 'd', { ctrlKey: true });
+
+		expect(onShortcutUsed).toHaveBeenCalledWith('editorSelectNextOccurrence');
 		view.destroy();
 	});
 

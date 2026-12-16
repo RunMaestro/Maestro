@@ -24,7 +24,9 @@ import {
 	withoutAppOwnedChords,
 	type BuildCodeEditingExtensionsOptions,
 } from './codeEditing';
+import { buildOccurrenceSelectionExtensions } from './occurrenceKeymap';
 import type { EditorSelectionDetails } from './types';
+import { trackShortcutUsage } from '../../../utils/shortcutTracking';
 
 /**
  * The main selection with its 1-based line span, or null for a bare caret.
@@ -115,6 +117,13 @@ export function buildEditorExtensions(opts: BuildEditorExtensionsOptions): Exten
 			indentWithTab,
 		]),
 	];
+
+	if (!opts.readOnly) {
+		// Cmd+D / Cmd+Shift+D in every writable editor, prose included.
+		exts.push(
+			buildOccurrenceSelectionExtensions(opts.codeEditing?.onShortcutUsed ?? trackShortcutUsage)
+		);
+	}
 
 	if (opts.codeEditing) {
 		exts.push(buildCodeEditingExtensions(opts.codeEditing));

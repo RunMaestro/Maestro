@@ -13,6 +13,7 @@ import { LayerStackProvider } from './contexts/LayerStackContext';
 // ModalProvider removed - modal state now managed by modalStore (Zustand)
 import { WizardProvider } from './components/Wizard';
 import { logger } from './utils/logger';
+import { installTextFieldMultiSelection } from './services/textFieldMultiSelection';
 import './index.css';
 
 // Initialize Sentry for renderer process
@@ -139,6 +140,9 @@ if (isCadenzaHud) {
 		</React.StrictMode>
 	);
 } else {
+	// Cmd+D / Cmd+Shift+D in every text field. Installed before React mounts so
+	// its capture-phase keydown listener runs ahead of the layer stack's Escape.
+	installTextFieldMultiSelection();
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>

@@ -462,6 +462,13 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     task counts but not `truncated` / `totalFound`. Closing it means returning
     those two fields from that message and adding a verb over it
     (`auto-run docs <agent> --json`).
+19. **Select next / previous occurrence (`Cmd+D` / `Cmd+Shift+D`) in a text
+    field.** Not a gap to close: it edits the text under the user's caret, the
+    same class of keystroke as typing or `Cmd+Z`, and has no state outside the
+    focused field. An agent that wants to change every match in a draft edits
+    the draft itself (`draft` verbs) or the file. Lives in
+    `src/renderer/services/textFieldMultiSelection.ts` and
+    `markdownEditor/occurrenceKeymap.ts`.
 
 ### Audit backlog (2026-09-27)
 
