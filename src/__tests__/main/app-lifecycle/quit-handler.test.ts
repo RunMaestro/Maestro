@@ -1616,5 +1616,50 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(quitHandler.isRestartCommitted()).toBe(false);
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 		});
+
+		it('app:restartPrepPending replaces the forced-quit deadline with an abort-only deadline and replays queued quit', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			ipcHandlers.get('app:restartPrepPending')!();
+
+			// User presses Cmd+Q while post-flush checks are still running.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Advance past the prep deadline: Maestro must NOT force-quit without relaunching,
+			// and the queued user quit must be replayed to the renderer.
+			vi.advanceTimersByTime(RESTART_PREP_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
+
+		it('refuses app:relaunch as busy when a Cue run is active and replays a queued user quit', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				hasActiveCueRuns: () => true,
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({
+				success: false,
+				busy: true,
+				error: 'A Maestro Cue run is currently active.',
+			});
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+		});
 	});
 });

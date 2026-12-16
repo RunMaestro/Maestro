@@ -66,6 +66,8 @@ export interface WindowManagerDependencies {
 	 */
 	getConfirmQuit?: () => (() => void) | null | undefined;
 	getResetInstallConfirmation?: () => (() => void) | null | undefined;
+	/** Optional check for active Cue runs, forwarded to `initAutoUpdater`. */
+	hasActiveCueRuns?: () => boolean;
 	/**
 	 * Registry that tracks every window and which agents (sessions) it owns.
 	 * Injected (rather than reached for as a module global) so window creation
@@ -465,6 +467,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 									const resetInstallConfirmation = getResetInstallConfirmation?.();
 									resetInstallConfirmation?.();
 								},
+								hasActiveCueRuns: options.hasActiveCueRuns,
 							});
 							logger.info('Auto-updater initialized', 'Window');
 						})

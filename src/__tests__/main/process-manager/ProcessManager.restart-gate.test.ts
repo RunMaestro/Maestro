@@ -35,4 +35,26 @@ describe('ProcessManager restart commitment gate', () => {
 		committed = false;
 		pm.setRestartCommittedCheck(null);
 	});
+
+	it('refuses runCommand (local and SSH) while restart is committed', async () => {
+		const pm = new ProcessManager();
+		pm.setRestartCommittedCheck(() => true);
+
+		await expect(pm.runCommand('sess-1-shell-1', 'echo hi', process.cwd())).rejects.toThrow(
+			'Maestro is restarting; new turns cannot start right now.'
+		);
+		await expect(
+			pm.runCommand('sess-1-shell-2', 'echo hi', '/tmp', undefined, undefined, {
+				id: 'remote-1',
+				name: 'dev',
+				host: 'example.com',
+				username: 'user',
+				port: 22,
+				privateKeyPath: '/tmp/key',
+				enabled: true,
+			})
+		).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+
+		pm.setRestartCommittedCheck(null);
+	});
 });

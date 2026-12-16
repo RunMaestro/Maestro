@@ -46,6 +46,13 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 export const QUIT_SAVE_TIMEOUT_MS = 35_000;
 
 /**
+ * Deadline for post-flush restart preparation checks (Cue, terminal scan,
+ * checkpoint commit). Unlike {@link QUIT_SAVE_TIMEOUT_MS}, expiry disarms the
+ * pending state and keeps Maestro open instead of force-quitting.
+ */
+export const RESTART_PREP_TIMEOUT_MS = QUIT_SAVE_TIMEOUT_MS;
+
+/**
  * Grace window between running cleanup and hard-exiting on a normal user quit.
  *
  * After performCleanup() the only work left is fire-and-forget (telemetry POST,
@@ -118,6 +125,8 @@ function hardExit(): void {
 /** Result returned by `app:relaunch` IPC handler. */
 export interface RelaunchResult {
 	success: boolean;
+	/** True when relaunch was declined because live work (e.g. a Cue run) is active. */
+	busy?: boolean;
 	error?: string;
 }
 
@@ -261,6 +270,8 @@ export interface QuitHandlerDependencies {
 	 * executed (used by tests).
 	 */
 	checkRelaunchTarget?: (targetPath: string) => RelaunchResult;
+	/** Optional check for active Cue runs; when true, `app:relaunch` refuses as busy. */
+	hasActiveCueRuns?: () => boolean;
 }
 
 /** Quit handler state */
@@ -389,6 +400,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		listPendingRemoteWrites,
 		spawnRelaunch,
 		checkRelaunchTarget,
+		hasActiveCueRuns,
 	} = deps;
 
 	/**
@@ -556,6 +568,19 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 					}
 					return check;
 				}
+				if (hasActiveCueRuns?.()) {
+					const queuedIntent = state.queuedIntentDuringSave;
+					logger.info('Refusing app:relaunch: active Cue run in progress', 'Window');
+					resetPendingQuitState();
+					if (queuedIntent) {
+						requestConfirmation(queuedIntent);
+					}
+					return {
+						success: false,
+						busy: true,
+						error: 'A Maestro Cue run is currently active.',
+					};
+				}
 				logger.info('Relaunch confirmed by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
@@ -608,6 +633,22 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				armConfirmationTimeout(
 					QUIT_SAVE_TIMEOUT_MS,
 					'Quit save timed out - renderer did not confirm, forcing quit'
+				);
+			});
+
+			// Deferred restart finished flushing sessions and is now running post-flush
+			// safety checks (Cue, terminal scan, checkpoint commit). Replace the
+			// forced-quit save timeout with a restart-prep deadline whose expiry
+			// disarms the pending state instead of closing Maestro without relaunching.
+			ipcMain.on('app:restartPrepPending', () => {
+				if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+				logger.info(
+					'Restart preparation pending - replacing forced-quit save deadline with abort deadline',
+					'Window'
+				);
+				armRestartPrepTimeout(
+					RESTART_PREP_TIMEOUT_MS,
+					'Restart preparation timed out - disarming save state without quitting'
 				);
 			});
 
@@ -873,6 +914,25 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.warn(message, 'Window');
 				endPendingConfirmation();
 				proceed(state.pendingIntent);
+			}
+		}, timeoutMs);
+	}
+
+	/**
+	 * Replaces the confirmation timeout with a restart-preparation deadline.
+	 * Unlike `armConfirmationTimeout`, expiry never force-quits Maestro: it
+	 * resets the pending save state and replays any user quit that arrived
+	 * during preparation.
+	 */
+	function armRestartPrepTimeout(timeoutMs: number, message: string): void {
+		clearConfirmationTimeout();
+		state.confirmationTimeout = setTimeout(() => {
+			if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+			const queuedIntent = state.queuedIntentDuringSave;
+			logger.warn(message, 'Window');
+			resetPendingQuitState();
+			if (queuedIntent) {
+				requestConfirmation(queuedIntent);
 			}
 		}, timeoutMs);
 	}

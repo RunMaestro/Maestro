@@ -38,9 +38,17 @@ let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
 let onInstallFailed: (() => void) | null = null;
+let hasActiveCueRuns: (() => boolean) | null = null;
+
+export interface InstallUpdateOptions {
+	/** When true (deferred/unattended restarts), refuse as busy if a Cue run is active. */
+	requireCueIdle?: boolean;
+}
 
 export interface InstallUpdateResult {
 	accepted: boolean;
+	/** True when install was declined because live work (e.g. a Cue run) is active. */
+	busy?: boolean;
 	error?: string;
 }
 /** Where electron-updater put the last package it downloaded (kept after a failed install). */
@@ -307,6 +315,8 @@ export interface InitAutoUpdaterOptions {
 	 * so the quit handler clears the install/restart confirmation flags.
 	 */
 	onInstallFailed?: () => void;
+	/** Optional check for active Cue runs; used when `updates:install` passes `requireCueIdle`. */
+	hasActiveCueRuns?: () => boolean;
 }
 
 /**
@@ -316,6 +326,7 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
 	onInstallFailed = options?.onInstallFailed ?? null;
+	hasActiveCueRuns = options?.hasActiveCueRuns ?? null;
 
 	// If a test injected a mock updater before initAutoUpdater(), attach listeners
 	// immediately so existing test harnesses can emit updater events directly.
@@ -390,102 +401,121 @@ function setupIpcHandlers(): void {
 	);
 
 	// Install update (quit and install)
-	ipcMain.handle('updates:install', (): InstallUpdateResult => {
-		const autoUpdater = getAutoUpdater();
-		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
-		const packageType = isLinux() ? linuxPackageType() : '';
-		// A .deb/.rpm/pacman install runs the package manager through sudo or
-		// pkexec unless Maestro already runs as root.
-		const systemPackage = isLinux() && !appImage;
-		// Only a non-root install runs the package manager through sudo or pkexec.
-		const elevates = systemPackage && process.getuid?.() !== 0;
-		// The fields go in the message, not the data argument: the debug package's
-		// log sanitizer drops `data`, and a support trace is often the only place
-		// these values reach us.
-		const linuxPackage = isLinux() ? ` (${packageType})` : '';
-		const version = currentStatus.info?.version ?? 'unknown';
-		// Under no_new_privs no elevation helper can gain root, so the install
-		// cannot succeed (#2349). Say so before arming the quit, and keep the
-		// downloaded package where the person can install it by hand.
-		if (elevates && processHasNoNewPrivs()) {
-			const error = describeLinuxInstallFailure(
-				'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
-				packageType,
-				downloadedFile
-			);
-			logger.warn(
-				`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
-				'AutoUpdater'
-			);
-			currentStatus = { status: 'error', info: currentStatus.info, error };
-			sendStatusToRenderer();
-			return { accepted: false, error };
-		}
-		logger.info(
-			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
-			'AutoUpdater'
-		);
-		// Bypass the busy-agent quit confirmation gate. The user already opted in
-		// via the update modal, and on Windows quitAndInstall spawns the NSIS
-		// installer bound to our PID - if before-quit preventDefaults the quit, the
-		// installer is orphaned waiting for a parent exit that may never come.
-		try {
-			onBeforeQuitAndInstall?.();
-		} catch (err) {
-			logger.warn(
-				`onBeforeQuitAndInstall hook threw: ${err instanceof Error ? err.message : String(err)}`,
-				'AutoUpdater'
-			);
-			void captureException(err instanceof Error ? err : new Error(String(err)), {
-				module: 'AutoUpdater',
-				hook: 'onBeforeQuitAndInstall',
-				operation: 'updates:install',
-			});
-		}
-		// The AppImage updater spawns the new AppImage from inside quitAndInstall,
-		// while this process still holds the single-instance lock. The new process
-		// would find the lock taken, hand its argv to us, and exit, so Maestro
-		// closed without relaunching (#2223). Release the lock first, and take it
-		// back if the install failed and this process keeps running.
-		// An object, not a `let`: TypeScript does not see the listener assign it.
-		const install: { error: Error | null } = { error: null };
-		const noteInstallError = (err?: unknown) => {
-			install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
-		};
-		const watchInstall = appImage || systemPackage;
-		if (appImage) app.releaseSingleInstanceLock();
-		if (watchInstall) autoUpdater.once('error', noteInstallError);
-		try {
-			autoUpdater.quitAndInstall(false, true);
-		} catch (err) {
-			noteInstallError(err);
-		} finally {
-			if (watchInstall) autoUpdater.removeListener('error', noteInstallError);
-			if (appImage && install.error) app.requestSingleInstanceLock();
-		}
-		// electron-updater reports a failed package manager run as a bare
-		// "Command sudo exited with code 1" and does not quit. Replace it with
-		// the steps that still get the update installed.
-		if (install.error) {
-			onInstallFailed?.();
-			if (systemPackage) {
+	ipcMain.handle(
+		'updates:install',
+		(_event, options?: InstallUpdateOptions): InstallUpdateResult => {
+			if (options?.requireCueIdle && hasActiveCueRuns?.()) {
+				logger.info('Refusing updates:install: active Cue run in progress', 'AutoUpdater');
+				return {
+					accepted: false,
+					busy: true,
+					error: 'A Maestro Cue run is currently active.',
+				};
+			}
+			const autoUpdater = getAutoUpdater();
+			const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+			const packageType = isLinux() ? linuxPackageType() : '';
+			// A .deb/.rpm/pacman install runs the package manager through sudo or
+			// pkexec unless Maestro already runs as root.
+			const systemPackage = isLinux() && !appImage;
+			// Only a non-root install runs the package manager through sudo or pkexec.
+			const elevates = systemPackage && process.getuid?.() !== 0;
+			// The fields go in the message, not the data argument: the debug package's
+			// log sanitizer drops `data`, and a support trace is often the only place
+			// these values reach us.
+			const linuxPackage = isLinux() ? ` (${packageType})` : '';
+			const version = currentStatus.info?.version ?? 'unknown';
+			// Under no_new_privs no elevation helper can gain root, so the install
+			// cannot succeed (#2349). Say so before arming the quit, and keep the
+			// downloaded package where the person can install it by hand.
+			if (elevates && processHasNoNewPrivs()) {
 				const error = describeLinuxInstallFailure(
-					`the package manager did not finish (${install.error.message})`,
+					'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
 					packageType,
 					downloadedFile
 				);
-				currentStatus = {
-					status: 'error',
-					info: currentStatus.info,
-					error,
-				};
+				logger.warn(
+					`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
+					'AutoUpdater'
+				);
+				currentStatus = { status: 'error', info: currentStatus.info, error };
 				sendStatusToRenderer();
 				return { accepted: false, error };
 			}
-			return { accepted: false, error: install.error.message };
+			logger.info(
+				`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
+				'AutoUpdater'
+			);
+			// Bypass the busy-agent quit confirmation gate. The user already opted in
+			// via the update modal, and on Windows quitAndInstall spawns the NSIS
+			// installer bound to our PID - if before-quit preventDefaults the quit, the
+			// installer is orphaned waiting for a parent exit that may never come.
+			try {
+				onBeforeQuitAndInstall?.();
+			} catch (err) {
+				logger.warn(
+					`onBeforeQuitAndInstall hook threw: ${err instanceof Error ? err.message : String(err)}`,
+					'AutoUpdater'
+				);
+				void captureException(err instanceof Error ? err : new Error(String(err)), {
+					module: 'AutoUpdater',
+					hook: 'onBeforeQuitAndInstall',
+					operation: 'updates:install',
+				});
+			}
+			// The AppImage updater spawns the new AppImage from inside quitAndInstall,
+			// while this process still holds the single-instance lock. The new process
+			// would find the lock taken, hand its argv to us, and exit, so Maestro
+			// closed without relaunching (#2223). Release the lock first, and take it
+			// back if the install failed and this process keeps running.
+			// An object, not a `let`: TypeScript does not see the listener assign it.
+			const install: { error: Error | null } = { error: null };
+			const noteInstallError = (err?: unknown) => {
+				install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
+			};
+			if (appImage) app.releaseSingleInstanceLock();
+			// Watch synchronous updater error events on every platform (including
+			// Windows and macOS) so a failed quitAndInstall never returns accepted: true
+			// and leaves restartCommitted stuck set while the app stays open.
+			autoUpdater.once('error', noteInstallError);
+			try {
+				autoUpdater.quitAndInstall(false, true);
+			} catch (err) {
+				noteInstallError(err);
+				void captureException(err instanceof Error ? err : new Error(String(err)), {
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+					version,
+					platform: process.platform,
+				});
+			} finally {
+				autoUpdater.removeListener('error', noteInstallError);
+				if (appImage && install.error) app.requestSingleInstanceLock();
+			}
+			// electron-updater reports a failed package manager run as a bare
+			// "Command sudo exited with code 1" and does not quit. Replace it with
+			// the steps that still get the update installed.
+			if (install.error) {
+				onInstallFailed?.();
+				if (systemPackage) {
+					const error = describeLinuxInstallFailure(
+						`the package manager did not finish (${install.error.message})`,
+						packageType,
+						downloadedFile
+					);
+					currentStatus = {
+						status: 'error',
+						info: currentStatus.info,
+						error,
+					};
+					sendStatusToRenderer();
+					return { accepted: false, error };
+				}
+				return { accepted: false, error: install.error.message };
+			}
+			return { accepted: true };
 		}
-		return { accepted: true };
-	});
+	);
 
 	// Get current status
 	ipcMain.handle('updates:getStatus', () => {

@@ -223,6 +223,94 @@ describe('main/auto-updater', () => {
 			);
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
+
+		it('reports synchronous quitAndInstall throws to Sentry and resets install confirmation', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const installError = new Error('installer binary missing');
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				throw installError;
+			});
+			const onInstallFailed = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onInstallFailed,
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler();
+
+			expect(result).toEqual({ accepted: false, error: 'installer binary missing' });
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockCaptureException).toHaveBeenCalledWith(
+				installError,
+				expect.objectContaining({
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+				})
+			);
+		});
+
+		it('captures synchronous updater error events on non-Linux platforms and resets install confirmation', async () => {
+			mockIsLinux = false;
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				errorListener?.(new Error('No downloaded installer path'));
+			});
+			const onInstallFailed = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onInstallFailed,
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler();
+
+			expect(result).toEqual({ accepted: false, error: 'No downloaded installer path' });
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockAutoUpdater.removeListener).toHaveBeenCalledWith('error', expect.any(Function));
+		});
+
+		it('refuses updates:install as busy when requireCueIdle is set and a Cue run is active', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				hasActiveCueRuns: () => true,
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler({}, { requireCueIdle: true });
+
+			expect(result).toEqual({
+				accepted: false,
+				busy: true,
+				error: 'A Maestro Cue run is currently active.',
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('updates:install on a Linux AppImage (#2223)', () => {

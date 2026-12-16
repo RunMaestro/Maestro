@@ -1391,6 +1391,9 @@ export class ProcessManager extends EventEmitter {
 		shellEnvVars?: Record<string, string>,
 		sshRemoteConfig?: SshRemoteConfig | null
 	): Promise<CommandResult> {
+		if (this.isRestartCommitted?.()) {
+			return Promise.reject(new Error(RESTART_COMMITTED_SPAWN_ERROR));
+		}
 		if (sshRemoteConfig) {
 			return this.sshCommandRunner.run(sessionId, command, cwd, sshRemoteConfig, shellEnvVars);
 		}

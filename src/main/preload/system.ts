@@ -189,8 +189,10 @@ export function createUpdatesApi() {
 			targetTag: string
 		): Promise<{ success: boolean; version?: string; error?: string }> =>
 			ipcRenderer.invoke('updates:rollback', targetTag),
-		install: (): Promise<{ accepted: boolean; error?: string }> =>
-			ipcRenderer.invoke('updates:install'),
+		install: (options?: {
+			requireCueIdle?: boolean;
+		}): Promise<{ accepted: boolean; busy?: boolean; error?: string }> =>
+			ipcRenderer.invoke('updates:install', options),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
 		onStatus: (callback: (status: UpdateStatus) => void) =>
 			subscribeIpc('updates:status', callback),
@@ -222,7 +224,7 @@ export function createAppApi() {
 		 * `{ success: false, error }` in unpackaged dev builds, when the launch
 		 * target is missing, or if shutdown is already underway.
 		 */
-		relaunch: (): Promise<{ success: boolean; error?: string }> =>
+		relaunch: (): Promise<{ success: boolean; busy?: boolean; error?: string }> =>
 			ipcRenderer.invoke('app:relaunch'),
 		cancelQuit: () => {
 			ipcRenderer.send('app:quitCancelled');
@@ -242,6 +244,14 @@ export function createAppApi() {
 		 */
 		quitSavePending: () => {
 			ipcRenderer.send('app:quitSavePending');
+		},
+		/**
+		 * Tell the main process a deferred restart finished flushing sessions and
+		 * is now running post-flush safety checks, switching the forced-quit save
+		 * deadline to an abort-only preparation deadline.
+		 */
+		restartPrepPending: () => {
+			ipcRenderer.send('app:restartPrepPending');
 		},
 		/**
 		 * Tell the main process a deferred restart aborted during session save

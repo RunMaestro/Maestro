@@ -769,6 +769,7 @@ const windowManager = createWindowManager({
 	autoHideMenuBar,
 	getConfirmQuit: () => quitHandler?.confirmQuit,
 	getResetInstallConfirmation: () => quitHandler?.resetInstallConfirmation,
+	hasActiveCueRuns: () => (cueEngine?.getActiveRuns().length ?? 0) > 0,
 	// Multi-window wiring: the manager registers the primary as `isMain` and every
 	// secondary window it builds. `getIsQuitting` lets a closing secondary skip
 	// registry churn once a quit is already in flight (the registry dies with the
@@ -1250,6 +1251,7 @@ app
 			require('./app-lifecycle/quit-handler') as typeof import('./app-lifecycle/quit-handler');
 		const { tunnelManager } = require('./tunnel-manager') as typeof import('./tunnel-manager');
 		quitHandler = createQuitHandler({
+			hasActiveCueRuns: () => (cueEngine?.getActiveRuns().length ?? 0) > 0,
 			stopPluginToolAuthority: () => {
 				pluginsShuttingDown = true;
 				pluginStartupToken = {};
