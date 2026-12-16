@@ -1480,8 +1480,54 @@ describe('app-lifecycle/quit-handler', () => {
 
 			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
 			expect(mockQuit).not.toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 			vi.useRealTimers();
+		});
+
+		it('replays a user quit or main-window close that arrived during the save when app:quitSaveCancelled arrives', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			// Deferred restart arms save pending, then user closes the main window and presses Cmd+Q.
+			ipcHandlers.get('app:quitSavePending')!();
+			const closeEvent = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(closeEvent);
+			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			const quitEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(quitEvent);
+			expect(quitEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitSaveCancelled')!();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			// Confirming the replayed request quits the app (quit upgraded close-window).
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+		});
+
+		it('replays a main-window close intent when only close arrived during the save', async () => {
+			const close = vi.fn();
+			deps.getMainWindow.mockReturnValue({ ...mockMainWindow, close });
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			const closeEvent = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(closeEvent);
+			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitSaveCancelled')!();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(mockQuit).not.toHaveBeenCalled();
 		});
 	});
 });

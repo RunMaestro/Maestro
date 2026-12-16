@@ -134,8 +134,9 @@ const ONE_SHOT_LAUNCH_FLAGS = new Set([
  * Resolve the executable and arguments used to launch a fresh instance of
  * Maestro after cleanup and before `hardExit()`.
  *
- * - Linux AppImage: `process.env.APPIMAGE` (because `process.execPath` points
- *   into the ephemeral `/tmp/.mount_...` squashfs mount).
+ * - Linux AppImage: `resolveAppImagePath()` (because `process.env.APPIMAGE`
+ *   is inherited by child processes and `process.execPath` points into the
+ *   ephemeral `/tmp/.mount_...` squashfs mount).
  * - macOS `.app` bundle: `open -n <bundle.app>` so LaunchServices activates the
  *   new instance properly, refreshes Dock/window association, and handles a
  *   bundle replaced in place. Falls back to `process.execPath` if not inside a
@@ -296,6 +297,11 @@ interface QuitHandlerState {
 	 * the timeout, and every later quit or close is ignored.
 	 */
 	detachRendererWatch: (() => void) | null;
+	/**
+	 * A user quit or main-window close that arrived while `isSavingForQuit` was
+	 * active. Replayed if the save aborts via `app:quitSaveCancelled`.
+	 */
+	queuedIntentDuringSave: ConfirmationIntent | null;
 }
 
 /** What a confirmed request does. */
@@ -435,6 +441,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		pendingIntent: 'quit',
 		windowCloseConfirmed: false,
 		detachRendererWatch: null,
+		queuedIntentDuringSave: null,
 	};
 
 	/**
@@ -479,12 +486,13 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 	}
 
-	/** Reset pre-quit save/confirmation state when a relaunch request is refused. */
+	/** Reset pre-quit save/confirmation state when a relaunch request is refused or a deferred restart save is canceled. */
 	function resetPendingQuitState(): void {
 		if (state.quitConfirmed || state.cleanupStarted) return;
 		clearConfirmationTimeout();
 		state.isRequestingConfirmation = false;
 		state.isSavingForQuit = false;
+		state.queuedIntentDuringSave = null;
 	}
 
 	return {
@@ -520,6 +528,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
 				state.isSavingForQuit = false;
+				state.queuedIntentDuringSave = null;
 				state.relaunchOnExit = true;
 				state.quitConfirmed = true;
 				app.quit();
@@ -574,8 +583,12 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// does not force-quit after QUIT_SAVE_TIMEOUT_MS.
 			ipcMain.on('app:quitSaveCancelled', () => {
 				if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+				const queuedIntent = state.queuedIntentDuringSave;
 				logger.info('Quit save cancelled by renderer - disarming save deadline', 'Window');
 				resetPendingQuitState();
+				if (queuedIntent) {
+					requestConfirmation(queuedIntent);
+				}
 			});
 
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
@@ -723,6 +736,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// user's later "Quit Anyway" really quits.
 		if (state.isRequestingConfirmation) {
 			if (intent === 'quit') state.pendingIntent = 'quit';
+			if (state.isSavingForQuit) {
+				state.queuedIntentDuringSave = state.queuedIntentDuringSave === 'quit' ? 'quit' : intent;
+			}
 			logger.debug('Quit confirmation already in progress, ignoring duplicate request', 'Window');
 			return;
 		}
@@ -790,6 +806,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		state.detachRendererWatch = null;
 		state.isRequestingConfirmation = false;
 		state.isSavingForQuit = false;
+		state.queuedIntentDuringSave = null;
 	}
 
 	/** Clears the quit confirmation safety timeout if active. */
