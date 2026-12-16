@@ -6,6 +6,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { AchievementCard } from './AchievementCard';
 import { theatreTimelineHeight } from './AchievementCard/utils/badgeHistory';
 import { TheatreModal } from './ui/TheatreModal';
+import { TheatreButton } from './ui/TheatreButton';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { MAESTRO_LINKS } from './ui/MaestroLinks';
 import { HoverTooltip } from './ui/HoverTooltip';
@@ -149,22 +150,20 @@ export function AboutModal({
 					<div
 						className={`grid ${onOpenLeaderboardRegistration ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}
 					>
-						<button
-							type="button"
+						<TheatreButton
+							tone="velvet"
 							onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
-							className="about-btn about-btn--velvet"
 							data-testid="about-github"
 						>
 							<Github className="w-4 h-4" />
 							GitHub
 							<ExternalLink className="w-3.5 h-3.5 opacity-70" />
-						</button>
+						</TheatreButton>
 
 						{onOpenLeaderboardRegistration && (
-							<button
-								type="button"
+							<TheatreButton
+								tone="gold"
 								onClick={onOpenLeaderboardRegistration}
-								className="about-btn about-btn--gold"
 								data-testid="about-leaderboard"
 								data-registered={isLeaderboardRegistered ? 'true' : undefined}
 							>
@@ -175,7 +174,7 @@ export function AboutModal({
 								) : (
 									<ExternalLink className="w-3.5 h-3.5 opacity-70" />
 								)}
-							</button>
+							</TheatreButton>
 						)}
 					</div>
 

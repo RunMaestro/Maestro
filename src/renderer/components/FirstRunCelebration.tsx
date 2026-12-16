@@ -1,24 +1,17 @@
 /**
  * FirstRunCelebration.tsx
  *
- * Celebratory modal that appears when the user completes their first Auto Run.
- * Features confetti animation, run duration display, encouraging messaging,
- * and next steps guidance.
+ * Celebratory modal that appears when the user completes their first Auto Run,
+ * dressed as an Opening Night playbill: the marquee over a velvet curtain, the
+ * run printed on a ticket (running time, acts performed), what plays next, and
+ * Take a Bow. Confetti on open and on the bow.
  *
- * Special "Standing Ovation" variation appears if the first Auto Run exceeds 15 minutes.
+ * A first run past 15 minutes earns a standing ovation: a gilt note on the
+ * bill and a bigger confetti burst.
  */
 
 import { useCallback } from 'react';
-import {
-	PartyPopper,
-	Rocket,
-	Clock,
-	Star,
-	Trophy,
-	FileText,
-	ArrowRight,
-	Sparkles,
-} from 'lucide-react';
+import { Rocket, FileText, ArrowRight } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
@@ -28,6 +21,14 @@ import {
 	CELEBRATION_CONFETTI_COLORS,
 	type ConfettiLauncher,
 } from './ui/CelebrationOverlay';
+import { PlaybillActions, PlaybillProgramme } from './ui/CelebrationPlaybill';
+import {
+	TheatreTicket,
+	TheatreTicketHeading,
+	TheatreTicketLine,
+	TheatreTicketRow,
+} from './ui/TheatreTicket';
+import playbillArt from '../assets/theatre/playbill.webp';
 
 // 15 minutes in milliseconds - threshold for "Standing Ovation" variation
 const STANDING_OVATION_THRESHOLD_MS = 15 * 60 * 1000;
@@ -66,9 +67,7 @@ export function FirstRunCelebration({
 	// Determine if this qualifies for "Standing Ovation" variation
 	const isStandingOvation = elapsedTimeMs >= STANDING_OVATION_THRESHOLD_MS;
 
-	// Colors
 	const goldColor = '#FFD700';
-	const purpleAccent = theme.colors.accent;
 
 	const handleFireConfetti = useCallback(
 		(launch: ConfettiLauncher) => {
@@ -114,231 +113,90 @@ export function FirstRunCelebration({
 			theme={theme}
 			priority={MODAL_PRIORITIES.STANDING_OVATION}
 			layerName="First Auto Run Celebration"
-			borderColor={isStandingOvation ? goldColor : purpleAccent}
 			closeDelayMs={1000}
 			disableConfetti={disableConfetti}
 			onFireConfetti={handleFireConfetti}
 			onClose={onClose}
+			playbill={{
+				subtitle: 'Your first Auto Run',
+				note: isStandingOvation
+					? 'A standing ovation: it played on its own for over 15 minutes'
+					: undefined,
+			}}
 		>
 			{({ isClosing, handleClose }) => (
-				<>
-					{/* Header with glow */}
-					<div
-						className="relative px-8 pt-8 pb-4 text-center"
-						style={{
-							background: isStandingOvation
-								? `linear-gradient(180deg, ${goldColor}30 0%, transparent 100%)`
-								: `linear-gradient(180deg, ${purpleAccent}20 0%, transparent 100%)`,
-						}}
-					>
-						{/* Icon */}
-						<div className="flex justify-center mb-4">
-							<div
-								className="relative p-4 rounded-full animate-bounce"
-								style={{
-									background: isStandingOvation
-										? `linear-gradient(135deg, ${goldColor} 0%, #FFA500 100%)`
-										: `linear-gradient(135deg, ${purpleAccent} 0%, ${theme.colors.success} 100%)`,
-									boxShadow: `0 0 30px ${isStandingOvation ? goldColor : purpleAccent}60`,
-								}}
-							>
-								{isStandingOvation ? (
-									<Trophy className="w-10 h-10 text-white" />
-								) : (
-									<PartyPopper className="w-10 h-10 text-white" />
-								)}
-							</div>
-						</div>
-
-						{/* Title */}
-						<h1
-							className="text-3xl font-bold tracking-wide mb-2"
-							style={{
-								color: isStandingOvation ? goldColor : theme.colors.textMain,
-								textShadow: isStandingOvation ? `0 0 20px ${goldColor}60` : undefined,
-							}}
-						>
-							{isStandingOvation ? 'Standing Ovation!' : 'Congratulations!'}
-						</h1>
-
-						{isStandingOvation && (
-							<div className="flex items-center justify-center gap-2 mb-2">
-								<Star className="w-4 h-4" style={{ color: goldColor }} />
-								<span className="text-sm font-medium" style={{ color: goldColor }}>
-									Your AI worked autonomously for over 15 minutes!
-								</span>
-								<Star className="w-4 h-4" style={{ color: goldColor }} />
-							</div>
-						)}
-
-						<p className="text-lg" style={{ color: theme.colors.textMain }}>
-							You just completed your first Auto Run
-						</p>
-					</div>
-
-					{/* Duration display */}
-					<div className="px-8 pb-6">
-						<div
-							className="flex items-center justify-center gap-3 p-4 rounded-lg mb-6"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								border: `1px solid ${theme.colors.border}`,
-							}}
-						>
-							<Clock className="w-5 h-5" style={{ color: purpleAccent }} />
-							<span
-								className="font-mono text-lg font-bold"
-								style={{ color: theme.colors.textMain }}
-							>
-								{formatDuration(elapsedTimeMs)}
-							</span>
-							<span className="text-sm" style={{ color: theme.colors.textDim }}>
-								• {completedTasks} of {totalTasks} task{totalTasks !== 1 ? 's' : ''} completed
-							</span>
-						</div>
-
-						{/* Encouraging message */}
-						<div
-							className="p-4 rounded-lg mb-6"
-							style={{
-								backgroundColor: `${purpleAccent}10`,
-								border: `1px solid ${purpleAccent}30`,
-							}}
-						>
-							<div className="flex items-start gap-3">
-								<Sparkles
-									className="w-5 h-5 mt-0.5 flex-shrink-0"
-									style={{ color: purpleAccent }}
+				<div className="px-8 pt-6 pb-8 space-y-6">
+					<TheatreTicket
+						stubWidth={120}
+						testId="first-run-ticket"
+						stub={
+							<>
+								<img
+									src={playbillArt}
+									alt=""
+									aria-hidden="true"
+									draggable={false}
+									className="playbill-art w-[76px]"
 								/>
-								<div>
-									<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
-										A properly configured Auto Run can go on for{' '}
-										<span className="font-semibold" style={{ color: purpleAccent }}>
-											hours if not days
-										</span>
-										, autonomously completing complex tasks while you focus on other things.
-									</p>
-								</div>
-							</div>
+								<span className="theatre-mono text-3xs font-semibold">Opening Night</span>
+							</>
+						}
+					>
+						<TheatreTicketHeading>First Auto Run</TheatreTicketHeading>
+						<div className="theatre-ticket-grid theatre-ticket-grid--single">
+							<TheatreTicketRow label="Running time" testId="first-run-running-time">
+								{formatDuration(elapsedTimeMs)}
+							</TheatreTicketRow>
+							<TheatreTicketRow label="Acts performed" testId="first-run-acts">
+								{completedTasks} of {totalTasks}
+							</TheatreTicketRow>
 						</div>
+						<TheatreTicketLine className="playbill-ticket-line">
+							A well-tuned Auto Run can play for hours, even days.
+						</TheatreTicketLine>
+					</TheatreTicket>
 
-						{/* Next steps */}
-						<div className="space-y-3">
-							<h2
-								className="text-sm font-semibold uppercase tracking-wide"
-								style={{ color: theme.colors.textDim }}
-							>
-								What's Next?
-							</h2>
+					<PlaybillProgramme
+						theme={theme}
+						items={[
+							{
+								icon: FileText,
+								iconColor: theme.colors.success,
+								title: 'Explore the additional Auto Run documents',
+								detail: 'We created multiple documents that build on each other',
+							},
+							{
+								icon: Rocket,
+								iconColor: theme.colors.accent,
+								title: 'Continue building your project',
+								detail: 'Select a document in the Auto Run tab to run the next phase',
+							},
+							{
+								icon: ArrowRight,
+								iconColor: theme.colors.textDim,
+								title: 'Or start fresh with new ideas',
+								detail: `Use ${formatShortcutKeys(['Meta', 'Shift', 'n'])} to open the wizard anytime`,
+							},
+						]}
+					/>
 
-							<div className="space-y-2">
-								<div
-									className="flex items-start gap-3 p-3 rounded-lg"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-									}}
-								>
-									<FileText
-										className="w-4 h-4 mt-0.5 flex-shrink-0"
-										style={{ color: theme.colors.success }}
-									/>
-									<div>
-										<p className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-											Explore the additional Auto Run documents
-										</p>
-										<p className="text-xs" style={{ color: theme.colors.textDim }}>
-											We created multiple documents that build on each other
-										</p>
-									</div>
-								</div>
-
-								<div
-									className="flex items-start gap-3 p-3 rounded-lg"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-									}}
-								>
-									<Rocket
-										className="w-4 h-4 mt-0.5 flex-shrink-0"
-										style={{ color: purpleAccent }}
-									/>
-									<div>
-										<p className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-											Continue building your project
-										</p>
-										<p className="text-xs" style={{ color: theme.colors.textDim }}>
-											Select a document in the Auto Run tab to run the next phase
-										</p>
-									</div>
-								</div>
-
-								<div
-									className="flex items-start gap-3 p-3 rounded-lg"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-									}}
-								>
-									<ArrowRight
-										className="w-4 h-4 mt-0.5 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<div>
-										<p className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-											Or start fresh with new ideas
-										</p>
-										<p className="text-xs" style={{ color: theme.colors.textDim }}>
-											Use {formatShortcutKeys(['Meta', 'Shift', 'n'])} to open the wizard anytime
-										</p>
-									</div>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					{/* Button */}
-					<div className="px-8 pb-8 space-y-3">
-						<button
-							onClick={handleClose}
-							disabled={isClosing}
-							className="w-full py-3 rounded-lg font-medium transition-all hover:scale-[1.02] disabled:opacity-70 disabled:cursor-not-allowed"
-							style={{
-								background: isStandingOvation
-									? `linear-gradient(135deg, ${purpleAccent} 0%, ${goldColor} 100%)`
-									: `linear-gradient(135deg, ${purpleAccent} 0%, ${theme.colors.success} 100%)`,
-								color: '#FFFFFF',
-								boxShadow: `0 4px 20px ${purpleAccent}40`,
-							}}
-						>
-							{isClosing ? "🎉 Let's Go! 🎉" : 'Got It!'}
-						</button>
-
-						{/* Leaderboard Registration */}
-						{onOpenLeaderboardRegistration && !isLeaderboardRegistered && (
-							<button
-								onClick={() => {
-									handleClose();
-									setTimeout(() => {
-										onOpenLeaderboardRegistration();
-									}, 1100); // Wait for close animation
-								}}
-								disabled={isClosing}
-								className="w-full py-2.5 rounded-lg font-medium transition-all flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50"
-								style={{
-									backgroundColor: `${goldColor}20`,
-									color: goldColor,
-									border: `1px solid ${goldColor}60`,
-								}}
-							>
-								<Trophy className="w-4 h-4" />
-								Join Global Leaderboard
-							</button>
-						)}
-
-						<p className="text-xs text-center" style={{ color: theme.colors.textDim }}>
-							Press Enter or Escape to dismiss
-						</p>
-					</div>
-				</>
+					<PlaybillActions
+						theme={theme}
+						isClosing={isClosing}
+						onBow={handleClose}
+						closingLabel="Bravo!"
+						onJoinLeaderboard={
+							onOpenLeaderboardRegistration && !isLeaderboardRegistered
+								? () => {
+										handleClose();
+										setTimeout(() => {
+											onOpenLeaderboardRegistration();
+										}, 1100); // Wait for close animation
+									}
+								: undefined
+						}
+					/>
+				</div>
 			)}
 		</CelebrationOverlay>
 	);
