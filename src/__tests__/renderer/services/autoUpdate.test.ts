@@ -364,6 +364,7 @@ describe('performDeferredRestart (relaunch)', () => {
 
 		expect(result).toEqual({ ok: false, stage: 'cancelled' });
 		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(quitSavePending).not.toHaveBeenCalled();
 		expect(relaunch).not.toHaveBeenCalled();
 		expect(updates.install).not.toHaveBeenCalled();
 	});

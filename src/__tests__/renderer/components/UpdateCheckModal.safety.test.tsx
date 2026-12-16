@@ -297,4 +297,29 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(modeDuringSave).toBeNull();
 	});
+
+	it('guards plain Restart to Update behind the exclusive restart lock and cancels pending restart', async () => {
+		await renderDownloaded();
+
+		let releaseDeferred!: () => void;
+		const deferredHolder = runExclusiveRestartAttempt(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseDeferred = resolve;
+				})
+		);
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+
+		releaseDeferred();
+		await deferredHolder;
+
+		useRestartPendingStore.getState().requestRestart('relaunch');
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+		expect(useRestartPendingStore.getState().mode).toBeNull();
+	});
 });

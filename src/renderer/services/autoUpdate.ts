@@ -336,13 +336,18 @@ async function performDeferredRestartExclusive(
 			if (runId) savedRuns.set(sessionId, runId);
 		}
 		try {
-			await saveAutoRunsForRestart('update', { attemptId, committed: false });
-			savedAutoRuns = true;
+			const savedCount = await saveAutoRunsForRestart('update', { attemptId, committed: false });
+			savedAutoRuns = savedCount > 0;
 		} catch (error) {
 			logger.warn(`${LOG_CONTEXT} Could not save Auto Runs; ${mode} restart postponed`, undefined, {
 				error: String(error),
 			});
 			return { ok: false, stage: 'save', error };
+		}
+		if (options?.isCancelled?.()) {
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			return { ok: false, stage: 'cancelled' };
 		}
 	}
 

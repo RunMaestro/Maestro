@@ -272,9 +272,20 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			setShowBusyWarning(true);
 			return;
 		}
-		const installResult = await window.maestro.updates.install();
-		if (installResult && installResult.accepted === false) {
-			setDownloadError(installResult.error ?? 'Could not install update.');
+		const attempt = await runExclusiveRestartAttempt(async () => {
+			cancelRestart();
+			const installResult = await window.maestro.updates.install();
+			if (installResult && installResult.accepted === false) {
+				setDownloadError(installResult.error ?? 'Could not install update.');
+			}
+		});
+		if (!attempt.acquired) {
+			notifyToast({
+				type: 'error',
+				title: 'Restart Already In Progress',
+				message: 'Another restart attempt is already running. Wait a moment and try again.',
+				dismissible: true,
+			});
 		}
 	};
 
