@@ -50,8 +50,13 @@ export interface InteractiveReplayContext<TSpawnConfig> {
 	configDirKey: string;
 	/** The user's prompt that triggered the failed interactive turn. */
 	prompt: string;
-	/** Build the API-mode spawn config at replay time. */
-	buildApiSpawnConfig(replay: { prompt: string }): TSpawnConfig | null;
+	/**
+	 * Build the API-mode spawn config at replay time. May be async: it
+	 * sanitizes the transcript the replay resumes, which streams the file.
+	 */
+	buildApiSpawnConfig(replay: {
+		prompt: string;
+	}): TSpawnConfig | null | Promise<TSpawnConfig | null>;
 }
 
 /** State mutation written through to the persistent session record. */
@@ -239,7 +244,7 @@ export function createInteractiveReplayController<TSpawnConfig>(
 		// agentSessionId discovered mid-turn.
 		let apiConfig: TSpawnConfig | null;
 		try {
-			apiConfig = ctx.buildApiSpawnConfig({ prompt: ctx.prompt });
+			apiConfig = await ctx.buildApiSpawnConfig({ prompt: ctx.prompt });
 		} catch (err) {
 			deps.logger?.warn?.('[ClaudeInteractiveReplay] buildApiSpawnConfig threw; replay aborted', {
 				sessionId,

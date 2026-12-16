@@ -41,14 +41,18 @@
  *   - Non-message rows (attachment, last-prompt, mode, ...) are preserved; only
  *     their `parentUuid` is re-linked when it pointed at a dropped row.
  *
- * The file is rewritten atomically (temp file + rename). A one-time `.bak`
- * sibling is written before the first mutation so the original is recoverable.
+ * The file is streamed, never read whole, and rewritten atomically (temp file +
+ * rename). A one-time `.bak` sibling is copied before the first mutation so the
+ * original is recoverable.
  *
  * Idempotent: a transcript with no empty thinking shells is left byte-for-byte
  * unchanged and reports `sanitized: false`. Safe to run on pure-API transcripts.
  */
 
 import * as fs from 'fs';
+import fsp from 'fs/promises';
+
+import { splitFileLines } from '../utils/jsonl-stream';
 
 const THINKING_BLOCK_TYPES = new Set(['thinking', 'redacted_thinking']);
 
@@ -61,11 +65,6 @@ export interface SanitizeResult {
 	strippedBlocks: number;
 	/** Path of the `.bak` written before mutation, or null when untouched. */
 	backupPath: string | null;
-}
-
-interface ParsedRow {
-	raw: string;
-	obj: Record<string, unknown> | null;
 }
 
 /**
@@ -93,14 +92,69 @@ function getMessage(obj: Record<string, unknown>): Record<string, unknown> | nul
 }
 
 /**
+ * Whether a line can hold a thinking block. Every block type the sanitizer
+ * strips contains this text, so a line without it is passed through unparsed.
+ */
+function mayHoldThinking(raw: string): boolean {
+	return raw.includes('thinking');
+}
+
+/** Every `uuid` / `parentUuid` value a line mentions, at any depth. */
+const UUID_FIELD_RE = /"(?:uuid|parentUuid)"\s*:\s*"([^"\\]*)"/g;
+
+function mentionsAny(raw: string, uuids: Map<string, string | null>): boolean {
+	if (uuids.size === 0) return false;
+	for (const match of raw.matchAll(UUID_FIELD_RE)) {
+		if (uuids.has(match[1])) return true;
+	}
+	return false;
+}
+
+function parseRow(raw: string): Record<string, unknown> | null {
+	const trimmed = raw.trim();
+	if (trimmed.length === 0) return null;
+	try {
+		const obj: unknown = JSON.parse(trimmed);
+		return obj && typeof obj === 'object' ? (obj as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Lines are gathered and written in blocks of about this many characters. */
+const WRITE_BLOCK_CHARS = 1 << 20;
+
+/** One sanitize per transcript at a time; a second caller shares the first's result. */
+const inFlight = new Map<string, Promise<SanitizeResult>>();
+
+/**
  * Strip thinking blocks from the transcript at `transcriptPath`.
  *
  * Returns a no-op result (and leaves the file untouched) when the path doesn't
  * exist or contains no thinking blocks. Throws only on unexpected I/O failures
  * the caller should surface; malformed individual lines are passed through
  * verbatim rather than dropped.
+ *
+ * The file is streamed twice, never held whole. This runs on the Electron main
+ * process before every API-mode resume, and a resumed session's transcript
+ * grows for as long as the tab lives. Reading one whole, splitting it, and
+ * parsing every row cost several times the file's size in heap, so a long
+ * enough conversation aborted the app with a V8 OOM on each send to that one
+ * agent (#2346). Now the cost is bounded by the longest line, and only lines
+ * that can hold a thinking block, or that point at a dropped row, are parsed.
+ *
+ * If the transcript changes while it is being read (another process resumed
+ * the same session), nothing is written: the rewrite would drop the new rows.
  */
-export function stripThinkingFromTranscript(transcriptPath: string): SanitizeResult {
+export function stripThinkingFromTranscript(transcriptPath: string): Promise<SanitizeResult> {
+	const running = inFlight.get(transcriptPath);
+	if (running) return running;
+	const run = sanitizeTranscript(transcriptPath).finally(() => inFlight.delete(transcriptPath));
+	inFlight.set(transcriptPath, run);
+	return run;
+}
+
+async function sanitizeTranscript(transcriptPath: string): Promise<SanitizeResult> {
 	const noop: SanitizeResult = {
 		sanitized: false,
 		droppedRows: 0,
@@ -108,23 +162,13 @@ export function stripThinkingFromTranscript(transcriptPath: string): SanitizeRes
 		backupPath: null,
 	};
 
-	if (!fs.existsSync(transcriptPath)) return noop;
-
-	const original = fs.readFileSync(transcriptPath, 'utf8');
-	// Preserve trailing-newline shape: split on \n, the final element is the
-	// trailing-newline remainder (usually "") which we re-join unchanged.
-	const lines = original.split('\n');
-
-	const rows: ParsedRow[] = lines.map((raw: string) => {
-		const trimmed = raw.trim();
-		if (trimmed.length === 0) return { raw, obj: null };
-		try {
-			const obj = JSON.parse(trimmed) as Record<string, unknown>;
-			return { raw, obj };
-		} catch {
-			return { raw, obj: null };
-		}
-	});
+	let before: fs.Stats;
+	try {
+		before = await fsp.stat(transcriptPath);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return noop;
+		throw err;
+	}
 
 	// Pass 1: decide which rows to drop and which to rewrite, and remember each
 	// dropped row's parentUuid so descendants can be re-linked.
@@ -132,20 +176,19 @@ export function stripThinkingFromTranscript(transcriptPath: string): SanitizeRes
 	let droppedRows = 0;
 	let strippedBlocks = 0;
 
-	for (const row of rows) {
-		if (!row.obj) continue;
-		const msg = getMessage(row.obj);
-		const content = msg?.content;
+	for await (const raw of splitFileLines(transcriptPath)) {
+		if (!mayHoldThinking(raw)) continue;
+		const obj = parseRow(raw);
+		if (!obj) continue;
+		const content = getMessage(obj)?.content;
 		if (!Array.isArray(content)) continue;
 
 		const thinkingCount = content.filter(isStrippableThinkingShell).length;
 		if (thinkingCount === 0) continue;
 
-		const remaining = content.filter((b) => !isStrippableThinkingShell(b));
-		if (remaining.length === 0) {
-			const uuid = typeof row.obj.uuid === 'string' ? row.obj.uuid : null;
-			const parentUuid =
-				typeof row.obj.parentUuid === 'string' ? (row.obj.parentUuid as string) : null;
+		if (thinkingCount === content.length) {
+			const uuid = typeof obj.uuid === 'string' ? obj.uuid : null;
+			const parentUuid = typeof obj.parentUuid === 'string' ? obj.parentUuid : null;
 			if (uuid) droppedParentByUuid.set(uuid, parentUuid);
 			droppedRows += 1;
 		} else {
@@ -167,52 +210,73 @@ export function stripThinkingFromTranscript(transcriptPath: string): SanitizeRes
 		return current;
 	};
 
-	// Pass 2: emit the rewritten transcript.
-	const outLines: string[] = [];
-	for (const row of rows) {
-		if (!row.obj) {
-			outLines.push(row.raw);
-			continue;
-		}
+	/** The line to write for `raw`, or null when its row is dropped. */
+	const rewrite = (raw: string): string | null => {
+		if (!mayHoldThinking(raw) && !mentionsAny(raw, droppedParentByUuid)) return raw;
+		const obj = parseRow(raw);
+		if (!obj) return raw;
 
-		const uuid = typeof row.obj.uuid === 'string' ? row.obj.uuid : null;
-		if (uuid && droppedParentByUuid.has(uuid)) {
-			// This row was dropped.
-			continue;
-		}
+		const uuid = typeof obj.uuid === 'string' ? obj.uuid : null;
+		if (uuid && droppedParentByUuid.has(uuid)) return null;
 
 		let mutated = false;
-		const obj = row.obj;
-
 		// Re-link parentUuid if it pointed at a dropped row.
-		const parentUuid = typeof obj.parentUuid === 'string' ? (obj.parentUuid as string) : null;
+		const parentUuid = typeof obj.parentUuid === 'string' ? obj.parentUuid : null;
 		if (parentUuid && droppedParentByUuid.has(parentUuid)) {
 			obj.parentUuid = resolveParent(parentUuid);
 			mutated = true;
 		}
-
 		// Strip thinking blocks from a surviving (mixed-content) message.
 		const msg = getMessage(obj);
 		const content = msg?.content;
-		if (Array.isArray(content) && content.some(isStrippableThinkingShell)) {
-			msg!.content = content.filter((b) => !isStrippableThinkingShell(b));
+		if (msg && Array.isArray(content) && content.some(isStrippableThinkingShell)) {
+			msg.content = content.filter((b) => !isStrippableThinkingShell(b));
 			mutated = true;
 		}
+		return mutated ? JSON.stringify(obj) : raw;
+	};
 
-		outLines.push(mutated ? JSON.stringify(obj) : row.raw);
-	}
-
-	const output = outLines.join('\n');
-
-	// Back up the original once, then rewrite atomically.
-	const backupPath = `${transcriptPath}.maestro-presanitize.bak`;
-	if (!fs.existsSync(backupPath)) {
-		fs.writeFileSync(backupPath, original, 'utf8');
-	}
-
+	// Pass 2: stream the rewritten transcript to a temp file. Joining the kept
+	// segments with `\n` reproduces every untouched line byte for byte.
 	const tmpPath = `${transcriptPath}.maestro-sanitize.tmp`;
-	fs.writeFileSync(tmpPath, output, 'utf8');
-	fs.renameSync(tmpPath, transcriptPath);
+	const out = await fsp.open(tmpPath, 'w');
+	try {
+		let block: string[] = [];
+		let blockChars = 0;
+		let first = true;
+		for await (const raw of splitFileLines(transcriptPath)) {
+			const line = rewrite(raw);
+			if (line === null) continue;
+			const piece = first ? line : `\n${line}`;
+			first = false;
+			block.push(piece);
+			blockChars += piece.length;
+			if (blockChars >= WRITE_BLOCK_CHARS) {
+				await out.write(block.join(''));
+				block = [];
+				blockChars = 0;
+			}
+		}
+		if (block.length > 0) await out.write(block.join(''));
+		await out.close();
 
-	return { sanitized: true, droppedRows, strippedBlocks, backupPath };
+		const after = await fsp.stat(transcriptPath);
+		if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+			await fsp.rm(tmpPath, { force: true });
+			return noop;
+		}
+
+		// Back up the original once (a native copy, never through the heap),
+		// then swap the rewrite in atomically.
+		const backupPath = `${transcriptPath}.maestro-presanitize.bak`;
+		await fsp.copyFile(transcriptPath, backupPath, fs.constants.COPYFILE_EXCL).catch((err) => {
+			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+		});
+		await fsp.rename(tmpPath, transcriptPath);
+		return { sanitized: true, droppedRows, strippedBlocks, backupPath };
+	} catch (err) {
+		await out.close().catch(() => undefined);
+		await fsp.rm(tmpPath, { force: true });
+		throw err;
+	}
 }
