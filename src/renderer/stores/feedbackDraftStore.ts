@@ -201,13 +201,13 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	requestResume: (id) => set({ resumeDraftId: id }),
 	clearResume: () => set({ resumeDraftId: null }),
 	reset: () =>
-		set({
+		set((state) => ({
 			isMinimized: false,
 			hasDraft: false,
 			activeDraft: null,
-			draftRevision: 0,
+			draftRevision: state.draftRevision + 1,
 			activeDraftId: null,
 			resumeDraftId: null,
 			saveError: null,
-		}),
+		})),
 }));

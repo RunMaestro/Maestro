@@ -197,4 +197,17 @@ describe('feedbackDraftStore', () => {
 		expect(id2).toBe('minted-1');
 		expect(useFeedbackDraftStore.getState().activeDraftId).toBe('minted-1');
 	});
+
+	it('increments draftRevision on reset() so closing, reopening, and editing never reuses an earlier revision', () => {
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(makeDraft({ id: 'd1', summary: 'draft A' }));
+		const revA = useFeedbackDraftStore.getState().draftRevision;
+
+		// Closing the editor calls reset(); reopening and typing once must yield a strictly newer revision.
+		useFeedbackDraftStore.getState().reset();
+		expect(useFeedbackDraftStore.getState().draftRevision).toBeGreaterThan(revA);
+
+		useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', summary: 'draft B' }));
+		expect(useFeedbackDraftStore.getState().draftRevision).toBeGreaterThan(revA);
+	});
 });

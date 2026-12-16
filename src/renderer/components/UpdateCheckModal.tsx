@@ -340,6 +340,11 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
+		const runningBatchIdsAtClick = new Set(
+			Object.entries(useBatchStore.getState().batchRunStates)
+				.filter(([, s]) => s.isRunning)
+				.map(([id]) => id)
+		);
 		const attempt = await runExclusiveRestartAttempt(async () => {
 			const draftResult = await saveActiveFeedbackDraftForRestart();
 			if (!draftResult.ok) {
@@ -370,18 +375,26 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					return;
 				}
 			}
-			// Re-check draft edits and (for the resumable-only path) newly started
-			// interactive agent turns before handing off to the installer.
+			// Re-check draft edits, newly started Auto Runs, and (for the resumable-only
+			// path) newly started interactive agent turns before handing off to the installer.
 			const draftChanged = useFeedbackDraftStore.getState().draftRevision !== draftResult.revision;
 			const newInteractiveTurn =
 				onlyResumableWork && selectIsAnySessionBusy(useSessionStore.getState());
-			if (draftChanged || newInteractiveTurn) {
+			const newAutoRunStarted = Object.entries(useBatchStore.getState().batchRunStates).some(
+				([id, s]) => s.isRunning && !runningBatchIdsAtClick.has(id)
+			);
+			if (draftChanged || newInteractiveTurn || newAutoRunStarted) {
 				setSavingAutoRuns(false);
 				if (attemptId) {
 					try {
 						await window.maestro.autorun.discardRestartResume?.(attemptId);
-					} catch {
-						// Best-effort cleanup before returning to the dialog.
+					} catch (error) {
+						notifyToast({
+							type: 'error',
+							title: 'Restart Canceled',
+							message: `The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`,
+							dismissible: true,
+						});
 					}
 				}
 				if (draftChanged) {

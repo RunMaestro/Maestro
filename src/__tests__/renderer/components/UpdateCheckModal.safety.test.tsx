@@ -481,4 +481,86 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Restart Canceled');
 	});
+
+	it('returns to busy warning if an Auto Run starts during Restart Now Anyway draft save', async () => {
+		// Busy agent only (no Auto Runs running at click time).
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-busy', state: 'busy' })],
+		});
+		let resolveDraft!: (id: string | null) => void;
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'draft' } as never,
+			saveActiveDraft: vi.fn(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveDraft = resolve;
+					})
+			),
+			saveError: null,
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart Now Anyway')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart Now Anyway'));
+		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
+
+		// A new Auto Run starts while the Feedback draft save is still pending.
+		act(() => {
+			startResumableRun();
+			resolveDraft('d1');
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
+
+	it('toasts when discarding committed checkpoints fails on the dialog cancel path', async () => {
+		startResumableRun();
+		(window.maestro.autorun as any).discardRestartResume = vi
+			.fn()
+			.mockRejectedValueOnce(new Error('EACCES disk'));
+		let resolveDraft!: (id: string | null) => void;
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'draft' } as never,
+			saveActiveDraft: vi.fn(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveDraft = resolve;
+					})
+			),
+			saveError: null,
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText(/Restart and Resume/)).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText(/Restart and Resume/));
+		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
+
+		// User edits the draft while save is in flight so cancel path discards committed checkpoints.
+		act(() => {
+			useFeedbackDraftStore
+				.getState()
+				.setActiveDraft({ id: 'd1', summary: 'edited draft' } as never);
+			resolveDraft('d1');
+		});
+
+		await waitFor(() => {
+			expect(
+				useNotificationStore
+					.getState()
+					.toasts.some((t) =>
+						t.message.includes('The saved Auto Run progress could not be cleared either')
+					)
+			).toBe(true);
+		});
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
 });
