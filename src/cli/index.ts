@@ -192,6 +192,7 @@ const cueTrigger = lazyFn('cue', 'cueTrigger');
 const cueList = lazyFn('cue', 'cueList');
 const cueStatus = lazyFn('cue', 'cueStatus');
 const cueCtrlCmd = lazyNs('cue', 'cueCtrlCmd');
+const cueSuspendCmd = lazyNs('cue', 'cueSuspendCmd');
 const marketplaceCmd = lazyNs('extra', 'marketplaceCmd');
 const cueSchedule = lazyFn('cue', 'cueSchedule');
 const cueModel = lazyFn('cue', 'cueModel');
@@ -1644,6 +1645,36 @@ registerSubcommands(
 			'Turn a Cue subscription off without deleting it',
 			{ '-a, --agent <id>': 'Disambiguate a name several agents share' },
 			cueCtrlCmd.cueDisable,
+		],
+		// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
+		// buttons. Writes the agents' cue.yaml directly, so it works with the app closed.
+		pipelines: [
+			'List Cue pipelines with their owning agent, group, and suspended state',
+			{
+				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
+				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+			},
+			cueSuspendCmd.cuePipelines,
+		],
+		'suspend [pipelines...]': [
+			'Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Suspend every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Suspend every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueSuspend,
+		],
+		'resume [pipelines...]': [
+			'Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Resume every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Resume every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueResume,
 		],
 		activity: [
 			'Show recent Cue runs, newest first',

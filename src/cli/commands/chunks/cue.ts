@@ -4,6 +4,7 @@ export { cueTrigger } from '../cue-trigger';
 export { cueList } from '../cue-list';
 export { cueStatus } from '../cue-status';
 export * as cueCtrlCmd from '../cue-control';
+export * as cueSuspendCmd from '../cue-suspend';
 export { cueSchedule } from '../cue-schedule';
 export { cueModel } from '../cue-model';
 export * as cuePipelineCmd from '../cue-pipeline';

@@ -51,6 +51,14 @@ export interface UseSwipeGesturesOptions {
 	velocityThreshold?: number;
 	/** Lock to a single direction once determined */
 	lockDirection?: boolean;
+	/**
+	 * Publish `isSwiping`, `swipeDirection` and the offsets as React state
+	 * (default: true). False keeps the whole gesture in refs, so the component
+	 * that owns the hook does not re-render when a finger lands or changes
+	 * direction. For a host that only wants the callbacks and is costly to
+	 * render (the app shell). `trackOffset` has nothing to publish without it.
+	 */
+	trackState?: boolean;
 }
 
 /**
@@ -102,6 +110,7 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 		resistanceFactor = 0.5,
 		velocityThreshold = 0.5,
 		lockDirection = true,
+		trackState = true,
 	} = options;
 
 	// Touch state tracking
@@ -121,12 +130,13 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 	 * Reset offset state.
 	 */
 	const resetOffset = useCallback(() => {
+		lockedDirection.current = null;
+		if (!trackState) return;
 		setOffsetX(0);
 		setOffsetY(0);
 		setIsSwiping(false);
 		setSwipeDirection(null);
-		lockedDirection.current = null;
-	}, []);
+	}, [trackState]);
 
 	/**
 	 * Apply resistance to offset (diminishing returns as you drag further).
@@ -155,10 +165,11 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 			touchStartTime.current = Date.now();
 			isTracking.current = true;
 			lockedDirection.current = null;
+			if (!trackState) return;
 			setIsSwiping(true);
 			setSwipeDirection(null);
 		},
-		[enabled]
+		[enabled, trackState]
 	);
 
 	/**
@@ -180,16 +191,18 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 			}
 
 			// Determine current swipe direction
-			let currentDirection: SwipeDirection = null;
-			if (absDeltaX > absDeltaY) {
-				currentDirection = deltaX < 0 ? 'left' : 'right';
-			} else {
-				currentDirection = deltaY < 0 ? 'up' : 'down';
+			if (trackState) {
+				let currentDirection: SwipeDirection = null;
+				if (absDeltaX > absDeltaY) {
+					currentDirection = deltaX < 0 ? 'left' : 'right';
+				} else {
+					currentDirection = deltaY < 0 ? 'up' : 'down';
+				}
+				setSwipeDirection(currentDirection);
 			}
-			setSwipeDirection(currentDirection);
 
 			// Update offsets if tracking is enabled
-			if (trackOffset) {
+			if (trackOffset && trackState) {
 				// Apply direction lock if enabled
 				if (lockDirection && lockedDirection.current === 'horizontal') {
 					// Only allow left swipe if handler exists, otherwise allow right
@@ -232,6 +245,7 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 		[
 			enabled,
 			trackOffset,
+			trackState,
 			maxOffset,
 			applyResistance,
 			lockDirection,
@@ -290,6 +304,9 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 				}
 			}
 
+			lockedDirection.current = null;
+			if (!trackState) return;
+
 			// Reset offset state (with animation via CSS transition)
 			setIsSwiping(false);
 			setSwipeDirection(null);
@@ -306,8 +323,6 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 					setOffsetY(0);
 				}, 50);
 			}
-
-			lockedDirection.current = null;
 		},
 		[
 			enabled,
@@ -319,6 +334,7 @@ export function useSwipeGestures(options: UseSwipeGesturesOptions = {}): UseSwip
 			onSwipeUp,
 			onSwipeDown,
 			trackOffset,
+			trackState,
 			resetOffset,
 		]
 	);

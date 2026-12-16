@@ -863,7 +863,7 @@ function readableAgentName(name: string): string {
 }
 
 /**
- * Resolve a group ID (partial or full)
+ * Resolve a group ID (partial or full), or a group name.
  * Throws if ambiguous or not found
  */
 export function resolveGroupId(partialId: string): string {
@@ -881,11 +881,28 @@ export function resolveGroupId(partialId: string): string {
 		throw new Error(`Ambiguous group ID '${partialId}'. Matches:\n${matchList}`);
 	}
 
-	if (!resolution.id) {
-		throw new Error(`Group not found: ${partialId}`);
+	if (resolution.id) {
+		return resolution.id;
 	}
 
-	return resolution.id;
+	// Fall back to the group's name, exact and case-insensitive, then the
+	// readable name without its emoji: the Left Bar shows names, never ids, so
+	// "suspend the SANS group" names the group the way the user reads it.
+	const lower = partialId.toLowerCase();
+	const readable = readableAgentName(partialId);
+	for (const matchesName of [
+		(g: Group) => g.name.toLowerCase() === lower,
+		(g: Group) => readable !== '' && readableAgentName(g.name) === readable,
+	]) {
+		const byName = groups.filter(matchesName);
+		if (byName.length === 1) return byName[0].id;
+		if (byName.length > 1) {
+			const matchList = byName.map((g) => `  ${g.id}  ${g.name}`).join('\n');
+			throw new Error(`Ambiguous group name '${partialId}'. Matches:\n${matchList}`);
+		}
+	}
+
+	throw new Error(`Group not found: ${partialId}`);
 }
 
 /**

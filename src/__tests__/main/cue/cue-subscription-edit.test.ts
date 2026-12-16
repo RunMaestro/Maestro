@@ -16,6 +16,7 @@ vi.mock('../../../main/utils/sentry', () => ({
 import {
 	findSubscriptionsByName,
 	patchSubscriptionInYaml,
+	patchSubscriptionsInYaml,
 	setSubscriptionTurnSettings,
 } from '../../../main/cue/cue-subscription-edit';
 
@@ -137,6 +138,47 @@ describe('cue-subscription-edit', () => {
 
 			expect(result).toEqual({ updated: false, reason: 'nope' });
 			expect(readCueYaml(projectRoot).raw).toBe(before);
+		});
+	});
+
+	describe('patchSubscriptionsInYaml', () => {
+		it('hands every subscription to the mutation and writes once, keeping the header', async () => {
+			writeCueYaml(projectRoot, [review, deploy]);
+
+			const result = await patchSubscriptionsInYaml(projectRoot, (subs) => {
+				for (const sub of subs) sub.enabled = false;
+				return { changed: subs.length };
+			});
+
+			expect(result).toEqual({ updated: true, changed: 2 });
+			const { raw, subs } = readCueYaml(projectRoot);
+			expect(raw.startsWith(HEADER)).toBe(true);
+			expect(subs.map((s) => s.enabled)).toEqual([false, false]);
+		});
+
+		it('writes nothing when the mutation changes nothing or refuses', async () => {
+			writeCueYaml(projectRoot, [review]);
+			const before = readCueYaml(projectRoot).raw;
+
+			expect(await patchSubscriptionsInYaml(projectRoot, () => ({ changed: 0 }))).toEqual({
+				updated: false,
+				changed: 0,
+			});
+			expect(
+				await patchSubscriptionsInYaml(projectRoot, (subs) => {
+					subs[0].prompt = 'changed';
+					return 'refused';
+				})
+			).toEqual({ updated: false, changed: 0, reason: 'refused' });
+			expect(readCueYaml(projectRoot).raw).toBe(before);
+		});
+
+		it('reports a missing cue.yaml', async () => {
+			expect(await patchSubscriptionsInYaml(projectRoot, () => ({ changed: 1 }))).toEqual({
+				updated: false,
+				changed: 0,
+				reason: 'cue.yaml not found',
+			});
 		});
 	});
 
