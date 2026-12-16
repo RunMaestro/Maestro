@@ -2039,7 +2039,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-1' };
 			});
 
-			const { result } = setupProcessor({ skipStoreSync: true });
+			const { result } = setupProcessor({ sessions });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -2152,6 +2152,90 @@ describe('useBatchProcessor hook', () => {
 				nowSpy.mockRestore();
 			}
 		});
+
+		it("keeps the time parked on an error out of the loop summary's time, as the run's running time does", async () => {
+			// Same leak as the act time: the loop summary measured wall clock minus
+			// machine sleep, so it counted the hours the run sat paused on an error.
+			const PARKED_MS = 10 * 60 * 60 * 1000;
+			const realNow = Date.now.bind(Date);
+			let skewMs = 0;
+			const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skewMs);
+
+			const contentInitial = '- [ ] Task 1\n- [ ] Task 2';
+			const contentAfterFirst = '- [x] Task 1\n- [ ] Task 2';
+			const contentAfterSecond = '- [x] Task 1\n- [x] Task 2';
+			const docStates = [
+				contentInitial,
+				contentInitial,
+				contentInitial,
+				contentAfterFirst,
+				contentAfterFirst,
+				contentAfterSecond,
+			];
+			mockReadDoc.mockImplementation(async () => ({
+				success: true,
+				content: docStates.shift() ?? contentAfterSecond,
+			}));
+
+			let pauseHandler:
+				| ((sessionId: string, error: AgentError, documentIndex: number, task?: string) => void)
+				| null = null;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				if (pauseHandler) {
+					pauseHandler(
+						'test-session-id',
+						{
+							type: 'auth_expired',
+							message: 'Login required',
+							recoverable: true,
+							timestamp: Date.now(),
+						},
+						0,
+						'Task 1'
+					);
+					pauseHandler = null;
+				}
+				return { success: true, agentSessionId: 'session-1' };
+			});
+
+			try {
+				const { result } = setupProcessor();
+				pauseHandler = result.current.pauseBatchOnError;
+
+				let startPromise: Promise<void>;
+				act(() => {
+					startPromise = result.current.startBatchRun(
+						'test-session-id',
+						{
+							documents: [{ filename: 'tasks', resetOnCompletion: false }],
+							prompt: 'Test',
+							loopEnabled: true,
+							maxLoops: 1,
+						},
+						'/test/folder'
+					);
+				});
+
+				await waitFor(() =>
+					expect(result.current.getBatchState('test-session-id').errorPaused).toBe(true)
+				);
+				// The run sits parked for ten hours before the user (or auto-resume) resumes it.
+				skewMs = PARKED_MS;
+				act(() => {
+					result.current.resumeAfterError('test-session-id');
+				});
+				await startPromise;
+
+				const entries = mockOnAddHistoryEntry.mock.calls.map((call) => call[0]);
+				const loopSummary = entries.find((entry) => entry?.summary?.startsWith('Loop 1'));
+				const finalEntry = entries.find((entry) => entry?.autoRunProgramme);
+				expect(loopSummary).toBeDefined();
+				expect(loopSummary?.elapsedTimeMs).toBeLessThan(PARKED_MS);
+				expect(loopSummary?.elapsedTimeMs).toBeLessThanOrEqual(finalEntry?.elapsedTimeMs);
+			} finally {
+				nowSpy.mockRestore();
+			}
+		});
 	});
 
 	describe('error pause handling when processTask throws', () => {
@@ -2260,7 +2344,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-1' };
 			});
 
-			const { result } = setupProcessor({ skipStoreSync: true });
+			const { result } = setupProcessor({ sessions });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -2347,7 +2431,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-2' };
 			});
 
-			const { result } = setupProcessor({ skipStoreSync: true });
+			const { result } = setupProcessor({ sessions });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -2526,7 +2610,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-3' };
 			});
 
-			const { result } = setupProcessor({ skipStoreSync: true });
+			const { result } = setupProcessor({ sessions });
 
 			pauseHandler = result.current.pauseBatchOnError;
 

@@ -39,7 +39,6 @@ import {
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
-import { beginSleepAwareSpan } from '../../../services/systemSleep';
 import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
 import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
 import { getBasename } from '../../../../shared/formatters';
@@ -691,9 +690,10 @@ export function useBatchRunner({
 				kind: 'spec-driven',
 			};
 
-			// Per-loop tracking for loop summary. The span is sleep-aware so a
-			// laptop that slept mid-loop doesn't report the sleep as loop duration.
-			let loopSpan = beginSleepAwareSpan();
+			// Per-loop tracking for loop summary. The loop's time reads off the
+			// run's own clock (the one the running time comes from), so machine
+			// sleep and time parked on an error stay out of it.
+			let loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 			let loopTasksCompleted = 0;
 			let loopTotalInputTokens = 0;
 			let loopTotalOutputTokens = 0;
@@ -748,7 +748,7 @@ export function useBatchRunner({
 						createLoopSummaryEntry({
 							loopIteration,
 							loopTasksCompleted,
-							loopSpan,
+							loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 							loopTotalInputTokens,
 							loopTotalOutputTokens,
 							loopTotalCost,
@@ -1725,7 +1725,7 @@ export function useBatchRunner({
 					createLoopSummaryEntry({
 						loopIteration,
 						loopTasksCompleted: completedLoopTasks,
-						loopSpan,
+						loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 						loopTotalInputTokens,
 						loopTotalOutputTokens,
 						loopTotalCost,
@@ -1737,7 +1737,7 @@ export function useBatchRunner({
 				);
 
 				// Reset per-loop tracking for next iteration
-				loopSpan = beginSleepAwareSpan();
+				loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 				loopTasksCompleted = 0;
 				loopTotalInputTokens = 0;
 				loopTotalOutputTokens = 0;
