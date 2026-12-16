@@ -277,4 +277,24 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 		resolveInstall({ accepted: true });
 	});
+
+	it('cancels a pending deferred restart before saving Auto Runs on immediate restart', async () => {
+		startResumableRun();
+		useRestartPendingStore.getState().requestRestart('relaunch');
+		await renderDownloaded();
+
+		let modeDuringSave: string | null = 'not-called';
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(async () => {
+			modeDuringSave = useRestartPendingStore.getState().mode;
+			return 1;
+		});
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalled();
+		});
+		expect(modeDuringSave).toBeNull();
+	});
 });

@@ -281,6 +281,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const handleRestartNow = async () => {
 		const attempt = await runExclusiveRestartAttempt(async () => {
 			let attemptId: string | undefined;
+			cancelRestart();
 			if (resumableCount > 0) {
 				attemptId = generateId();
 				setSavingAutoRuns(true);
@@ -299,7 +300,6 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				}
 			}
 			setShowBusyWarning(false);
-			cancelRestart();
 			const installResult = await window.maestro.updates.install();
 			if (installResult && installResult.accepted === false) {
 				setSavingAutoRuns(false);
