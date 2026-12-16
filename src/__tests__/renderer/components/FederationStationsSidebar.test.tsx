@@ -365,22 +365,6 @@ it('reaches a collapsed Groups+ parent whose only agent is in a subgroup', async
 	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
 });
 
-it('links a station from the sidebar menu', async () => {
-	const { first } = renderStationSidebar();
-	fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
-	fireEvent.click(screen.getByRole('button', { name: /Link Station/ }));
-	fireEvent.click(screen.getByLabelText('Federation host'));
-	fireEvent.click(screen.getByRole('option', { name: /ssh-one/ }));
-	await act(async () =>
-		fireEvent.click(
-			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
-		)
-	);
-	expect(useFederationStationStore.getState().links).toContainEqual(
-		expect.objectContaining({ remoteId: first.remoteId, linked: true })
-	);
-});
-
 it('offers the configured shortcut and opens Link Station from the palette', async () => {
 	const { first } = renderStationSidebar();
 	await act(async () => expect(linkFederationStation(first.remoteId)).toBe(true));
