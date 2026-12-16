@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useEditorTemplateAutocomplete } from '../../../renderer/hooks/input/useEditorTemplateAutocomplete';
+import { beginImeComposition } from '../../helpers/ime';
 import type { MarkdownEditorHandle } from '../../../renderer/components/FilePreview/markdownEditor';
 
 /** Minimal stand-in for the editor: a document string and a caret offset. */
@@ -100,6 +101,7 @@ describe('useEditorTemplateAutocomplete', () => {
 		act(() => editor.type(result.current, '{{'));
 		const before = editor.state.doc;
 
+		beginImeComposition();
 		for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
 			let taken = true;
 			act(() => {
