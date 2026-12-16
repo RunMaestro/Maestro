@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
+import os from 'os';
 import * as path from 'path';
 import {
 	invalidateLocalGitCache,
@@ -34,10 +34,17 @@ describe('git-local', () => {
 	beforeEach(() => {
 		invalidateLocalGitCache();
 		tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-git-local-')));
+		// The global git config is read from the home folder. A developer's own
+		// ~/.gitconfig with an [include] or [includeIf] turns config caching off by
+		// design, so an empty home keeps these tests from depending on that file.
+		const home = path.join(tempRoot, 'home');
+		fs.mkdirSync(home);
+		vi.spyOn(os, 'homedir').mockReturnValue(home);
 	});
 
 	afterEach(() => {
 		invalidateLocalGitCache();
+		vi.restoreAllMocks();
 		vi.useRealTimers();
 		fs.rmSync(tempRoot, { recursive: true, force: true });
 	});
