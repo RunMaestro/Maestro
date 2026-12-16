@@ -751,10 +751,11 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     command and runs it with `dispatch --shell`. Deleting a card shares its path
     with deleting a chat message, which has no verb either.
 
-12. **Run a shell code block once in an interactive terminal.** The desktop
-    terminal icon opens a PTY and runs the script once. Restart opens a plain
-    shell. `open-terminal --command` saves a startup command that runs again
-    when the PTY restarts. A CLI equivalent needs a one-shot launch option.
+### Interactive shell code blocks
+
+The desktop terminal icon runs a shell code block once in a new PTY. Restart
+opens a plain shell. `open-terminal --command` saves a startup command that
+runs again when the PTY restarts. A CLI equivalent needs a one-shot launch option.
 
 ### Federation: remaining gaps
 
