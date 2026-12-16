@@ -469,13 +469,13 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                                          |
-| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------------------- |
-| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                                     |
-| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified            |
-| P2        | 10     | 6        | ~1,000                | #16, #21, #22, #23, #24, #26 resolved; #41 (P2) partial (4 newer open); #42/#43 and hooks/UI remain |
-| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                                     |
-| **Total** | **27** | **17**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)             |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                               |
+| --------- | ------ | -------- | --------------------- | ---------------------------------------------------------------------------------------- |
+| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                          |
+| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified |
+| P2        | 9      | 7        | ~1,000                | #16, #21, #22, #23, #24, #26, #41 resolved; #42/#43 and hooks/UI remain                  |
+| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                          |
+| **Total** | **26** | **18**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)  |
 
 ---
 
@@ -487,7 +487,7 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 
 3. **Delete remaining formatter wrappers (P3 #30)** - #12 (`formatDuration`), #22 (`formatElapsedTime`), #23 (`formatTime`/`formatTimestamp`), #24 (`formatNumber`), #31 (`estimateTokens`), #32 (`stripAnsi`), and #33 (`formatFileSize`) are resolved. Remaining work is checking `src/shared/maestro-lib/stats/utils.ts` `generateId` (#30).
 
-4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager`, `SpecCommandsPanel.tsx` (#2284), `specCommandHandler.ts`, and `specCommandService.ts` (`b1aaacade9`) are done. Remaining work is the manager refresh wrappers, `prompts/speckit/` / `prompts/openspec/`, and the 2 `EditingCommand` definitions.
+4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager`, `SpecCommandsPanel.tsx` (#2284), `specCommandHandler.ts`, and `specCommandService.ts` (`b1aaacade9`) are done. Remaining work is the manager refresh wrappers and `prompts/speckit/` / `prompts/openspec/` (the 2 `EditingCommand` definitions are not duplicates, see #13).
 
 5. **Fix remaining type duplication (P1 #14)** - Top offenders (`AgentCapabilities`, `SessionInfo`, `AgentConfigsData`, `UsageStats`, `AgentConfig`) are consolidated or intentional; audit remaining interfaces from the 28-interface list.
 

@@ -5,9 +5,41 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent } from '@testing-library/react';
 import { OmpBackgroundJobsModal } from '../../../../renderer/components/OmpWorkbench/OmpBackgroundJobsModal';
-import { useOmpWorkbenchStore } from '../../../../renderer/stores/ompWorkbenchStore';
+import {
+	useOmpWorkbenchStore,
+	type OmpSessionRuntimeState,
+} from '../../../../renderer/stores/ompWorkbenchStore';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
+
+function runningSession(
+	sessionId: string,
+	jobId: string,
+	label: string,
+	startedAt: number
+): OmpSessionRuntimeState {
+	return {
+		sessionId,
+		tabId: 'tab-1',
+		warm: true,
+		mode: null,
+		badges: [],
+		jobs: [
+			{
+				id: jobId,
+				sessionId,
+				type: 'bash',
+				label,
+				status: 'running',
+				startedAt,
+				outputTail: '',
+			},
+		],
+		subagents: [],
+		commands: [],
+		liveState: null,
+	};
+}
 
 describe('OmpBackgroundJobsModal keyboard guard', () => {
 	const cancelJobMock = vi.fn().mockResolvedValue(undefined);
@@ -34,33 +66,11 @@ describe('OmpBackgroundJobsModal keyboard guard', () => {
 			bgJobsInitialTab: 'jobs',
 			hydrate: hydrateMock,
 			cancelJob: cancelJobMock,
+			// The store keys sessions by sessionId. One running job per session keeps
+			// each job individually cancellable, so `x` names the selected job.
 			sessions: {
-				'session-1:tab-1': {
-					sessionId: 'session-1',
-					tabId: 'tab-1',
-					warm: true,
-					badges: [],
-					jobs: [
-						{
-							id: 'job-1',
-							sessionId: 'session-1',
-							type: 'bash',
-							label: 'build-one',
-							status: 'running',
-							startedAt: Date.now() - 2_000,
-						},
-						{
-							id: 'job-2',
-							sessionId: 'session-1',
-							type: 'bash',
-							label: 'build-two',
-							status: 'running',
-							startedAt: Date.now() - 1_000,
-						},
-					],
-					subagents: [],
-					todos: [],
-				},
+				'session-1': runningSession('session-1', 'job-1', 'build-one', Date.now() - 2_000),
+				'session-2': runningSession('session-2', 'job-2', 'build-two', Date.now() - 1_000),
 			},
 		});
 	});
@@ -105,12 +115,18 @@ describe('OmpBackgroundJobsModal keyboard guard', () => {
 		fireEvent.keyDown(editable, { key: 'x' });
 		expect(cancelJobMock).not.toHaveBeenCalled();
 
-		// Focus elsewhere (document.body): ArrowDown moves selection from job-2 (newest) to job-1, x cancels job-1.
+		// Neither guarded ArrowDown moved the selection: x outside the fields still
+		// cancels job-2, the newest job and the one selected on open.
 		input.blur();
 		editable.blur();
-		fireEvent.keyDown(document.body, { key: 'ArrowDown' });
 		fireEvent.keyDown(document.body, { key: 'x' });
 		expect(cancelJobMock).toHaveBeenCalledTimes(1);
-		expect(cancelJobMock).toHaveBeenCalledWith('session-1', 'job-1');
+		expect(cancelJobMock).toHaveBeenLastCalledWith('session-2', 'job-2');
+
+		// Outside the fields, ArrowDown moves the selection to job-1 and x cancels it.
+		fireEvent.keyDown(document.body, { key: 'ArrowDown' });
+		fireEvent.keyDown(document.body, { key: 'x' });
+		expect(cancelJobMock).toHaveBeenCalledTimes(2);
+		expect(cancelJobMock).toHaveBeenLastCalledWith('session-1', 'job-1');
 	});
 });
