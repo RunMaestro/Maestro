@@ -1150,6 +1150,7 @@ function QuickChatWindow() {
 							theme={theme}
 							tabs={snapshot.tabs}
 							next={snapshot.next}
+							yesterdayTab={snapshot.yesterdayTab}
 							onPick={pickTab}
 							onClose={closePicker}
 						/>

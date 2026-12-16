@@ -4158,7 +4158,7 @@ registerSubcommands(
 		),
 		'tab [target]': qcState(
 			'tab',
-			"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
+			"Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)"
 		),
 		'thinking [mode]': qcState(
 			'thinking',

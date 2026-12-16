@@ -10,6 +10,8 @@ import {
 	decideDailyRollover,
 	parseQuickChatDailyTabDay,
 	quickChatDailyTabName,
+	quickChatDailyTabNameForDay,
+	quickChatYesterday,
 } from '../../shared/quickChatDaily';
 
 const ZONE = 'America/Chicago';
@@ -196,5 +198,19 @@ describe('Daily tab settings and choices', () => {
 		expect(parseQuickChatTabChoice('daily')).toEqual({ kind: 'daily' });
 		expect(parseQuickChatTabChoice(' Today ')).toEqual({ kind: 'daily' });
 		expect(parseQuickChatTabChoice('daily-notes')).toEqual({ kind: 'tab', tabId: 'daily-notes' });
+	});
+
+	it('reads yesterday as the previous local day, across a month and a DST change', () => {
+		expect(parseQuickChatTabChoice('Yesterday', at(2026, 12, 15, 0, 5))).toEqual({
+			kind: 'daily',
+			day: '2026-12-14',
+		});
+		expect(parseQuickChatTabChoice('yesterday', at(2026, 3, 1, 9))).toEqual({
+			kind: 'daily',
+			day: '2026-02-28',
+		});
+		// 2026-11-01 is the fall-back day in Chicago: a 25-hour day must not skip one.
+		expect(quickChatYesterday(at(2026, 11, 2, 0, 30))).toBe('2026-11-01');
+		expect(quickChatDailyTabNameForDay('2026-12-14')).toBe('Quick Chat 2026-12-14');
 	});
 });
