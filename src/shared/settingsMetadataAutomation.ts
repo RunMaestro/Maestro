@@ -95,6 +95,13 @@ export const AUTOMATION_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'week',
 		category: 'stats',
 	},
+	lifetimeCostAdjustmentUsd: {
+		description:
+			'USD cost of your AI usage before Maestro tracked it, added once to the lifetime total cost in About Maestro and stats-lifetime (shown as its own "Manual adjustment" source). Never sent to the leaderboard. 0 adds nothing.',
+		type: 'number',
+		default: 0,
+		category: 'stats',
+	},
 	totalActiveTimeMs: {
 		description: 'Cumulative active usage time in milliseconds (auto-tracked).',
 		type: 'number',

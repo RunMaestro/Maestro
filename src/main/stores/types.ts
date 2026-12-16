@@ -136,6 +136,8 @@ export interface MaestroSettings {
 	// Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100).
 	// A high-water mark, not the live score - see src/shared/delegation.ts.
 	delegationMilestone: number;
+	// Cost of history before Maestro tracked it, added to the lifetime total (About, stats-lifetime).
+	lifetimeCostAdjustmentUsd: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
 	// Spell check in input areas

@@ -1,5 +1,5 @@
 import type { GlobalAgentStats } from '../../../shared/types';
-import { formatCost, formatDurationHuman } from '../../../shared/formatters';
+import { formatCost, formatCostCompact, formatDurationHuman } from '../../../shared/formatters';
 import { toLocalYmd } from '../../../shared/localDay';
 import { formatTokensCompact } from '../../utils/formatters';
 import { THEATRE_COLORS } from '../../utils/theatrePalette';
@@ -26,7 +26,8 @@ interface AboutStatsTicketProps {
 /**
  * About Maestro's Global Statistics, printed as the house's admission ticket:
  * the stub holds the first-use date, the body the lifetime totals with the
- * total cost large at the foot. Cream stock and ink in every theme.
+ * total cost large at the foot (compact from $100K, the exact figure in its
+ * tooltip). Cream stock and ink in every theme.
  *
  * A known cost is a total only when its coverage is complete (or not reported,
  * the legacy reading); a partial one is labeled a floor, and sessions that
@@ -45,6 +46,7 @@ export function AboutStatsTicket({
 		!!globalStats?.hasCostData && costCoverage !== undefined && costCoverage !== 'complete';
 	const costUnknown = !!globalStats && !globalStats.hasCostData && costCoverage === 'unknown';
 	const firstUsedMs = globalStats?.firstUsedMs;
+	const totalCostUsd = globalStats?.totalCostUsd ?? 0;
 
 	return (
 		<TheatreTicket
@@ -116,11 +118,11 @@ export function AboutStatsTicket({
 									className={`about-ticket-cost ${!isComplete ? 'animate-pulse' : ''}`}
 									title={
 										costPartial
-											? 'At least this amount: some sessions reported a partial or no cost'
-											: undefined
+											? `At least ${formatCost(totalCostUsd)}: some sessions reported a partial or no cost`
+											: formatCost(totalCostUsd)
 									}
 								>
-									{formatCost(globalStats.totalCostUsd ?? 0)}
+									{formatCostCompact(totalCostUsd)}
 									{costPartial && <span className="about-ticket-note"> (partial)</span>}
 								</span>
 							) : (

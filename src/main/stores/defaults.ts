@@ -134,6 +134,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	wakatimeDetailedTracking: false,
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
+	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
 	modalSizes: {},
 	concertoStageFloating: false,

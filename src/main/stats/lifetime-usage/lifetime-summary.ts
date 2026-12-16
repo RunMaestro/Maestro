@@ -341,6 +341,13 @@ export interface LifetimeSummaryOptions {
 	firstUsedMs?: number;
 	/** Agents on other computers the totals leave out or hold only in part. */
 	uncounted?: LifetimeUncounted;
+	/**
+	 * Cost the user set for history before Maestro tracked it
+	 * (`lifetimeCostAdjustmentUsd`). Added to the total cost and reported as its
+	 * own `bySource.adjustment`; sessions and tokens are left alone. Ignored
+	 * unless a finite amount above zero.
+	 */
+	costAdjustmentUsd?: number;
 }
 
 /** The lifetime totals of a cache: per provider, per source, and overall. */
@@ -433,6 +440,13 @@ export function summarizeLifetimeUsage(
 				(provider) => provider.costCoverage ?? (provider.hasCostData ? 'complete' : 'unknown')
 			)
 		);
+	}
+
+	const adjustment = options.costAdjustmentUsd;
+	if (adjustment !== undefined && Number.isFinite(adjustment) && adjustment > 0) {
+		bySource.adjustment = { sessions: 0, costUsd: adjustment };
+		result.totalCostUsd += adjustment;
+		result.hasCostData = true;
 	}
 
 	if (Object.keys(bySource).length > 0) result.bySource = bySource;

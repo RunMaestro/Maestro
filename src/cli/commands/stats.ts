@@ -38,7 +38,7 @@ import {
 } from '../../shared/statsIndexing';
 import type { PromptCadence } from '../../shared/promptCadence';
 import type { TokenUsageAggregate } from '../../shared/tokenUsage';
-import type { GlobalAgentStats } from '../../shared/types';
+import type { GlobalAgentStats, LifetimeUsageSource } from '../../shared/types';
 import { toLocalYmd } from '../../shared/localDay';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
@@ -184,12 +184,13 @@ export function lifetimeUsageJson(data: GlobalAgentStats): Record<string, unknow
 	};
 }
 
-const LIFETIME_SOURCE_LABELS = {
+const LIFETIME_SOURCE_LABELS: Record<LifetimeUsageSource, string> = {
 	local: 'This computer',
 	recovered: 'Recovered history',
 	remote: 'Other computers',
 	estimated: "Estimated from Claude Code's counters",
-} as const;
+	adjustment: 'Manual adjustment (history before tracking)',
+};
 
 /** The human summary of a lifetime read. */
 export function formatLifetimeUsage(data: GlobalAgentStats): string {
@@ -222,7 +223,7 @@ export function formatLifetimeUsage(data: GlobalAgentStats): string {
 	}
 
 	const sources = Object.entries(data.bySource ?? {}) as Array<
-		[keyof typeof LIFETIME_SOURCE_LABELS, { sessions: number; costUsd: number }]
+		[LifetimeUsageSource, { sessions: number; costUsd: number }]
 	>;
 	if (sources.length > 0) {
 		lines.push('', 'By source:');
