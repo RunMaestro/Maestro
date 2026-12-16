@@ -532,7 +532,8 @@ two. Nothing may therefore depend on "narrow" to work for a finger.
   below 768px, which left a sideways tablet with the header buttons alone.
 - **Anything with previous / next pages with a swipe** (`useSwipeNavigation`).
   Swipe left for the next item, right for the previous one: image lightboxes,
-  History and table-row detail, calendar months, tour steps, the media queue. A
+  History and table-row detail, calendar months, tour steps, the media queue,
+  Did You Know tips, Crew pushbacks and Crew replay beats. A
   new surface with chevrons spreads the same hook on its content.
 - **The coarse-pointer reveal skips tooltips.** `(pointer: coarse)` forces every
   `opacity-0 group-hover:opacity-100` control visible, because a finger cannot

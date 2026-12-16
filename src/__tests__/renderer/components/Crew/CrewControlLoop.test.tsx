@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { mockTheme } from '../../../helpers/mockTheme';
 import { createMockSession } from '../../../helpers/mockSession';
 import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
+import { swipeHorizontally } from '../../../helpers/touchSwipe';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
@@ -900,5 +901,36 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		);
 		expect(useCrewStore.getState().activeDraft).toBeNull();
 		mismatchView.unmount();
+	});
+
+	it('pages open pushbacks with a swipe, and holds still while an override is being written', () => {
+		render(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[
+					makePushback({ pushbackId: 'PB-1' }),
+					makePushback({ pushbackId: 'PB-2' }),
+					makePushback({ pushbackId: 'PB-3' }),
+				]}
+				resolvingPushbackId={null}
+				onResolve={vi.fn(async () => null)}
+			/>
+		);
+		const strip = screen.getByTestId('crew-pushback-strip');
+		expect(screen.getByText('1 of 3')).toBeTruthy();
+
+		// Swipe left is next, swipe right is previous, wrapping like the chevrons.
+		swipeHorizontally(strip, 'left');
+		expect(screen.getByText('2 of 3')).toBeTruthy();
+		swipeHorizontally(strip, 'right');
+		swipeHorizontally(strip, 'right');
+		expect(screen.getByText('3 of 3')).toBeTruthy();
+
+		// An open override confirmation lives inside the strip: a swipe must not
+		// page its card away from under the reason being typed.
+		fireEvent.click(screen.getByTestId('crew-pushback-override-toggle'));
+		swipeHorizontally(strip, 'left');
+		expect(screen.getByText('3 of 3')).toBeTruthy();
 	});
 });

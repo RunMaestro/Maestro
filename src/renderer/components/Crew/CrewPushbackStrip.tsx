@@ -28,6 +28,7 @@ import type { Theme } from '../../types';
 import { MAX_PUSHBACK_REASON_CHARS } from '../../../shared/crew/constants';
 import type { CrewPushbackItem, CrewPushbackReceipt } from '../../../shared/crew/types';
 import { Spinner } from '../ui/Spinner';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import {
 	getCrewSemanticColor,
 	getCrewSemanticTextColor,
@@ -106,6 +107,17 @@ export function CrewPushbackStrip({
 			setActiveIndex(0);
 		}
 	}, [activeIndex, openPushbacks.length]);
+
+	const showPreviousPushback = () =>
+		setActiveIndex((idx) => (idx - 1 + openPushbacks.length) % openPushbacks.length);
+	const showNextPushback = () => setActiveIndex((idx) => (idx + 1) % openPushbacks.length);
+	// Swipe left for the next pushback, right for the previous one (phone, tablet).
+	// Off while the override confirmation is open inside the strip.
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: showPreviousPushback,
+		onNext: showNextPushback,
+		enabled: openPushbacks.length > 1 && !overrideOpen,
+	});
 
 	const currentCard = openPushbacks[activeIndex] ?? null;
 	const currentCardKey = currentCard ? getPushbackCardKey(currentCard) : null;
@@ -280,6 +292,7 @@ export function CrewPushbackStrip({
 				borderColor: accentTone,
 			}}
 			data-testid="crew-pushback-strip"
+			{...swipeNavigation}
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex items-center gap-2 min-w-0">
@@ -328,9 +341,7 @@ export function CrewPushbackStrip({
 					>
 						<button
 							type="button"
-							onClick={() =>
-								setActiveIndex((idx) => (idx - 1 + openPushbacks.length) % openPushbacks.length)
-							}
+							onClick={showPreviousPushback}
 							aria-label="Previous pushback"
 							className="p-0.5 rounded border hover:opacity-100 opacity-80"
 							style={{ borderColor: theme.colors.border }}
@@ -342,7 +353,7 @@ export function CrewPushbackStrip({
 						</span>
 						<button
 							type="button"
-							onClick={() => setActiveIndex((idx) => (idx + 1) % openPushbacks.length)}
+							onClick={showNextPushback}
 							aria-label="Next pushback"
 							className="p-0.5 rounded border hover:opacity-100 opacity-80"
 							style={{ borderColor: theme.colors.border }}
