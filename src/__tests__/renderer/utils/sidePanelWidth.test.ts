@@ -87,7 +87,11 @@ describe('sidePanelWidth', () => {
 
 	describe('the drawer stylesheet', () => {
 		// The drawer rule and the components agree on the variable by name only.
-		const css = fs.readFileSync(path.resolve(__dirname, '../../../renderer/index.css'), 'utf8');
+		// Normalized to LF: a Windows checkout carries CRLF, and the grip lookup
+		// below searches for a literal `\n`.
+		const css = fs
+			.readFileSync(path.resolve(__dirname, '../../../renderer/index.css'), 'utf8')
+			.replace(/\r\n/g, '\n');
 
 		it('sizes a tablet-width web drawer from the published variable, capped at 85vw', () => {
 			expect(css).toContain(
