@@ -22,6 +22,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
+import { isMaestroDeepLinkUrl, redactDeepLinkUrl } from '../../shared/deep-link-urls';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
@@ -155,7 +156,9 @@ export function resolveRelaunchCommand(
 	const platform = options.platform ?? process.platform;
 	const execPath = options.execPath ?? process.execPath;
 	const rawArgs = options.argv ?? process.argv.slice(1);
-	const args = rawArgs.filter((arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg));
+	const args = rawArgs.filter(
+		(arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg) && !isMaestroDeepLinkUrl(arg)
+	);
 
 	if (platform === 'linux') {
 		const appImage = resolveAppImagePath({
@@ -282,6 +285,12 @@ interface QuitHandlerState {
 	 */
 	relaunchOnExit: boolean;
 	/**
+	 * True once a relaunch or update install is committed in main. Used by
+	 * `process:spawn` to refuse new turns during the final handoff, and cleared
+	 * if an update install fails and leaves the app running.
+	 */
+	restartCommitted: boolean;
+	/**
 	 * What the pending confirmation will do once the renderer answers: quit the
 	 * app, or only close the main window (the red X / Alt+F4). Closing the main
 	 * window kills every agent process too (macOS `window-all-closed`, and the
@@ -318,8 +327,12 @@ export interface QuitHandler {
 	setup: () => void;
 	/** Check if quit has been confirmed */
 	isQuitConfirmed: () => boolean;
+	/** Check if a restart or update install is currently committed in main */
+	isRestartCommitted: () => boolean;
 	/** Mark quit as confirmed (for programmatic quit) */
 	confirmQuit: () => void;
+	/** Clear install confirmation if quitAndInstall fails and the app keeps running */
+	resetInstallConfirmation: () => void;
 	/**
 	 * Guard for the main window's 'close' event. Closing the main window ends
 	 * every running agent, so unless a quit or this close is already confirmed it
@@ -438,6 +451,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		controlledExit: false,
 		awaitingRemoteWrites: false,
 		relaunchOnExit: false,
+		restartCommitted: false,
 		pendingIntent: 'quit',
 		windowCloseConfirmed: false,
 		detachRendererWatch: null,
@@ -521,7 +535,11 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				}
 				const check = checkRelaunch();
 				if (!check.success) {
+					const queuedIntent = state.queuedIntentDuringSave;
 					resetPendingQuitState();
+					if (queuedIntent) {
+						requestConfirmation(queuedIntent);
+					}
 					return check;
 				}
 				logger.info('Relaunch confirmed by renderer', 'Window');
@@ -530,6 +548,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				state.isSavingForQuit = false;
 				state.queuedIntentDuringSave = null;
 				state.relaunchOnExit = true;
+				state.restartCommitted = true;
 				state.quitConfirmed = true;
 				app.quit();
 				return { success: true };
@@ -668,7 +687,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 								spawnRelaunch();
 							} else {
 								const { command, args } = resolveRelaunchCommand();
-								logger.info(`Spawning relaunched instance: ${command}`, 'Shutdown', { args });
+								logger.info(`Spawning relaunched instance: ${command}`, 'Shutdown', {
+									args: args.map(redactDeepLinkUrl),
+								});
 								const child = spawn(command, args, {
 									detached: true,
 									stdio: 'ignore',
@@ -700,6 +721,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 		isQuitConfirmed: () => state.quitConfirmed,
 
+		isRestartCommitted: () => state.restartCommitted,
+
 		confirmQuit: () => {
 			clearConfirmationTimeout();
 			state.quitConfirmed = true;
@@ -709,6 +732,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// before-quit handler uses the update grace window (macOS, Linux) or the
 			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
+			state.restartCommitted = true;
+		},
+
+		resetInstallConfirmation: () => {
+			if (state.cleanupStarted) return;
+			state.quitConfirmed = false;
+			state.installingUpdate = false;
+			state.restartCommitted = false;
 		},
 
 		handleMainWindowClose: (event) => {

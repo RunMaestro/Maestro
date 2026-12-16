@@ -1333,6 +1333,33 @@ describe('app-lifecycle/quit-handler', () => {
 			});
 		});
 
+		it('drops maestro:// and maestro: deep link URLs from relaunch args while keeping persistent flags like --lite', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--lite', '--updated', 'maestro://run/secret-token-12345', 'maestro:session/abc'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--lite'],
+				targetPath: '/usr/bin/maestro',
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: ['--lite', 'maestro://run/secret-token-12345'],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app', '--args', '--lite'],
+				targetPath: '/Applications/Maestro.app',
+			});
+		});
+
 		it('uses open -n on the .app bundle on macOS', async () => {
 			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
 			expect(
@@ -1528,6 +1555,37 @@ describe('app-lifecycle/quit-handler', () => {
 			ipcHandlers.get('app:quitConfirmed')!();
 			expect(close).toHaveBeenCalledTimes(1);
 			expect(mockQuit).not.toHaveBeenCalled();
+		});
+
+		it('replays a queued user quit when the final app:relaunch check refuses', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: false, error: 'Target missing.' }),
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({ success: false });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+		});
+
+		it('tracks isRestartCommitted and clears it on resetInstallConfirmation', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			quitHandler.confirmQuit();
+			expect(quitHandler.isRestartCommitted()).toBe(true);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			quitHandler.resetInstallConfirmation();
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
 		});
 	});
 });
