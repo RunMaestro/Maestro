@@ -82,6 +82,7 @@ const mockSpawnTerminalTab = vi.fn();
 const mockWrite = vi.fn();
 const mockKill = vi.fn();
 const mockGetCustomEnvVars = vi.fn();
+const mockCheckCodexSignIn = vi.fn();
 let exitHandler: ((sessionId: string) => void) | undefined;
 let dataHandler: ((sessionId: string, data: string) => void) | undefined;
 
@@ -104,6 +105,8 @@ beforeEach(() => {
 	mockWrite.mockResolvedValue(true);
 	mockKill.mockResolvedValue(true);
 	mockGetCustomEnvVars.mockResolvedValue({});
+	// Signed out unless a test says otherwise, so a Codex failure runs its login.
+	mockCheckCodexSignIn.mockResolvedValue({ authState: 'missing_auth', codexHomeKey: '/h/.codex' });
 	platformState.current = 'darwin';
 	// Each test owns its own global layer; the store persists between them.
 	useSettingsStore.setState({ shellEnvVars: {} } as never);
@@ -114,6 +117,7 @@ beforeEach(() => {
 	maestro.process.write = mockWrite;
 	maestro.process.kill = mockKill;
 	maestro.agents.getCustomEnvVars = mockGetCustomEnvVars;
+	maestro.agents.checkCodexSignIn = mockCheckCodexSignIn;
 	maestro.process.onExit = vi.fn((handler: (sessionId: string) => void) => {
 		exitHandler = handler;
 		return () => {};
@@ -473,6 +477,76 @@ describe('ReauthModal for a user-initiated login', () => {
 		await emitShellOutput(mockSpawnTerminalTab.mock.calls[0][0].sessionId);
 
 		expect(mockWrite).toHaveBeenCalledWith(expect.any(String), 'claude /login\r');
+	});
+});
+
+/**
+ * `codex login` deletes the account's auth.json the moment it starts. A failure
+ * that lands after the user already signed in again (a Cue run that began while
+ * the account was signed out) must not open a login, or it wipes the sign-in
+ * that fixed it: the "I log in and get logged out" loop.
+ */
+describe('ReauthModal for a Codex failure', () => {
+	function renderCodex(outage: AuthOutage = createOutage({ toolType: 'codex' })) {
+		const session = createMockSession({
+			id: 'sess-1',
+			toolType: 'codex',
+			customEnvVars: { CODEX_HOME: '/h/.codex-gmail' },
+		});
+		return render(
+			<ReauthModal theme={mockTheme} outage={outage} session={session} onClose={vi.fn()} />
+		);
+	}
+
+	it('starts no login when the account is signed in already', async () => {
+		mockCheckCodexSignIn.mockResolvedValue({
+			authState: 'authenticated',
+			email: 'pat@example.com',
+			codexHomeKey: '/h/.codex-gmail',
+		});
+		renderCodex();
+
+		await waitFor(() => expect(screen.getByTestId('reauth-signed-in')).toBeInTheDocument());
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+		expect(screen.getByTestId('reauth-signed-in').textContent).toContain('pat@example.com');
+		expect(screen.getByTestId('reauth-resume')).toBeInTheDocument();
+		// Asked about the agent's own account, not the default one.
+		expect(mockCheckCodexSignIn).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customEnvVars: expect.objectContaining({ CODEX_HOME: '/h/.codex-gmail' }),
+				sshRemote: false,
+			})
+		);
+	});
+
+	it('runs the login when the stored token is rejected', async () => {
+		mockCheckCodexSignIn.mockResolvedValue({
+			authState: 'unauthenticated',
+			codexHomeKey: '/h/.codex-gmail',
+		});
+		renderCodex();
+
+		await waitFor(() => expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1));
+		expect(screen.queryByTestId('reauth-signed-in')).not.toBeInTheDocument();
+	});
+
+	it('runs the login when the check itself fails', async () => {
+		mockCheckCodexSignIn.mockRejectedValue(new Error('offline'));
+		renderCodex();
+
+		await waitFor(() => expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1));
+	});
+
+	it('never asks before a login the user started by hand', async () => {
+		mockCheckCodexSignIn.mockResolvedValue({
+			authState: 'authenticated',
+			codexHomeKey: '/h/.codex-gmail',
+		});
+		renderCodex(createOutage({ toolType: 'codex', initiatedBy: 'user' }));
+
+		await waitFor(() => expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1));
+		expect(mockCheckCodexSignIn).not.toHaveBeenCalled();
 	});
 });
 

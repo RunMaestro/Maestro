@@ -81,6 +81,7 @@ import {
 	discoverClaudeConfigDirs,
 } from '../../agents/claude-usage-startup';
 import { runCodexUsageSampling, discoverCodexHomes } from '../../agents/codex-usage-startup';
+import { sampleCodexUsage } from '../../agents/codex-usage-sampler';
 import {
 	consumeCodexResetCredit,
 	fetchCodexResetCredits,
@@ -1569,6 +1570,32 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					customEnvVars: options?.customEnvVars,
 				});
 				return codexHome ? readCodexAccountAccess(codexHome) : null;
+			}
+		)
+	);
+
+	// Whether one Codex account is signed in RIGHT NOW, asked of the server with
+	// the token on disk. The re-auth dialog checks this before it starts a login,
+	// because `codex login` deletes the account's auth.json the moment it starts:
+	// a failure reported by a run that began before the user's last sign-in would
+	// otherwise wipe the sign-in that already fixed it. `null` = cannot tell (an
+	// SSH agent, whose CODEX_HOME lives on the remote host).
+	ipcMain.handle(
+		'agents:checkCodexSignIn',
+		withIpcErrorLogging(
+			handlerOpts('checkCodexSignIn'),
+			async (options?: {
+				customEnvVars?: Record<string, string>;
+				sshRemote?: boolean;
+			}): Promise<Pick<CodexUsageSnapshot, 'authState' | 'email' | 'codexHomeKey'> | null> => {
+				if (options?.sshRemote) return null;
+				const codexHome = resolveLiveAgentAccountDir({
+					toolType: 'codex',
+					customEnvVars: options?.customEnvVars,
+				});
+				if (!codexHome) return null;
+				const { authState, email, codexHomeKey } = await sampleCodexUsage({ codexHome });
+				return { authState, email, codexHomeKey };
 			}
 		)
 	);

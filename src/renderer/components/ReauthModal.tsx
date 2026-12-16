@@ -25,7 +25,7 @@
  * `LoginTerminal`, shared with the GitHub CLI login behind Send Feedback.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, KeyRound, Terminal as TerminalIcon, Users } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import {
@@ -270,6 +270,56 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 		return configured ? `${config.envVar}=${configured}` : `${config.envVar} unset`;
 	}, [profile, session.toolType, profileEnv]);
 
+	/**
+	 * Is the account already signed in again? Asked once, before any login runs.
+	 *
+	 * `codex login` deletes the account's auth.json the moment it starts, before
+	 * the browser step. A failure can land after the user has already signed in
+	 * again - a Cue run that started while the account was signed out, a process
+	 * still holding a revoked token - and opening a login for it then wipes the
+	 * sign-in that fixed it, which reads as "I log in and get logged out". So for
+	 * a failure on a local Codex agent, the server is asked first with the token
+	 * on disk, and the login runs only when that token is rejected or missing.
+	 * A login the user asked for (`initiatedBy: 'user'`) always runs. Fixed at
+	 * open: a failure joining a manual login later must not pull its terminal.
+	 */
+	const [checksSignIn] = useState(
+		() => outage.initiatedBy !== 'user' && session.toolType === 'codex'
+	);
+	const [signInCheck, setSignInCheck] = useState<'checking' | 'signed-in' | 'needs-login'>(
+		checksSignIn ? 'checking' : 'needs-login'
+	);
+	const [signedInEmail, setSignedInEmail] = useState<string | undefined>(undefined);
+	// Read through a ref so the check runs once per open, as soon as the env that
+	// names the account is known, and not again each time that env is rebuilt.
+	const signInInputsRef = useRef({ profileEnv, sshRemote: Boolean(sshConfig?.enabled) });
+	signInInputsRef.current = { profileEnv, sshRemote: Boolean(sshConfig?.enabled) };
+	const envReady = providerEnv !== null;
+	useEffect(() => {
+		if (!checksSignIn || !envReady) return;
+		let cancelled = false;
+		const { profileEnv: env, sshRemote } = signInInputsRef.current;
+		void window.maestro.agents
+			.checkCodexSignIn({ customEnvVars: env, sshRemote })
+			.then((result) => {
+				if (cancelled) return;
+				if (result?.authState === 'authenticated') {
+					setSignedInEmail(result.email);
+					setSignInCheck('signed-in');
+				} else {
+					setSignInCheck('needs-login');
+				}
+			})
+			.catch((err: unknown) => {
+				// Cannot tell: fall back to the login, which is what this dialog is for.
+				logger.warn('[ReauthModal] Could not check the Codex sign-in', undefined, err);
+				if (!cancelled) setSignInCheck('needs-login');
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [checksSignIn, envReady]);
+
 	/** Shell the login runs in (never WSL locally - see resolveLoginShell). */
 	const loginShell = useMemo(
 		() => resolveLoginShell(defaultShell, Boolean(sshConfig?.enabled)),
@@ -279,7 +329,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	// Null until the environment has been read, so the spawn effect below waits
 	// rather than starting a login the classification is about to rule out.
 	const commandLine =
-		providerEnv !== null && !loginBlockedReason && login
+		providerEnv !== null && !loginBlockedReason && login && signInCheck === 'needs-login'
 			? formatAgentLoginCommand(
 					login,
 					// An SSH remote runs a posix shell regardless of this machine.
@@ -309,23 +359,29 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 
 	const statusLine = loginBlockedReason
 		? `Fix the credential this agent presents, then ${userInitiated ? 'close' : 'resume'}.`
-		: status === 'failed'
-			? spawnError
-			: status === 'exited'
-				? userInitiated
-					? 'The login session ended.'
-					: 'The login session ended. Resume to re-run everything that failed.'
-				: status === 'running'
-					? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
-					: 'Starting the login shell...';
+		: signInCheck === 'signed-in'
+			? 'Signed in. Resume to re-run what failed.'
+			: signInCheck === 'checking'
+				? 'Checking whether the account is still signed in...'
+				: status === 'failed'
+					? spawnError
+					: status === 'exited'
+						? userInitiated
+							? 'The login session ended.'
+							: 'The login session ended. Resume to re-run everything that failed.'
+						: status === 'running'
+							? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+							: 'Starting the login shell...';
 
 	const statusColor = loginBlockedReason
 		? theme.colors.warning
-		: status === 'failed'
-			? theme.colors.error
-			: status === 'exited'
-				? theme.colors.success
-				: theme.colors.textDim;
+		: signInCheck === 'signed-in'
+			? theme.colors.success
+			: status === 'failed'
+				? theme.colors.error
+				: status === 'exited'
+					? theme.colors.success
+					: theme.colors.textDim;
 
 	return (
 		<Modal
@@ -516,6 +572,21 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 				) : providerEnv === null ? (
 					<p className="text-sm" style={{ color: theme.colors.textDim }}>
 						Reading this agent's environment to work out how it signs in...
+					</p>
+				) : signInCheck === 'checking' ? (
+					<p className="text-sm" style={{ color: theme.colors.textDim }}>
+						Checking whether this account is still signed in before starting a login...
+					</p>
+				) : signInCheck === 'signed-in' ? (
+					<p
+						className="text-sm leading-relaxed select-text"
+						style={{ color: theme.colors.textMain }}
+						data-testid="reauth-signed-in"
+					>
+						{signedInEmail ?? profile?.shortLabel ?? 'This account'} is signed in now, so no login
+						was started. The failure came from a run that began before the last sign-in, and a new{' '}
+						{agentName} login would delete the sign-in that already works. Resume to re-run what
+						failed.
 					</p>
 				) : (
 					<p className="text-sm" style={{ color: theme.colors.error }}>

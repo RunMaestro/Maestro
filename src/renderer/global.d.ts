@@ -1939,6 +1939,14 @@ interface MaestroAPI {
 			customEnvVars?: Record<string, string>;
 			sshRemote?: boolean;
 		}) => Promise<import('../shared/codexCyberAccess').CodexAccountAccess | null>;
+		checkCodexSignIn: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<{
+			authState: import('./stores/codexUsageStore').CodexUsageAuthState;
+			email?: string;
+			codexHomeKey: string;
+		} | null>;
 		onModelsRefreshed: (
 			callback: (payload: import('../shared/agentModelsRefresh').ModelsRefreshedPayload) => void
 		) => () => void;
