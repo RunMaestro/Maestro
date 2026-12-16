@@ -523,6 +523,7 @@ describe('web handlers', () => {
 				live: true,
 				url: 'http://localhost:8080',
 				tunnel: { isRunning: false, url: null, error: null },
+				namedTunnel: null,
 			});
 		});
 
@@ -886,6 +887,7 @@ describe('web handlers', () => {
 				live: false,
 				url: null,
 				tunnel: { isRunning: false, url: null, error: null },
+				namedTunnel: null,
 			});
 		});
 

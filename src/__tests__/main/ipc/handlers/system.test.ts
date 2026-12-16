@@ -1154,6 +1154,7 @@ describe('system IPC handlers', () => {
 					url: 'https://abc.trycloudflare.com/token-path',
 					error: null,
 				},
+				namedTunnel: null,
 			});
 		});
 

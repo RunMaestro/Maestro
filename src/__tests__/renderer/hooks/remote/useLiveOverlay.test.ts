@@ -194,6 +194,13 @@ describe('useLiveOverlay', () => {
 				namedTunnel: SUMMARY,
 				tunnel: { success: true, url: 'https://maestro.example.com/tok' },
 			});
+			// Main restarted the tunnel on the new config, so the status poll that
+			// follows a 'connected' panel sees it running there too.
+			vi.mocked((window as any).maestro.tunnel.getStatus).mockResolvedValue({
+				isRunning: true,
+				url: 'https://maestro.example.com/tok',
+				error: null,
+			});
 			const { result } = renderHook(() => useLiveOverlay(true));
 
 			let error: string | null = 'unset';

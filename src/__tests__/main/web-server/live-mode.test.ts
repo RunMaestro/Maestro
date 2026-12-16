@@ -233,6 +233,7 @@ describe('Live Mode service', () => {
 					url: 'https://retry.trycloudflare.com/tok',
 					error: null,
 				},
+				namedTunnel: null,
 			});
 		});
 	});
@@ -604,7 +605,7 @@ describe('Live Mode service', () => {
 			await startLiveServer(second.deps, secondTunnel, LAUNCH);
 
 			expect(secondTunnel.start).toHaveBeenCalledOnce();
-			expect(secondTunnel.start).toHaveBeenCalledWith(second.server().getPort());
+			expect(secondTunnel.start).toHaveBeenCalledWith(second.server().getPort(), null);
 			await vi.waitFor(() => expect(secondTunnel.getStatus().isRunning).toBe(true), {
 				interval: 5,
 			});
@@ -631,7 +632,7 @@ describe('Live Mode service', () => {
 
 			expect(await restorePersistentLiveMode(run.deps)).toEqual({ restored: true });
 			expect(tunnelManager.start).toHaveBeenCalledOnce();
-			expect(tunnelManager.start).toHaveBeenCalledWith(run.server().getPort());
+			expect(tunnelManager.start).toHaveBeenCalledWith(run.server().getPort(), null);
 		});
 
 		it('keeps Remote Control memory out of the synced settings store', async () => {
