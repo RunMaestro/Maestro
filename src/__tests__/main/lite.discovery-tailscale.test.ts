@@ -1,13 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { execFile } = vi.hoisted(() => ({ execFile: vi.fn() }));
+const { execFile, existsSync, homedir } = vi.hoisted(() => ({
+	execFile: vi.fn(),
+	existsSync: vi.fn(() => false),
+	homedir: vi.fn(() => '/Users/tester'),
+}));
 vi.mock('node:child_process', () => ({ execFile }));
+vi.mock('node:fs', () => ({ existsSync }));
+vi.mock('node:os', () => ({ homedir }));
 import {
 	readTailscaleServices,
 	readTailscaleStatus,
 	tailscaleCandidates,
 	tailscalePeerDiscovery,
 } from '../../main/lite/discovery/tailscale';
+import {
+	tailscaleApplication,
+	tailscaleExecutable,
+} from '../../main/lite/discovery/tailscale-command';
 
 const status = JSON.stringify({
 	BackendState: 'Running',
@@ -25,6 +35,14 @@ const advertised = {
 
 beforeEach(() => {
 	execFile.mockReset();
+	existsSync.mockReset();
+	existsSync.mockReturnValue(false);
+	homedir.mockReset();
+	homedir.mockReturnValue('/Users/tester');
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
 });
 
 describe('read-only existing Tailscale CLI readers', () => {
@@ -49,18 +67,111 @@ describe('read-only existing Tailscale CLI readers', () => {
 	});
 
 	it('runs the CLI with a terminal type so the macOS app binary does not start its GUI', async () => {
-		const previous = process.env.TERM;
+		const previousTerm = process.env.TERM;
+		const previousPath = process.env.PATH;
 		try {
 			execFile.mockImplementation((_file, _args, _options, callback) => callback(null, '{}', ''));
 			delete process.env.TERM;
 			await readTailscaleStatus(new AbortController().signal);
 			expect(execFile.mock.calls[0][2].env).toMatchObject({ TERM: 'dumb' });
+			process.env.TERM = '   ';
+			await readTailscaleStatus(new AbortController().signal);
+			expect(execFile.mock.calls[1][2].env).toMatchObject({ TERM: 'dumb' });
 			process.env.TERM = 'xterm-256color';
 			await readTailscaleStatus(new AbortController().signal);
-			expect(execFile.mock.calls[1][2].env).toMatchObject({ TERM: 'xterm-256color' });
+			expect(execFile.mock.calls[2][2].env).toMatchObject({ TERM: 'xterm-256color' });
+
+			vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+			process.env.PATH = '/usr/bin:/bin';
+			delete process.env.TERM;
+			await readTailscaleStatus(new AbortController().signal);
+			expect(execFile.mock.calls[3][0]).toBe('tailscale');
+			expect(execFile.mock.calls[3][2].env).toMatchObject({
+				TERM: 'dumb',
+				TAILSCALE_BE_CLI: '1',
+				PATH: '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
+			});
 		} finally {
-			if (previous === undefined) delete process.env.TERM;
-			else process.env.TERM = previous;
+			if (previousTerm === undefined) delete process.env.TERM;
+			else process.env.TERM = previousTerm;
+			if (previousPath === undefined) delete process.env.PATH;
+			else process.env.PATH = previousPath;
+		}
+	});
+
+	it('classifies TimeoutError aborts, execFile timeout kills, and stdout stopped messages accurately', async () => {
+		const timeoutController = new AbortController();
+		timeoutController.abort(
+			Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+		);
+		execFile.mockImplementation((_file, _args, _options, callback) =>
+			callback(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), '', '')
+		);
+		await expect(readTailscaleStatus(timeoutController.signal)).rejects.toMatchObject({
+			status: 'unavailable',
+			code: 'ETIMEDOUT',
+			message: 'Tailscale did not respond in time.',
+		});
+
+		execFile.mockImplementation((_file, _args, _options, callback) =>
+			callback(
+				Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM', code: null }),
+				'',
+				''
+			)
+		);
+		await expect(readTailscaleStatus(new AbortController().signal)).rejects.toMatchObject({
+			status: 'unavailable',
+			code: 'ETIMEDOUT',
+			message: 'Tailscale did not respond in time.',
+		});
+
+		execFile.mockImplementation((_file, _args, _options, callback) =>
+			callback(
+				Object.assign(new Error('Command failed'), { code: 1 }),
+				'Tailscale is stopped.\n',
+				''
+			)
+		);
+		await expect(readTailscaleStatus(new AbortController().signal)).rejects.toMatchObject({
+			status: 'offline',
+		});
+	});
+
+	it('resolves macOS Tailscale app, ~/Applications, Homebrew, and MacPorts paths', () => {
+		const previousBin = process.env.TAILSCALE_BIN;
+		delete process.env.TAILSCALE_BIN;
+		try {
+			vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+			const existing = new Set<string>();
+			existsSync.mockImplementation((target: string) => existing.has(target));
+
+			expect(tailscaleExecutable()).toBe('tailscale');
+			expect(tailscaleApplication()).toBeUndefined();
+
+			existing.add('/opt/local/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/opt/local/bin/tailscale');
+
+			existing.add('/usr/local/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/usr/local/bin/tailscale');
+
+			existing.add('/opt/homebrew/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/opt/homebrew/bin/tailscale');
+
+			existing.add('/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			existing.add('/Users/tester/Applications/Tailscale.app');
+			expect(tailscaleExecutable()).toBe(
+				'/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+			);
+			expect(tailscaleApplication()).toBe('/Users/tester/Applications/Tailscale.app');
+
+			existing.add('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			existing.add('/Applications/Tailscale.app');
+			expect(tailscaleExecutable()).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			expect(tailscaleApplication()).toBe('/Applications/Tailscale.app');
+		} finally {
+			if (previousBin === undefined) delete process.env.TAILSCALE_BIN;
+			else process.env.TAILSCALE_BIN = previousBin;
 		}
 	});
 
@@ -95,8 +206,9 @@ describe('already-advertised named Maestro service candidates', () => {
 		expect(rows[1].endpoint).toBe('https://maestro.synthetic.ts.net:8443');
 	});
 
-	it('ignores arbitrary peers, PeerAPI URLs, unrelated services and status capability hints', () => {
+	it('ignores arbitrary peers, PeerAPI URLs, unrelated services, null service lists and status capability hints', () => {
 		expect(tailscaleCandidates(status, '[]')).toEqual([]);
+		expect(tailscaleCandidates(status, 'null')).toEqual([]);
 		expect(
 			tailscaleCandidates(status, JSON.stringify([{ ...advertised, Name: 'svc:web' }]))
 		).toEqual([]);
@@ -268,5 +380,23 @@ describe('bounded same-tailnet peer locations, not service identities', () => {
 		expect(new Set(rows.map((row) => row.endpoint)).size).toBe(32);
 		for (const CurrentTailnet of [{}, { MagicDNSSuffix: 'evil.test' }])
 			expect(tailscalePeerDiscovery(metadata(peers, { CurrentTailnet })).candidates).toEqual([]);
+	});
+
+	it('honors TAILSCALE_BIN when set and present on disk before platform candidates, resolving relative paths', async () => {
+		const pathMod = await import('node:path');
+		const previous = process.env.TAILSCALE_BIN;
+		try {
+			const absolutePath = pathMod.resolve('/custom/bin/tailscale');
+			process.env.TAILSCALE_BIN = absolutePath;
+			existsSync.mockImplementation((candidate) => candidate === absolutePath);
+			expect(tailscaleExecutable()).toBe(absolutePath);
+
+			process.env.TAILSCALE_BIN = 'custom-ts';
+			existsSync.mockImplementation((candidate) => candidate === 'custom-ts');
+			expect(tailscaleExecutable()).toBe(pathMod.resolve('custom-ts'));
+		} finally {
+			if (previous === undefined) delete process.env.TAILSCALE_BIN;
+			else process.env.TAILSCALE_BIN = previous;
+		}
 	});
 });

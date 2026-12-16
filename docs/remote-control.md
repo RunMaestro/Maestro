@@ -210,36 +210,40 @@ connection.
 Lite is a runtime mode in the existing Electron distribution. It is not a separate
 small installer and has no offline execution fallback.
 
-### Discovery-first Lite over Tailscale or LAN
+### Discovery-first Lite over Tailscale, LAN, or Cloudflare Tunnel
 
-The primary flow is **enable direct access once → discover → select → pair once by
+The primary flow is **enable access → discover or share invitation → select → pair once by
 code and host approval → connected**. There is no Maestro account, username or
 password, and no Tailscale Serve route, certificate provisioning or administrator
-step. Choose **Tailscale** for its encrypted private network, or **Local network
-(LAN)** when both computers share a trusted private network. Maestro's paired-device
-credential supplies application authorization in both modes.
+step. Choose **Tailscale** for its encrypted private network, **Local network
+(LAN)** when both computers share a trusted private network, or **Cloudflare Tunnel (HTTPS)**
+to connect from anywhere over `cloudflared` using an expiring invitation and QR code.
+Maestro's paired-device credential supplies application authorization across all three modes.
 
 The normal control server stays loopback-only unless LAN access is enabled separately.
 Lite opens its consented private listener on the selected LAN or assigned Tailscale interface; sharing
 TCP port 56036 with a loopback-only backend does not require broadening that backend's
-bind address.
+bind address. For **Cloudflare Tunnel (HTTPS)**, **Remote Desktop Access** can start the local `cloudflared`
+quick tunnel directly, generate the invitation and QR code in one step, and keep access active after
+you close the pairing window for as long as the tunnel remains running (revoking automatically if the
+tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage access**).
 
 #### Enable the host once
 
-1. Keep full Maestro running on the other computer. Open
-   **Remote Control → Connect another device...**.
-2. Choose **Tailscale** or **Local network (LAN)**. For LAN, select the local network
-   interface. Read and select the access consent box, then choose **Turn on access**.
+1. Keep full Maestro running on the host computer. Open
+   **Remote Control → Remote Desktop Access (Pair)** (or **Menu → Remote Desktop Access**).
+2. Choose **Tailscale**, **Local network (LAN)**, or **Cloudflare Tunnel (HTTPS)**. For LAN, select the local network
+   interface. For Cloudflare Tunnel, start the tunnel if it is off (or install `cloudflared`). Read and select the access consent box, then turn on access.
    LAN does not require Tailscale. For Tailscale, the app checks the existing local daemon and assigned
    interface; it does not run `tailscale up`, configure Serve, change firewall/ACL
    rules or request a certificate.
 3. If Tailscale is unavailable, **Open Tailscale** opens the installed provider app
    or official download page. Complete provider/OS steps yourself, then use
    **Check again**. An unavailable provider leaves access closed.
-4. On the laptop, [launch the installed Maestro in Lite mode](#launch-lite) with
+4. On the client computer, [launch the installed Maestro in Lite mode](#launch-lite) with
    `Maestro --lite`. Choose **Find over Tailscale** or **Find on local network** to
-   match the host's connection type, then select the host.
-   Lite opens directly to this step; saved connections and diagnostics are not shown alongside it.
+   match the host's connection type (or paste an invitation for Cloudflare Tunnel), then select the host.
+   The client opens directly to this step; saved connections and diagnostics are not shown alongside it.
 5. The desktop shows **“LAPTOP-NAME wants to connect to this computer”** with
    **Decline** and **Show code**, even when setup is closed. **Show code** opens the
    code step for that request. **Decline** rejects it without showing a code.

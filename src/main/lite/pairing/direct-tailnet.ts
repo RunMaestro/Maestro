@@ -44,7 +44,10 @@ function isTransientTailnetError(error: unknown, inResumeGrace = false): boolean
 	if (code === 'ETIMEDOUT' || code === 'EAGAIN' || code === 'EBUSY') return true;
 	const message = error instanceof Error ? error.message : '';
 	if (/timed out|could not complete/i.test(message)) return true;
-	if (inResumeGrace && /open tailscale|not running|interface is unavailable/i.test(message))
+	if (
+		inResumeGrace &&
+		(status === 'offline' || /open tailscale|not running|interface is unavailable/i.test(message))
+	)
 		return true;
 	return false;
 }
