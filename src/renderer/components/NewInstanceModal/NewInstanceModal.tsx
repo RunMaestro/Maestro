@@ -104,6 +104,8 @@ import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
 /** The path-status row for an SSH draft whose remote is not chosen yet. */
 const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
@@ -188,6 +190,10 @@ export function NewInstanceModal({
 	const [harnessControlModeByAgent, setHarnessControlModeByAgent] = useState<
 		Record<string, HarnessControlMode>
 	>({});
+	// Codex Daybreak program per agent id ('' is Off).
+	const [cyberAccessProgramByAgent, setCyberAccessProgramByAgent] = useState<
+		Record<string, CodexCyberAccessProgram | ''>
+	>({});
 	const [agentConfigs, setAgentConfigs] = useState<Record<string, Record<string, any>>>({});
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -221,6 +227,12 @@ export function NewInstanceModal({
 	// Set by a create attempt the form refused. From then on a required field
 	// left empty shows its error, and its tab shows the dot.
 	const [createAttempted, setCreateAttempted] = useState(false);
+	// The Codex row's account model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(
+		'codex',
+		customAgentEnvVars.codex,
+		!!(agentSshRemoteConfigs.codex?.enabled && agentSshRemoteConfigs.codex?.remoteId)
+	);
 
 	// Group placement: '' means "No Group (Ungrouped)". Initialized when the modal
 	// opens from the source session (when duplicating) or the caller's preset.
@@ -726,6 +738,14 @@ export function NewInstanceModal({
 						...prev,
 						[seedProvider]: source.harnessControlMode ?? 'current',
 					}));
+					// A copy requests the same Codex Cyber Access program. A group's sparse
+					// defaults carry none, so they leave the form's choice alone.
+					if (!sparse || source.cyberAccessProgram !== undefined) {
+						setCyberAccessProgramByAgent((prev) => ({
+							...prev,
+							[seedProvider]: source.cyberAccessProgram ?? '',
+						}));
+					}
 					// And through the same gateway. Its token proxy mode is not copied:
 					// absent reads as passthrough, so a copy never starts compressing.
 					setGatewayUrlByAgent((prev) => ({
@@ -1288,12 +1308,16 @@ export function NewInstanceModal({
 		// create keeps its argument list.
 		const nativeControl: HarnessControlMode | undefined =
 			harnessControlModeByAgent[selectedAgent] === 'native' ? 'native' : undefined;
-		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?] =
-			permissionMode !== undefined
-				? [nativeControl, permissionMode]
-				: nativeControl
-					? [nativeControl]
-					: [];
+		const cyberAccessProgram: CodexCyberAccessProgram | undefined =
+			cyberAccessProgramByAgent[selectedAgent] || undefined;
+		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?, CodexCyberAccessProgram?] =
+			cyberAccessProgram !== undefined
+				? [nativeControl, permissionMode, cyberAccessProgram]
+				: permissionMode !== undefined
+					? [nativeControl, permissionMode]
+					: nativeControl
+						? [nativeControl]
+						: [];
 		onCreate(
 			selectedAgent,
 			effectiveWorkingDir,
@@ -1374,6 +1398,11 @@ export function NewInstanceModal({
 			delete next[selectedAgent];
 			return next;
 		});
+		setCyberAccessProgramByAgent((prev) => {
+			const next = { ...prev };
+			delete next[selectedAgent];
+			return next;
+		});
 		setAgentSshRemoteConfigs((prev) => {
 			const newConfigs = { ...prev };
 			delete newConfigs[selectedAgent];
@@ -1406,6 +1435,7 @@ export function NewInstanceModal({
 		maestroPPathByAgent,
 		agentConfigs,
 		agentSshRemoteConfigs,
+		cyberAccessProgramByAgent,
 		onCreate,
 		onClose,
 		expandTilde,
@@ -2158,6 +2188,11 @@ export function NewInstanceModal({
 											onHarnessControlModeChange={(id, value) =>
 												setHarnessControlModeByAgent((prev) => ({ ...prev, [id]: value }))
 											}
+											cyberAccessProgramByAgent={cyberAccessProgramByAgent}
+											onCyberAccessProgramChange={(id, value) =>
+												setCyberAccessProgramByAgent((prev) => ({ ...prev, [id]: value }))
+											}
+											codexModelAccess={codexModelAccess}
 											showAllProviders={showAllProviders}
 											onShowAllProvidersChange={setShowAllProviders}
 											selectedAgent={selectedAgent}
@@ -2331,6 +2366,11 @@ export function NewInstanceModal({
 												onConfigBlur={() => {
 													// Draft edits belong to onCreate, never the provider's shared defaults.
 												}}
+												// Codex: offer only what the Cyber Access program can run.
+												cyberAccessProgram={cyberAccessProgramByAgent[selectedAgentConfig.id] ?? ''}
+												codexModelAccess={
+													selectedAgentConfig.id === 'codex' ? codexModelAccess : null
+												}
 												availableModels={
 													selectedAgentConfig.id === 'grok'
 														? grokOptions.models

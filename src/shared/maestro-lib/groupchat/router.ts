@@ -1476,6 +1476,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			sessionCustomModel: matchingSession?.customModel,
 			sessionCustomArgs: matchingSession?.customArgs,
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
+			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 			readOnlyMode: readOnly,
 		};
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);

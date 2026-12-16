@@ -164,8 +164,9 @@ describe('searchableSettings', () => {
 			it('does not match a fragment of a word', () => {
 				expect(MIN_SUBSTRING_QUERY_LENGTH).toBe(3);
 				expect(searchSettings('qu')).toEqual([]);
-				// Not 'a': that is a whole word in "A Cappella", so it matches by design.
-				expect(searchSettings('q')).toEqual([]);
+				// Not 'a' ("A Cappella") or 'q' ("cmd q"): each is a whole word in a
+				// label or keyword, so it matches by design.
+				expect(searchSettings('j')).toEqual([]);
 			});
 
 			it('matches a whole word in a label or keyword', () => {
@@ -457,6 +458,7 @@ describe('searchableSettings', () => {
 			['final response', 'general-thinking-mode'],
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
+			['quit confirmation', 'general-confirm-quit-while-busy'],
 			['typo', 'general-spell-check'],
 			['applause', 'general-applause'],
 			['standing ovation', 'general-applause'],

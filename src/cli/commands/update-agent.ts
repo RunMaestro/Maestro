@@ -97,6 +97,7 @@ import {
 } from '../../shared/maestro-lib/client/peer-actions';
 import type { AgentPatch, AgentPatchField } from '../../shared/maestro-lib/client/types';
 import { isAbsolutePath } from '../../shared/formatters';
+import { codexCyberAccessLabel } from '../../shared/codexCyberAccess';
 
 // Provider types a user can switch an agent to. Mirrors create-agent's set
 // (the internal `terminal` type is not user-selectable).
@@ -157,6 +158,9 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	}
 	if (options.archive || options.unarchive) {
 		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
+	}
+	if (options.cyberAccessProgram !== undefined) {
+		refused.push('--cyber-access-program (a host does not take the Codex program over Federation)');
 	}
 	const conversion: Array<[boolean, string]> = [
 		[options.convert === true, '--convert'],
@@ -385,6 +389,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		subLeadPeerAccess: 'Sub-group leads as peers',
 		customModel: 'Model',
 		customEffort: 'Effort',
+		cyberAccessProgram: 'Cyber access program',
 		customContextWindow: 'Context window',
 		enableMaestroP: 'Claude token source',
 		maestroPMode: 'Token mode',
@@ -450,6 +455,9 @@ function printConfigLines(config: Record<string, unknown>): void {
 			console.log(
 				`  ${label}: ${dirs.map((dir) => `${dir.path} (${dir.write ? 'read and write' : 'read'})`).join(', ')}`
 			);
+		} else if (key === 'cyberAccessProgram') {
+			// A cleared program is not "unset", it is the Codex default.
+			console.log(`  ${label}: ${codexCyberAccessLabel(value as string | null)}`);
 		} else if (value === null) {
 			console.log(`  ${label}: (cleared)`);
 		} else if (key === 'customEnvVars' && value && typeof value === 'object') {
@@ -494,7 +502,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -674,6 +682,18 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	if (options.controlMode !== undefined && currentToolType !== undefined) {
 		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
 		if (refused) return failCommand(refused, options.json);
+	}
+	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.
+	if (
+		options.cyberAccessProgram !== undefined &&
+		configPatch?.cyberAccessProgram !== null &&
+		currentToolType !== undefined &&
+		currentToolType !== 'codex'
+	) {
+		return failCommand(
+			`--cyber-access-program only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
+			options.json
+		);
 	}
 
 	let providerType: string | undefined;

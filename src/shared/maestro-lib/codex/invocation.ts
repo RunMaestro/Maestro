@@ -17,6 +17,7 @@
 
 import { resolveCodexTransport, type CodexTransport } from '../../codexTransport';
 import { DEFAULT_QUERY_SOURCE, type QuerySource } from '../../querySource';
+import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** `SandboxMode` on `thread/start` / `thread/resume`. */
 export type CodexAppServerSandbox = 'read-only' | 'workspace-write' | 'danger-full-access';
@@ -55,15 +56,6 @@ export interface CodexAppServerInvocation {
 	 */
 	cyberAccessProgram?: CodexCyberAccessProgram;
 }
-
-/** The programs `codex exec --cyber-access-program` accepts. */
-export type CodexCyberAccessProgram = 'standard' | 'daybreak_blue' | 'daybreak_red';
-
-const CYBER_ACCESS_PROGRAMS: readonly CodexCyberAccessProgram[] = [
-	'standard',
-	'daybreak_blue',
-	'daybreak_red',
-];
 
 /**
  * `TurnStartParams.cyberAccessProgram` for each exec program (experimental
@@ -233,10 +225,10 @@ export function parseCodexExecArgs(args: string[], cwd: string): CodexAppServerI
 
 		const program = readFlagValue(args, i, ['--cyber-access-program']);
 		if (program) {
-			if (!CYBER_ACCESS_PROGRAMS.includes(program.value as CodexCyberAccessProgram)) {
+			if (!isCodexCyberAccessProgram(program.value)) {
 				return { ok: false, reason: `unknown cyber access program: ${program.value}` };
 			}
-			out.cyberAccessProgram = program.value as CodexCyberAccessProgram;
+			out.cyberAccessProgram = program.value;
 			i += program.consumed;
 			continue;
 		}

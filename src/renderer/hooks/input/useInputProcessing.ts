@@ -2011,6 +2011,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								effort: directQueuedItem.turnSettings?.effort,
 								runOn: directQueuedItem.turnSettings?.runOn,
 							}),
+							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 							codexTransport: freshSession.codexTransport,

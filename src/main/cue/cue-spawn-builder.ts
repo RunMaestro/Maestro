@@ -607,6 +607,7 @@ export async function buildSpawnSpec(
 		requiredSecrets,
 		customModel,
 		customEffort,
+		cyberAccessProgram,
 		sshStore,
 		agentConfigValues,
 	} = config;
@@ -659,6 +660,7 @@ export async function buildSpawnSpec(
 		sessionCustomArgs: customArgs,
 		sessionCustomEnvVars: customEnvVars,
 		readOnlyMode: effectivePermissionMode === 'readonly',
+		sessionCyberAccessProgram: cyberAccessProgram,
 	});
 	finalArgs = configResolution.args;
 

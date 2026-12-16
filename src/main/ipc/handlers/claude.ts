@@ -21,14 +21,16 @@ import { logger } from '../../utils/logger';
 import { withIpcErrorLogging } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
 import {
-	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
 	encodeClaudeProjectPath,
 	finishDerivationUpgrade,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	loadStatsCache,
+	recordUpgradeBaseline,
 	saveStatsCache,
+	shouldFinalizeDerivationUpgrade,
 	statsCacheScope,
-	type DerivationUpgrade,
 	type PerProjectSessionStats,
 	type ProjectTokenSplit,
 	SessionStatsCache,
@@ -146,12 +148,7 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					const loadedVersion = cache?.version ?? STATS_CACHE_VERSION;
 					const isStale = (entry: { derivedVersion?: number }) =>
 						isDerivationStale(entry, loadedVersion, STATS_CACHE_VERSION);
-					const upgrade: DerivationUpgrade | undefined =
-						cache && loadedVersion < STATS_CACHE_VERSION
-							? cache.upgrade?.toVersion === STATS_CACHE_VERSION
-								? cache.upgrade
-								: { toVersion: STATS_CACHE_VERSION, baseline: {} }
-							: undefined;
+					const upgrade = beginDerivationUpgrade(cache, STATS_CACHE_VERSION);
 
 					// List all .jsonl files
 					const files = await fs.readdir(projectDir);
@@ -282,11 +279,25 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 											archived: false, // Explicitly mark as active (file exists)
 											derivedVersion: STATS_CACHE_VERSION,
 										};
-										if (upgrade && previous && isStale(previous)) {
-											accumulateUpgradeBaseline(
-												upgrade.baseline,
+										// Only an unchanged transcript is a pricing sample: one whose mtime
+										// differs from the cache or whose mtime/size moved during the parse
+										// mixes new spend into the ratio.
+										if (
+											upgrade &&
+											previous &&
+											isStale(previous) &&
+											(await isUnchangedPricingSample({
+												filePath,
+												cachedMtimeMs: previous.fileMtimeMs,
+												mtimeMs,
+												sizeBytes,
+											}))
+										) {
+											recordUpgradeBaseline(
+												upgrade,
 												previous,
 												next,
+												loadedVersion,
 												PROJECT_STATS_UPGRADE_FIELDS
 											);
 										}
@@ -326,22 +337,28 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					await checkpoint.settle();
 
 					if (upgrade) {
-						// Live sessions that failed to parse keep their old stamp, so the next
-						// scan retries them rather than treating them as upgraded.
-						for (const entry of Object.values(newCache.sessions)) {
-							if (!entry.archived && isStale(entry)) entry.derivedVersion = loadedVersion;
+						if (
+							shouldFinalizeDerivationUpgrade(
+								newCache.sessions,
+								loadedVersion,
+								STATS_CACHE_VERSION,
+								upgrade
+							)
+						) {
+							finishDerivationUpgrade(
+								newCache.sessions,
+								loadedVersion,
+								STATS_CACHE_VERSION,
+								upgrade,
+								PROJECT_STATS_UPGRADE_FIELDS,
+								['costUsd']
+							);
+							delete newCache.upgrade;
+							newCache.version = STATS_CACHE_VERSION;
 						}
-						finishDerivationUpgrade(
-							newCache.sessions,
-							loadedVersion,
-							STATS_CACHE_VERSION,
-							upgrade.baseline,
-							PROJECT_STATS_UPGRADE_FIELDS,
-							['costUsd']
-						);
-						delete newCache.upgrade;
+					} else {
+						newCache.version = STATS_CACHE_VERSION;
 					}
-					newCache.version = STATS_CACHE_VERSION;
 					newCache.lastUpdated = Date.now();
 
 					// Calculate final totals

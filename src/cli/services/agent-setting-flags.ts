@@ -5,7 +5,7 @@
  *   --nudge, --new-session-message, --custom-path, --custom-args, --env,
  *   --clear-env, --gateway-url, --proxy-mode, --proxy-retrieval, --tier,
  *   --background-requests,
- *   --system-one, --model, --effort, --context-window, --token-source,
+ *   --system-one, --model, --effort, --cyber-access-program, --context-window, --token-source,
  *   --maestro-p-path, --codex-transport, --bookmark, --kind, --archive, --unarchive,
  *   --retry-on-availability, --retry-on-token-exhaustion, --codex-auto-reset,
  *   --additional-dir, --clear-additional-dirs, --env-park, --env-unpark
@@ -24,6 +24,7 @@
  */
 
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseBackgroundRequestsSpec } from '../../shared/local-models/background-requests';
 import { asTokenProxyMode, TOKEN_PROXY_MODES } from '../../shared/local-models/token-proxy';
@@ -49,6 +50,7 @@ export interface AgentSettingFlagOptions {
 	systemOne?: string;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	tokenSource?: string;
 	maestroPPath?: string;
@@ -268,6 +270,17 @@ export function buildConfigPatch(
 			// against here, unlike the edit modal.
 			patch.contextWindowSource = 'user-edited';
 		}
+	}
+
+	if (options.cyberAccessProgram !== undefined) {
+		const program = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		if (program === undefined) {
+			throw new Error(
+				`--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+			);
+		}
+		// `null` clears the field: Codex follows the agent's config.toml.
+		patch.cyberAccessProgram = program;
 	}
 
 	if (options.tokenSource !== undefined) {

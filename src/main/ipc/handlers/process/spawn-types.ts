@@ -53,6 +53,7 @@ export interface SpawnProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>; // Session-specific env vars
 	sessionCustomModel?: string; // Session-specific model selection
 	sessionCustomEffort?: string; // Session-specific effort/reasoning level
+	sessionCyberAccessProgram?: string; // Codex Cyber access program (Daybreak); unset is Off
 	sessionCustomContextWindow?: number; // Session-specific context window size
 	// The model source THIS turn launches on in place of the agent's stored one:
 	// a tier's target, resolved by the renderer for an Auto Run task

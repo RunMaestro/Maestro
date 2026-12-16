@@ -8,6 +8,7 @@ export { InputBehaviorSection } from './InputBehaviorSection';
 export { MaestroCliSection } from './MaestroCliSection';
 export { PowerSection } from './PowerSection';
 export { PrimaryAgentSection } from './PrimaryAgentSection';
+export { QuitConfirmationSection } from './QuitConfirmationSection';
 export { ShellSettingsSection } from './ShellSettingsSection';
 export { StorageLocationSection } from './StorageLocationSection';
 export { UpdatesSection } from './UpdatesSection';

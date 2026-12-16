@@ -732,6 +732,8 @@ const corePersistedSettings = createPersistedSettings({
 	bmadEnabled: true,
 	lastSelectedPromptId: persistedSetting<string | null>(null),
 	spellCheck: false,
+	// Ask before quitting or closing the main window while agents are working.
+	confirmQuitWhileBusy: true,
 	userJourneyEnabled: persistedSetting(true, {
 		// On unless explicitly switched off.
 		hydrateWhenMissing: true,

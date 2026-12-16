@@ -68,6 +68,10 @@ import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
+import {
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 /** What a rename that nothing can refuse answers the Rename Tab modal. */
 const RENAME_SAVED: ModalSaveOutcome = { saved: true };
@@ -140,7 +144,9 @@ export interface SessionLifecycleReturn {
 		projectResourcesIntoRepo?: boolean,
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 		convertProviderHistory?: boolean,
-		harnessControlMode?: HarnessControlMode
+		harnessControlMode?: HarnessControlMode,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -248,7 +254,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			projectResourcesIntoRepo?: boolean,
 			/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 			convertProviderHistory?: boolean,
-			harnessControlMode?: HarnessControlMode
+			harnessControlMode?: HarnessControlMode,
+			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -356,6 +364,12 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// unset (which resolves to the `app-server` default).
 					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
+					// Daybreak is a Codex flag, so it is cleared with the other
+					// provider-specific overrides when the agent leaves Codex.
+					cyberAccessProgram:
+						(toolType ?? s.toolType) === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+							? cyberAccessProgram
+							: undefined,
 				};
 
 				const next = { ...s, ...updatedFields };

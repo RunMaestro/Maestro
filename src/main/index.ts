@@ -942,6 +942,9 @@ function attachMainWindowListeners(win: BrowserWindow): void {
 	mainWindow.webContents.on('did-finish-load', () =>
 		pluginHostViewBridge?.pluginHostViews.replay()
 	);
+	// Closing the main window ends every running agent (macOS kills them in
+	// 'window-all-closed'; Windows and Linux quit), so it asks first, like a quit.
+	mainWindow.on('close', (event) => quitHandler?.handleMainWindowClose(event));
 	// Handle closed event to clear the reference
 	mainWindow.on('closed', () => {
 		mainWindow = null;
@@ -1641,6 +1644,9 @@ app
 			},
 			createWebServer,
 			settingsStore: store,
+			// userData, never the synced Storage Location: Remote Control's
+			// restart memory must stay on the machine that turned it on.
+			machineLocalStore: bootstrapStore,
 		};
 
 		// dispatch --notify-on-complete. Wired here because it needs the same

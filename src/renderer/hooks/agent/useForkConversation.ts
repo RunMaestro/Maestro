@@ -280,6 +280,7 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					sessionCustomEnvVars: launchSession.customEnvVars,
 					sessionCustomModel: launchSession.customModel,
 					sessionCustomEffort: launchSession.customEffort,
+					sessionCyberAccessProgram: launchSession.cyberAccessProgram,
 					sessionCustomContextWindow: launchSession.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});

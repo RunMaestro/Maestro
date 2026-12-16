@@ -84,6 +84,8 @@ export interface AiCommandSuggestRequest {
 	/** The tab's current model and effort, resolved by the caller. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** The agent's Claude token source, so a TUI agent suggests through maestro-p. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/**
@@ -219,6 +221,9 @@ export function registerAiCommandHandlers(deps: AiCommandHandlerDependencies): v
 							sessionCustomEnvVars: utility.changesProvider ? undefined : config.customEnvVars,
 							sessionCustomModel: utility.usesMappedProvider ? utility.modelId : config.customModel,
 							sessionCustomEffort: utility.usesMappedProvider ? undefined : config.customEffort,
+							sessionCyberAccessProgram: utility.changesProvider
+								? undefined
+								: config.cyberAccessProgram,
 							claudeTokenSource: utility.changesProvider ? undefined : config.claudeTokenSource,
 							agentConfigValues,
 							ownerAgentId: config.ownerAgentId,

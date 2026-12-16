@@ -11,6 +11,7 @@
  * @see https://github.com/anthropics/claude-code
  */
 
+import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
@@ -295,6 +296,8 @@ export class ClaudeOutputParser extends BaseOutputParser {
 
 	/** The model the main thread's last call ran on; prices an estimate. */
 	private lastMainModel: string | undefined;
+	/** Cyber refusals already reported: Claude repeats one message per content block. */
+	private readonly reportedCyberRefusals = new Set<string>();
 
 	/**
 	 * Replies the model finished before a Stop hook blocked the turn. The
@@ -339,6 +342,21 @@ export class ClaudeOutputParser extends BaseOutputParser {
 	/**
 	 * Transform a parsed Claude message into a normalized ParsedEvent
 	 */
+	/**
+	 * A turn that ends in a cyber-safeguard refusal is otherwise silent: the
+	 * assistant event still parses as (often empty) text. Word it, with the
+	 * account's Cyber Verification Program status as the API gave it.
+	 */
+	extractNotice(raw: unknown): string | null {
+		const refusal = parseClaudeCyberRefusal(raw);
+		if (!refusal) return null;
+		if (refusal.messageId) {
+			if (this.reportedCyberRefusals.has(refusal.messageId)) return null;
+			this.reportedCyberRefusals.add(refusal.messageId);
+		}
+		return describeClaudeCyberRefusal(refusal);
+	}
+
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {
 		// Handle system/init messages
 		if (msg.type === 'system' && msg.subtype === 'init') {

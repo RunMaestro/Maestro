@@ -66,6 +66,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	autoModelFor,
 	harnessControlModeByAgent,
 	onHarnessControlModeChange,
+	cyberAccessProgramByAgent,
+	onCyberAccessProgramChange,
+	codexModelAccess,
 }: AgentPickerGridProps) {
 	return (
 		<div>
@@ -309,6 +312,13 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 													: undefined
 											}
 											codexAutoResetOnExhaustion={codexAutoResetByAgent?.[agent.id] ?? false}
+											cyberAccessProgram={cyberAccessProgramByAgent?.[agent.id] ?? ''}
+											onCyberAccessProgramChange={
+												onCyberAccessProgramChange
+													? (value) => onCyberAccessProgramChange(agent.id, value)
+													: undefined
+											}
+											codexModelAccess={agent.id === 'codex' ? codexModelAccess : null}
 											onCodexAutoResetChange={
 												onCodexAutoResetChange
 													? (value) => onCodexAutoResetChange(agent.id, value)

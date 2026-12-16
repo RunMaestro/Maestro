@@ -35,6 +35,7 @@ import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import type { TemplateContext } from '../../shared/templateVariables';
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { SessionInfo, ToolType } from '../../shared/types';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
@@ -82,6 +83,8 @@ export interface CueRunSessionRecord {
 	tierTargets?: TierTargets;
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber Access Program; appended as `--cyber-access-program` (Codex only). */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -524,6 +527,7 @@ export async function executeCueRunAction(
 		customEnvVars: storedSession.customEnvVars,
 		requiredSecrets: storedSession.requiredSecrets,
 		gatewayUrl: storedSession.gatewayUrl,
+		cyberAccessProgram: storedSession.cyberAccessProgram,
 		...cueTurnLaunch(turn, storedSession.runOn),
 		...(routed && deps.resolveAutoTurn
 			? {

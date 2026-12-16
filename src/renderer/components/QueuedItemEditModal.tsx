@@ -158,7 +158,8 @@ export function QueuedItemEditModal({
 	const providerOptions = useAgentModelEffortOptions(
 		nativeAgent?.toolType,
 		getSessionSshRemoteId(session),
-		discoveryContext
+		discoveryContext,
+		session
 	);
 	const autoModel = useAutoModelChoice(nativeAgent);
 	const modelOptions = useMemo(

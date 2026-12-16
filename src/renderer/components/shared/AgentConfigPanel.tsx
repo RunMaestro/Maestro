@@ -61,6 +61,17 @@ import { isModelConfigOption } from '../AgentSettings/agentSettingsTabs';
 import { filterModelSourceGroups, type ModelSourceChoices } from './ModelSourceDetails';
 import { FederationFieldBadge } from '../HostedAgentSettings/FederationFieldBadge';
 import type { FederationFieldId } from '../../../shared/maestro-lib/agents/lift-settings-sync';
+import {
+	CODEX_CYBER_ACCESS_DESCRIPTION,
+	CODEX_CYBER_ACCESS_OPTIONS,
+	CODEX_DAYBREAK_APPLY_URL,
+	CODEX_DAYBREAK_HELP_URL,
+	describeCodexModelIssue,
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 /**
  * The Federation field a provider config option is saved to on a hosted agent. The model, effort
@@ -651,6 +662,22 @@ export interface AgentConfigPanelProps extends Pick<
 	/** Optional native protocol mode for providers with a qualified native adapter. */
 	harnessControlMode?: HarnessControlMode;
 	onHarnessControlModeChange?: (mode: HarnessControlMode) => void;
+	// === Codex Cyber access program (codex agent only) ===
+	/**
+	 * Daybreak program every turn of this agent requests. `''` / undefined is
+	 * Off. The select renders only when `onCyberAccessProgramChange` is passed,
+	 * for the same reason as the usage-reset checkbox above.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | '';
+	onCyberAccessProgramChange?: (value: CodexCyberAccessProgram | '') => void;
+	/**
+	 * The agent's account access data (`models_cache.json` and config.toml under
+	 * its own CODEX_HOME), from `useCodexModelAccess`. With it the Model picker
+	 * drops models the selected setting cannot run on, and the panel warns when
+	 * the model cannot run, the account is not enrolled, or the model is missing
+	 * from the account's list (retired).
+	 */
+	codexModelAccess?: CodexAccountAccess | null;
 }
 
 export function AgentConfigPanel({
@@ -707,8 +734,12 @@ export function AgentConfigPanel({
 	onCodexTransportChange,
 	harnessControlMode = 'current',
 	onHarnessControlModeChange,
+	cyberAccessProgram = '',
+	onCyberAccessProgramChange,
+	codexModelAccess = null,
 }: AgentConfigPanelProps): JSX.Element {
 	const padding = compact ? 'p-2' : 'p-3';
+	const program = codexCyberProgramOf(agent.id, cyberAccessProgram);
 	const spacing = compact ? 'space-y-2' : 'space-y-3';
 	// Probe the SSH remote for maestro-p. When it's known-absent the remote can't
 	// run the TUI, so choosing it is refused and the agent runs claude -p
@@ -1156,7 +1187,85 @@ export function AgentConfigPanel({
 				dynamicOptions={dynamicOptions}
 				loadingDynamicOptions={loadingDynamicOptions}
 				compact={compact}
+				cyberAccessProgram={cyberAccessProgram}
+				codexModelAccess={codexModelAccess}
 			/>
+
+			{/* Cyber access program (Daybreak) - Codex only. A select, not a
+			    checkbox: the CLI flag takes a program, and Blue and Red are
+			    granted separately. Gated on the handler like the reset below. */}
+			{agent.id === 'codex' && onCyberAccessProgramChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="codex-cyber-access-option"
+				>
+					<label
+						htmlFor="codex-cyber-access-program"
+						className="block text-xs font-medium mb-2"
+						style={{ color: theme.colors.textDim }}
+					>
+						Cyber Access Program
+					</label>
+					<select
+						id="codex-cyber-access-program"
+						value={cyberAccessProgram}
+						onChange={(e) => {
+							const value = e.target.value;
+							onCyberAccessProgramChange(isCodexCyberAccessProgram(value) ? value : '');
+						}}
+						onClick={(e) => e.stopPropagation()}
+						className="w-full p-2 rounded border bg-transparent outline-none text-xs cursor-pointer"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+							backgroundColor: theme.colors.bgMain,
+						}}
+					>
+						{CODEX_CYBER_ACCESS_OPTIONS.map((opt) => (
+							<option
+								key={opt.value || 'default'}
+								value={opt.value}
+								style={{ backgroundColor: theme.colors.bgMain }}
+							>
+								{opt.label}
+							</option>
+						))}
+					</select>
+					<p className="text-xs opacity-50 mt-2" data-testid="codex-cyber-access-description">
+						{CODEX_CYBER_ACCESS_DESCRIPTION}{' '}
+						{!program && codexModelAccess && (
+							<span data-testid="codex-cyber-access-default">
+								{codexModelAccess.daybreakDefault
+									? 'Its config.toml has daybreak = true, so today that means Daybreak on every turn.'
+									: 'Its config.toml does not turn Daybreak on, so today that means Standard.'}{' '}
+							</span>
+						)}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_HELP_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							What is Daybreak?
+						</button>{' '}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_APPLY_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							Apply for access
+						</button>
+					</p>
+				</div>
+			)}
 
 			{/* Automatic usage resets - Codex only, and last, so it sits directly
 			    under Reasoning Effort where the Codex settings end.
@@ -1201,6 +1310,47 @@ export function AgentConfigPanel({
 	);
 }
 
+/** The Codex Cyber Access program in force for a provider, or null (unset, or not Codex). */
+function codexCyberProgramOf(
+	agentId: string,
+	cyberAccessProgram: CodexCyberAccessProgram | ''
+): CodexCyberAccessProgram | null {
+	return agentId === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+		? cyberAccessProgram
+		: null;
+}
+
+/**
+ * Codex: the models the Model field offers under the selected Cyber Access
+ * setting, and the warning for a saved model that cannot run or is gone from
+ * the account's list. Any other provider gets its list unchanged.
+ */
+function useCodexModelChoices(
+	agentId: string,
+	availableModels: string[],
+	currentModel: string,
+	cyberAccessProgram: CodexCyberAccessProgram | '',
+	codexModelAccess: CodexAccountAccess | null
+): { modelOptions: string[]; codexModelIssue: string | null } {
+	const isCodex = agentId === 'codex';
+	const program = codexCyberProgramOf(agentId, cyberAccessProgram);
+	const codexCatalog = codexModelAccess?.models ?? null;
+	const daybreakDefault = codexModelAccess?.daybreakDefault ?? false;
+	const modelOptions = useMemo(() => {
+		if (!isCodex) return availableModels;
+		// The agent's own account list when we have it: `availableModels` is read
+		// from Maestro's default CODEX_HOME, which may be a different account.
+		const base = codexCatalog
+			? codexCatalog.filter((m) => !m.hidden).map((m) => m.slug)
+			: availableModels;
+		return filterModelsForCyberProgram(base, codexCatalog, program, currentModel, daybreakDefault);
+	}, [isCodex, availableModels, codexCatalog, program, currentModel, daybreakDefault]);
+	const codexModelIssue = isCodex
+		? describeCodexModelIssue(codexModelAccess, currentModel, program)
+		: null;
+	return { modelOptions, codexModelIssue };
+}
+
 export type AgentConfigOptionScope = 'all' | 'harness' | 'model';
 
 export interface AgentConfigOptionsProps extends Pick<
@@ -1218,6 +1368,8 @@ export interface AgentConfigOptionsProps extends Pick<
 	| 'dynamicOptions'
 	| 'loadingDynamicOptions'
 	| 'compact'
+	| 'cyberAccessProgram'
+	| 'codexModelAccess'
 > {
 	/**
 	 * Which of the provider's config options to draw: `model` the model ones
@@ -1256,6 +1408,8 @@ export function AgentConfigOptions({
 	dynamicOptions = {},
 	loadingDynamicOptions = false,
 	compact = false,
+	cyberAccessProgram = '',
+	codexModelAccess = null,
 }: AgentConfigOptionsProps): JSX.Element | null {
 	const callOnConfigBlurSafely = (key: string, committedValue: any) => {
 		const maybePromise = onConfigBlur(key, committedValue);
@@ -1267,6 +1421,13 @@ export function AgentConfigOptions({
 	};
 	const autoModel = useAutoModelChoice(
 		autoModelFor ? { toolType: agent.id as ToolType, ...autoModelFor } : null
+	);
+	const { modelOptions, codexModelIssue } = useCodexModelChoices(
+		agent.id,
+		availableModels,
+		typeof agentConfig.model === 'string' ? agentConfig.model : '',
+		cyberAccessProgram,
+		codexModelAccess
 	);
 	const padding = compact ? 'p-2' : 'p-3';
 	const options = (agent.configOptions ?? []).filter(
@@ -1320,7 +1481,7 @@ export function AgentConfigOptions({
 								onChange={(value) => onConfigChange(option.key, value)}
 								onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
 								availableOptions={
-									option.key === 'model' ? availableModels : (dynamicOptions[option.key] ?? [])
+									option.key === 'model' ? modelOptions : (dynamicOptions[option.key] ?? [])
 								}
 								loadingOptions={option.key === 'model' ? loadingModels : loadingDynamicOptions}
 								disabled={option.key === 'model' && !agent.capabilities?.supportsModelSelection}
@@ -1412,6 +1573,15 @@ export function AgentConfigOptions({
 								data-testid={`config-option-note-${option.key}`}
 							>
 								{configOptionNotes[option.key]}
+							</p>
+						)}
+						{option.key === 'model' && codexModelIssue && (
+							<p
+								className="text-xs mt-2"
+								style={{ color: theme.colors.warning }}
+								data-testid="codex-model-warning"
+							>
+								{codexModelIssue}
 							</p>
 						)}
 						<p className="text-xs opacity-50 mt-2">{option.description}</p>

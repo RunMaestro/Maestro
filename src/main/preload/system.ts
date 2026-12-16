@@ -273,6 +273,12 @@ export function createAppApi() {
 		 */
 		onMenuCommand: (callback: (shortcutId: string) => void): (() => void) =>
 			subscribeIpc('menu:command', callback),
+		/**
+		 * Listen for native application menu items that open a UI surface by id
+		 * (see shared/uiSurfaces.ts), such as Maestro > About Maestro.
+		 */
+		onMenuOpenSurface: (callback: (surfaceId: string) => void): (() => void) =>
+			subscribeIpc('menu:openSurface', callback),
 	};
 }
 

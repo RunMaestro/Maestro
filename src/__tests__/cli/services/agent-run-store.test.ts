@@ -77,6 +77,13 @@ vi.mock('../../../cli/services/storage', () => ({
 	getConfigDirectory: vi.fn(() => mockFs.configDir),
 }));
 
+// The lock runs on the real fs in its own tests (agent-run-lock.test.ts and the
+// real-fs agent-run-store-concurrency.test.ts); this in-memory fs only models
+// the store's files, so the lock is a pass-through here.
+vi.mock('../../../cli/services/agent-run-lock', () => ({
+	withStoreLock: <T>(fn: () => T): T => fn(),
+}));
+
 describe('agent-run-store', () => {
 	const runsPath = path.join(mockFs.configDir, 'maestro-agent-runs.json');
 	const eventsPath = path.join(mockFs.configDir, 'maestro-agent-run-events.jsonl');

@@ -16,9 +16,14 @@
  * wins. That keeps this correct as agents are added without touching callers.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../shared/types';
 import { readEffortFromConfig } from '../../utils/agentEffort';
+import {
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
@@ -60,8 +65,20 @@ export interface AgentModelEffortOptions {
  *
  * @param agentId - The effective tab provider, or undefined when no agent is active.
  * @param sshRemoteId - Model discovery host; config and effort remain provider-scoped.
+ * @param context - Memoized selected context. Grok never discovers from a provider ID alone.
+ * @param agent - The agent's own fields that narrow the model list. A Codex
+ *   agent with a Daybreak program is offered only the models its account's
+ *   `models_cache.json` says accept that program: any other model fails every
+ *   turn ("Daybreak is unavailable for model ...").
  */
 type DiscoveryContext = AgentDiscoveryRequest['context'];
+
+/** The agent's own fields that narrow the model list (Codex Cyber Access). */
+interface CyberAccessAgentFields {
+	cyberAccessProgram?: string;
+	customEnvVars?: Record<string, string>;
+	sessionSshRemoteConfig?: { enabled?: boolean } | null;
+}
 
 /** Wrap a legacy string list as a discovery result. */
 function asDiscoveryResult(options: string[]): AgentDiscoveryResult {
@@ -73,7 +90,8 @@ const UNAVAILABLE: AgentDiscoveryResult = { status: 'unavailable', options: [] }
 export function useAgentModelEffortOptions(
 	agentId?: string,
 	sshRemoteId?: string,
-	context?: DiscoveryContext
+	context?: DiscoveryContext,
+	agent?: CyberAccessAgentFields | null
 ): AgentModelEffortOptions;
 export function useAgentModelEffortOptions(
 	agentId?: string,
@@ -82,7 +100,8 @@ export function useAgentModelEffortOptions(
 export function useAgentModelEffortOptions(
 	agentId?: string,
 	hostOrContext?: string | DiscoveryContext,
-	contextArg?: DiscoveryContext
+	contextArg?: DiscoveryContext,
+	agent?: CyberAccessAgentFields | null
 ): AgentModelEffortOptions {
 	// The model discovery host, and (Grok only) the selected discovery context.
 	// A Grok context names its own host, so the host argument only steers the
@@ -253,6 +272,27 @@ export function useAgentModelEffortOptions(
 		}
 	}, [agentId, sshRemoteId, scopedContext]);
 
+	const program = isCodexCyberAccessProgram(agent?.cyberAccessProgram)
+		? agent.cyberAccessProgram
+		: null;
+	// Unset still needs the read: config.toml's `daybreak = true` decides then.
+	const codexAccess = useCodexModelAccess(
+		agentId === 'codex' ? agentId : null,
+		agent?.customEnvVars,
+		!!agent?.sessionSshRemoteConfig?.enabled
+	);
+	const offeredModels = useMemo(
+		() =>
+			filterModelsForCyberProgram(
+				result.models,
+				codexAccess?.models,
+				program,
+				undefined,
+				codexAccess?.daybreakDefault ?? false
+			),
+		[result.models, codexAccess, program]
+	);
+
 	// Hide the previous scope synchronously, including the render before the
 	// effect runs. A slow response must never offer another provider's knobs,
 	// or another host's or Grok account's list.
@@ -266,7 +306,7 @@ export function useAgentModelEffortOptions(
 		resultAgent === agentId &&
 		resultHost === sshRemoteId &&
 		resultContext === scopedContext
-		? { ...options, refreshModels, refreshingModels }
+		? { ...options, models: offeredModels, refreshModels, refreshingModels }
 		: {
 				models: [],
 				efforts: [],

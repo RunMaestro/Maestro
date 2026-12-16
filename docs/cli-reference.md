@@ -4562,7 +4562,7 @@ maestro-cli display zoom 125%
 
 ## `maestro-cli display preset [name]`
 
-Get the active typography preset, or reset every font and size to one (default | hacker)
+Get the active typography preset, or reset every font and size to one (default | hacker | maesbro)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

@@ -6,6 +6,7 @@ import type { AdditionalDirectory } from './types';
 import type { CodexTransport } from './codexTransport';
 import type { ConsultChain } from './consultBudget';
 import type { RunOnTarget } from './local-models/run-on';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { GrokSpawnSelectionFingerprint } from './grokSpawnSelection';
 import type { GrokAcpNativeCommandIntent } from './maestro-lib/grok/acp-turn';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
@@ -76,6 +77,8 @@ export interface IpcProcessConfig extends BaseProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); appended as --cyber-access-program. */
+	sessionCyberAccessProgram?: CodexCyberAccessProgram;
 	sessionCustomContextWindow?: number;
 	// The model source this turn launches on in place of the agent's stored
 	// one: a tier's target, set only by a spawn that resolved a tier.

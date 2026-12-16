@@ -676,6 +676,7 @@ async function handleProcessSpawnImpl(
 		sessionCustomEffort: config.sessionCustomEffort,
 		sessionCustomArgs: config.sessionCustomArgs,
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
+		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
 	};
 	const configResolution = applyAgentConfigOverrides(agent, finalArgs, baseOverrideInput);
 	finalArgs = configResolution.args;

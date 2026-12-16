@@ -147,6 +147,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	concertoStagePosition: null,
 	spellCheck: false,
 	userJourneyEnabled: true,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
 	// Consultation budget: peer consults and delegations per user message, whole

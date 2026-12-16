@@ -257,7 +257,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		effortStatus,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, sshRemoteId, discoveryContext);
+	} = useAgentModelEffortOptions(agentId, sshRemoteId, discoveryContext, activeSession);
 	const manualGrokOptions = agentId === 'grok';
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(
 		provider?.tab,

@@ -2023,7 +2023,9 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			requestId: 'req_1',
 			message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
 		});
-		await realFs.writeFile(path.join(projects, 'live.jsonl'), `${line}\n${line}\n`);
+		const livePath = path.join(projects, 'live.jsonl');
+		await realFs.writeFile(livePath, `${line}\n${line}\n`);
+		const liveMtime = (await realFs.stat(livePath)).mtimeMs;
 
 		const cachedEntry = (inputTokens: number, costUsd: number, archived = false) => ({
 			messages: 2,
@@ -2034,8 +2036,8 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			cachedInputTokens: 0,
 			sizeBytes: 1,
 			costUsd,
-			// Newer than the file, so only the version can force the re-parse.
-			fileMtimeMs: Date.now() + 60_000,
+			// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+			fileMtimeMs: liveMtime,
 			archived,
 		});
 		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
@@ -2098,12 +2100,21 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			requestId: 'req_1',
 			message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
 		});
-		await realFs.writeFile(path.join(projects, 'live.jsonl'), `${line}\n`);
+		const livePath = path.join(projects, 'live.jsonl');
+		const donePath = path.join(projects, 'done.jsonl');
+		await realFs.writeFile(livePath, `${line}\n`);
+		const liveMtime = (await realFs.stat(livePath)).mtimeMs;
 		// Already upgraded by the killed run. Its content would parse to $3, so a
 		// re-parse would show up in the total.
-		await realFs.writeFile(path.join(projects, 'done.jsonl'), `${line}\n`);
+		await realFs.writeFile(donePath, `${line}\n`);
+		const doneMtime = (await realFs.stat(donePath)).mtimeMs;
 
-		const cachedEntry = (inputTokens: number, costUsd: number, extra = {}) => ({
+		const cachedEntry = (
+			inputTokens: number,
+			costUsd: number,
+			fileMtimeMs: number,
+			extra = {}
+		) => ({
 			messages: 1,
 			inputTokens,
 			outputTokens: 0,
@@ -2112,7 +2123,8 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			cachedInputTokens: 0,
 			sizeBytes: 1,
 			costUsd,
-			fileMtimeMs: Date.now() + 60_000,
+			// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+			fileMtimeMs,
 			...extra,
 		});
 		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
@@ -2128,11 +2140,11 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			providers: {
 				'claude-code': {
 					sessions: {
-						'-Users-a/live': cachedEntry(2_000_000, 6),
-						'-Users-a/done': cachedEntry(5_000_000, 15, {
+						'-Users-a/live': cachedEntry(2_000_000, 6, liveMtime),
+						'-Users-a/done': cachedEntry(5_000_000, 15, doneMtime, {
 							derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS['claude-code'],
 						}),
-						'-Users-a/gone': cachedEntry(4_000_000, 12, { archived: true }),
+						'-Users-a/gone': cachedEntry(4_000_000, 12, liveMtime, { archived: true }),
 					},
 				},
 				codex: { sessions: {} },

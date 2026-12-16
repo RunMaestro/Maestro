@@ -216,7 +216,7 @@ export class DiscoveryManager {
 			const uniquePeers = new Set(peerRows.map((row) => row.peerId ?? row.endpoint)).size;
 			this.state.sources.tailscale = {
 				status: 'empty',
-				message: `Checked ${uniquePeers} Tailscale ${uniquePeers === 1 ? 'device' : 'devices'} on ports 56036-56039, but none answered as a Maestro host. Keep Maestro open on the host, enable direct Tailscale access in Connect another device, and check that the firewall allows TCP 56036-56039.`,
+				message: `Checked ${uniquePeers} Tailscale ${uniquePeers === 1 ? 'device' : 'devices'} on ports 56036-56039, but none answered as a Maestro host. Keep Maestro open on the host, enable direct Tailscale access in Remote Desktop Access, and check that the firewall allows TCP 56036-56039.`,
 			};
 			this.changed();
 		}
@@ -393,9 +393,11 @@ export class DiscoveryManager {
 					'tailscale',
 					config.tailscalePeers === true
 						? {
-								status:
-									peers.length || advertised.length ? 'ready' : (serviceState?.status ?? 'empty'),
-								message: `Checking ${peers.length} eligible peers on the direct Maestro port; only verified Maestro manifests appear. No Serve, advertising or certificate setup is required.${serviceState ? ' Optional named Services unavailable; direct checks continue.' : ''}`,
+								status: peers.length || advertised.length ? 'ready' : 'empty',
+								message:
+									peers.length || advertised.length
+										? `Checking ${peers.length} eligible peers on the direct Maestro port; only verified Maestro manifests appear. No Serve, advertising or certificate setup is required.${serviceState ? ' Optional named Services unavailable; direct checks continue.' : ''}`
+										: 'No other online Tailscale devices found yet.',
 							}
 						: (serviceState ?? {
 								status: advertised.length ? 'ready' : 'empty',

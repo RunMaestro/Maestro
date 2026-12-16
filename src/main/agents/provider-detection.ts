@@ -18,7 +18,6 @@ import type { AgentDetector } from './detector';
 import { execSshWithTimeout, SSH_MODEL_TIMEOUT_MS } from './model-discovery';
 import { probeRemoteMaestroP } from './probeRemoteMaestroP';
 import { probeRemoteGrokContextWindows } from './probeRemoteGrokContextWindows';
-import { execFileNoThrow } from '../utils/execFile';
 import { requireDependency } from '../utils/ipcHandler';
 import { logger } from '../utils/logger';
 import { buildSshCommand, type RemoteCommandOptions } from '../utils/ssh-command-builder';
@@ -26,6 +25,7 @@ import { getWhichCommand } from '../../shared/platformDetection';
 import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import type { SshRemoteConfig } from '../../shared/types';
+import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 
 const LOG_CONTEXT = '[AgentDetector]';
 
@@ -114,6 +114,40 @@ const SSH_CONNECTION_ERROR_PATTERNS = [
 	'Permission denied',
 ] as const;
 
+/**
+ * Classify one remote `command -v` probe. Only exit 0 (found) or 1 (not found)
+ * means the probe ran to completion; any other exit (255 from ssh itself, 127
+ * when the remote shell is missing, a spawn error code) means the binary was
+ * never checked, so the caller must report a probe error instead of
+ * `not_installed`.
+ *
+ * The error never carries the SSH argv or remote env values: when the command
+ * exits non-zero with empty stderr, `execFileNoThrow` falls back to Node's
+ * `Command failed: ssh ...` message, which echoes the full argv including
+ * `remoteEnv` as `NAME='value'`. Remote stderr from a non-ssh failure is also
+ * left out, because the remote shell may echo the command line it was given.
+ */
+function classifyRemoteBinaryProbe(
+	sshRemote: Pick<SshRemoteConfig, 'name' | 'host'>,
+	result: { exitCode: number | string; stderr: string }
+): { completed: true } | { completed: false; error: string } {
+	const safeStderr = /^Command failed:/i.test(result.stderr.trim()) ? '' : result.stderr;
+	if (safeStderr && SSH_CONNECTION_ERROR_PATTERNS.some((p) => safeStderr.includes(p))) {
+		return { completed: false, error: safeStderr.trim().split('\n')[0] };
+	}
+	if (result.exitCode === 0 || result.exitCode === 1) {
+		return { completed: true };
+	}
+	if (isSshConnectionFailure(result.exitCode)) {
+		return { completed: false, error: describeSshUnreachable(sshRemote, safeStderr) };
+	}
+	const label = sshRemote.name?.trim() || sshRemote.host;
+	return {
+		completed: false,
+		error: `Provider probe on "${label}" failed (exit code ${result.exitCode}).`,
+	};
+}
+
 interface SingleAgentRemoteDetectionResult {
 	agent: Record<string, unknown>;
 	connectionSucceeded: boolean;
@@ -179,14 +213,13 @@ export async function detectSingleAgentRemote(
 			});
 		}
 
-		if (
-			safeStderr &&
-			SSH_CONNECTION_ERROR_PATTERNS.some((pattern) => safeStderr.includes(pattern))
-		) {
-			connectionError = safeStderr.trim().split('\n')[0];
-			logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
-		} else if (result.exitCode === 0 || result.exitCode === 1) {
-			// Exit code 0 = found, 1 = not found (both indicate successful connection)
+		// Exit code 0 = found, 1 = not found (both mean the probe ran). Anything
+		// else, or a connection error in stderr, means the binary was never checked.
+		const probe = classifyRemoteBinaryProbe(sshRemote, result);
+		if (!probe.completed) {
+			connectionError = probe.error;
+			logger.warn(`SSH provider probe failed for ${sshRemote.host}: ${probe.error}`, LOG_CONTEXT);
+		} else {
 			connectionSucceeded = true;
 		}
 
@@ -222,7 +255,15 @@ export async function detectSingleAgentRemote(
 				if (options.detailed || existing?.status !== 'not_installed') {
 					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
 				}
-			} else if (!options.detailed && existing?.status !== 'failed') {
+			} else if (
+				options.detailed ||
+				existing?.status !== 'failed' ||
+				existing.lastError !== connectionError
+			) {
+				// In-band probe failure (a connection error in stderr, or an exit
+				// other than 0/1) without throwing, so the catch below never runs.
+				// Resolve a pending `probing` snapshot to `failed` instead of
+				// leaving the status pill spinning forever.
 				capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
 			}
 		}
@@ -300,20 +341,14 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 			`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`
 		);
 
-		// When a probe exits non-zero with empty stderr, Node's `execFile`
-		// fallback message echoes the full SSH argv (including `remoteEnv`).
-		// Never log or surface that argv echo.
-		const safeStderr = /^Command failed:/i.test(result.stderr)
-			? `SSH detection exited with code ${result.exitCode}`
-			: result.stderr;
-
-		if (
-			safeStderr &&
-			SSH_CONNECTION_ERROR_PATTERNS.some((pattern) => safeStderr.includes(pattern))
-		) {
-			connectionError = safeStderr.trim().split('\n')[0];
-			logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
-		} else if (result.exitCode === 0 || result.exitCode === 1) {
+		// Exit code 0 or 1 means the probe script ran. Anything else, or a
+		// connection error in stderr, means no binary was checked: report a probe
+		// error for every provider instead of marking them not_installed.
+		const probe = classifyRemoteBinaryProbe(sshRemote, result);
+		if (!probe.completed) {
+			connectionError = probe.error;
+			logger.warn(`SSH provider probe failed for ${sshRemote.host}: ${probe.error}`, LOG_CONTEXT);
+		} else {
 			connectionSucceeded = true;
 		}
 
@@ -371,7 +406,7 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 				if (existing?.status !== 'not_installed') {
 					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
 				}
-			} else if (existing?.status !== 'failed') {
+			} else if (existing?.status !== 'failed' || existing.lastError !== connectionError) {
 				capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
 			}
 		}
@@ -572,7 +607,6 @@ export async function refreshProviders(
 	agentDetector.clearCache();
 
 	// Get environment info for debugging
-	const envPath = process.env.PATH || '';
 	const homeDir = process.env.HOME || '';
 
 	// Detect all agents fresh
@@ -581,28 +615,28 @@ export async function refreshProviders(
 	// If a specific agent was requested, return detailed debug info
 	if (agentId) {
 		const agent = agents.find((a) => a.id === agentId);
-		const command = getWhichCommand();
+		const binaryName = agent?.binaryName || agentId;
+		// Report the lookup this detection ran, not a second one: detection
+		// searches the expanded PATH plus login-shell additions, which
+		// process.env.PATH in a packaged app does not hold.
+		const lookup = agentDetector.getLookupAttempt(agentId);
 
-		// Try to find the binary manually to get error info
 		const debugInfo: ProviderRefreshDebugInfo = {
 			agentId,
 			available: agent?.available || false,
 			path: agent?.path || null,
-			binaryName: agent?.binaryName || agentId,
-			envPath,
+			binaryName,
+			envPath: lookup?.searchedPath ?? (process.env.PATH || ''),
 			homeDir,
 			platform: process.platform,
-			whichCommand: command,
+			whichCommand: lookup?.command ?? getWhichCommand(),
 			error: null as string | null,
 		};
 
 		if (!agent?.available) {
-			// Try running which/where to get error output
-			const result = await execFileNoThrow(command, [agent?.binaryName || agentId]);
-			debugInfo.error =
-				result.exitCode !== 0
-					? `${command} ${agent?.binaryName || agentId} failed (exit code ${result.exitCode}): ${result.stderr || 'Binary not found in PATH'}`
-					: null;
+			debugInfo.error = lookup
+				? `${lookup.command} ${binaryName} failed (exit code ${lookup.exitCode}): ${lookup.stderr || 'Binary not found in PATH'}`
+				: `Detection did not reach a ${debugInfo.whichCommand} lookup for ${binaryName}`;
 		}
 
 		logger.info(`Agent refresh debug info for ${agentId}`, LOG_CONTEXT, debugInfo);

@@ -645,6 +645,7 @@ export async function send(
 					consultChain,
 					customModel: autoTurn ? autoTurn.model : sendModel,
 					customEffort: autoTurn ? autoTurn.effort : agent.customEffort,
+					cyberAccessProgram: agent.cyberAccessProgram,
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,

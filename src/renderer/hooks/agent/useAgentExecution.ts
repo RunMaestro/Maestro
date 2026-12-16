@@ -809,6 +809,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// It also made the same playbook run at a different effort depending on
 							// whether it was launched from the app or maestro-cli, which passed it.
 							sessionCustomEffort: options?.effortOverride ?? session.customEffort,
+							sessionCyberAccessProgram: session.cyberAccessProgram,
 							sessionCustomContextWindow: session.customContextWindow,
 							// A tier that names a place (a local source for `low`, the provider
 							// for `high`) launches there, through the model source path. Sent with

@@ -13,7 +13,7 @@ import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-
 import { isCueRunSkipped, type CueRunResult } from '../../../shared/cue/contracts';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import { isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
+import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueDashboardStats } from './CueDashboardStats';
@@ -142,6 +142,8 @@ export function CueDashboard({
 		return ids.size;
 	}, [dashboardPipelines]);
 
+	const isStartFailure = Boolean(leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason));
+
 	if (loading) {
 		return (
 			<div className="text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
@@ -171,20 +173,25 @@ export function CueDashboard({
 				</CueStatusBanner>
 			)}
 
-			{/* Cue is on, but another Maestro process owns the engine. Without this
-			    the dashboard looks identical to a broken one: nothing running, no
-			    reason given. Not an error - this app takes over on its own once the
-			    other one quits, so it reads as a warning. */}
+			{/* Cue is on, but the engine is idle. Without this the dashboard looks
+			    identical to a healthy idle one: nothing running, no reason given.
+			    Another process owning the engine is not an error - this app takes
+			    over on its own once the other one quits - so it reads as a warning.
+			    A database that would not open never clears by itself, so it reads
+			    as an error and promises nothing. */}
 			{leaseBlockedReason && (
 				<CueStatusBanner
 					theme={theme}
-					tone="warning"
+					tone={isStartFailure ? 'error' : 'warning'}
 					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					className="select-text"
 					testId="cue-lease-blocked-notice"
 				>
-					{isUnreadableLeaseReason(leaseBlockedReason)
-						? leaseBlockedReason
-						: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
+					{isStartFailure
+						? `${leaseBlockedReason}.`
+						: isUnreadableLeaseReason(leaseBlockedReason)
+							? leaseBlockedReason
+							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 				</CueStatusBanner>
 			)}
 

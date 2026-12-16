@@ -188,6 +188,7 @@ type SpawnOverrides = Pick<
 	SpawnAgentOptions,
 	| 'customModel'
 	| 'customEffort'
+	| 'cyberAccessProgram'
 	| 'customArgs'
 	| 'customEnvVars'
 	| 'gatewayUrl'
@@ -562,6 +563,7 @@ function resolveAgentOverrides(
 		sessionCustomEffort: overrides.customEffort,
 		sessionCustomArgs: overrides.customArgs,
 		sessionCustomEnvVars: overrides.customEnvVars,
+		sessionCyberAccessProgram: overrides.cyberAccessProgram,
 		readOnlyMode,
 	});
 	const agentCustomEnvVars = agentConfigValues.customEnvVars as Record<string, string> | undefined;
@@ -1841,6 +1843,8 @@ export interface SpawnAgentOptions {
 	customModel?: string;
 	/** Per-session effort/reasoning override (wins over agent-level). */
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Per-session extra CLI args (shell-quote aware, appended after built-in args). */
 	customArgs?: string;
 	/** Per-session env vars merged over agent-level customEnvVars and agent defaults. */
@@ -2083,6 +2087,7 @@ async function spawnAgentOnce(
 		onProcessStarted: options?.onProcessStarted,
 		customModel: options?.customModel,
 		customEffort: options?.customEffort,
+		cyberAccessProgram: options?.cyberAccessProgram,
 		customArgs: options?.customArgs,
 		customEnvVars: options?.customEnvVars,
 		gatewayUrl: options?.gatewayUrl,

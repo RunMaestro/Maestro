@@ -24,6 +24,7 @@
  * @see https://github.com/openai/codex
  */
 
+import { describeCodexModelReroute } from '../../codexCyberAccess';
 import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
@@ -732,8 +733,9 @@ export class CodexOutputParser extends BaseOutputParser {
 			const inputTokens = tokenUsage.input_tokens || 0;
 			const outputTokens = tokenUsage.output_tokens || 0;
 			const cachedInputTokens = tokenUsage.cached_input_tokens || 0;
+			// A subset of `output_tokens` (Codex's `total_tokens` is input plus
+			// output), so it is reported on its own and never added to output.
 			const reasoningOutputTokens = tokenUsage.reasoning_output_tokens || 0;
-			const totalOutputTokens = outputTokens + reasoningOutputTokens;
 
 			// Cache the window the same way `turn_context` does. Without this the
 			// denominator flaps inside a single turn whenever Codex carries
@@ -752,7 +754,7 @@ export class CodexOutputParser extends BaseOutputParser {
 				type: 'usage',
 				usage: {
 					inputTokens,
-					outputTokens: totalOutputTokens,
+					outputTokens,
 					cacheReadTokens: cachedInputTokens,
 					cacheCreationTokens: 0,
 					contextWindow: payload.info.model_context_window || this.contextWindow,
@@ -1085,11 +1087,14 @@ export class CodexOutputParser extends BaseOutputParser {
 					// this notice, so it stays out of the transcript.
 					return { type: 'system', raw: msg };
 				}
+				// A server-side model reroute (e.g. for cyber reasons) arrives the same
+				// way on both transports (the app-server translator writes the exec
+				// line); it gets plain wording so the user knows another model answered.
 				return {
 					type: 'warning',
 					text:
 						typeof item.message === 'string' && item.message.trim()
-							? `Codex warning: ${item.message}`
+							? (describeCodexModelReroute(item.message) ?? `Codex warning: ${item.message}`)
 							: 'Codex warning',
 					raw: msg,
 				};
@@ -1283,14 +1288,13 @@ export class CodexOutputParser extends BaseOutputParser {
 		const inputTokens = usage.input_tokens || 0;
 		const outputTokens = usage.output_tokens || 0;
 		const cachedInputTokens = usage.cached_input_tokens || 0;
+		// `reasoning_output_tokens` is a SUBSET of `output_tokens` (Codex's
+		// `total_tokens` is input plus output), so it is never added to output.
 		const reasoningOutputTokens = usage.reasoning_output_tokens || 0;
-
-		// Total output tokens = output_tokens + reasoning_output_tokens
-		const totalOutputTokens = outputTokens + reasoningOutputTokens;
 
 		return {
 			inputTokens,
-			outputTokens: totalOutputTokens,
+			outputTokens,
 			// Note: For OpenAI/Codex, cached_input_tokens is a SUBSET of input_tokens (already included)
 			// Unlike Claude where cache tokens are separate and need to be added to get total context.
 			// We still report cacheReadTokens for display purposes (shows cache efficiency).

@@ -332,7 +332,6 @@ export function computeClaudeTokenSpeed(contents: readonly string[]): TokenSpeed
 interface CodexUsageLike {
 	input_tokens?: unknown;
 	output_tokens?: unknown;
-	reasoning_output_tokens?: unknown;
 }
 
 /**
@@ -390,7 +389,8 @@ export class CodexTokenSpeedTracker {
 			durationMs: endMs - this.startMs,
 			model: model ?? '',
 			inputTokens: toCount(usage.input_tokens),
-			outputTokens: toCount(usage.output_tokens) + toCount(usage.reasoning_output_tokens),
+			// Codex counts reasoning tokens inside `output_tokens` already.
+			outputTokens: toCount(usage.output_tokens),
 		});
 		this.startMs = null;
 	}

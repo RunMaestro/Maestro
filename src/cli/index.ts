@@ -2754,6 +2754,8 @@ registerSubcommands(
 				'--model <model>':
 					'Model override (e.g., sonnet, opus; "auto" lets the model router pick the tier and effort of each turn)',
 				'--effort <level>': 'Effort/reasoning level override',
+				'--cyber-access-program <program>':
+					'Codex Cyber Access Program every turn requests: default (follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
 				'--context-window <size>': 'Context window size in tokens',
 				'--provider-path <path>': 'Custom provider path',
 				'--codex-transport <transport>':
@@ -2945,6 +2947,8 @@ registerSubcommands(
 				'--model <model>':
 					'Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)',
 				'--effort <level>': 'Effort/reasoning level override (empty string clears)',
+				'--cyber-access-program <program>':
+					'Codex Cyber Access Program every turn requests: default (clears; follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
 				'--context-window <size>': 'Context window size in tokens (0 or "none" clears)',
 				'--token-source <mode>':
 					'Claude token source: api | tui | dynamic (Claude Code agents only)',
@@ -3576,7 +3580,7 @@ registerGroup(
 			displayCmd.displayZoom,
 		],
 		'preset [name]': [
-			'Get the active typography preset, or reset every font and size to one (default | hacker)',
+			'Get the active typography preset, or reset every font and size to one (default | hacker | maesbro)',
 			displayCmd.displayPreset,
 		],
 		'heading [level]': [

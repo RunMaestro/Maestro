@@ -620,7 +620,11 @@ describe('startCodexAppServerTurn', () => {
 		expect(completed.outcome).toBe('completed');
 		expect(completed.sessionId).toBe('thread-1');
 		expect(completed.answerText).toBe('All done.');
-		expect(completed.usage).toMatchObject({ inputTokens: 120, outputTokens: 40 });
+		expect(completed.usage).toMatchObject({
+			inputTokens: 120,
+			outputTokens: 30,
+			reasoningTokens: 10,
+		});
 		expect(
 			events.some((e) => e.type === 'text' && e.isReasoning && e.text?.includes('Checking files'))
 		).toBe(true);

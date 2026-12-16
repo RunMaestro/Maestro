@@ -367,8 +367,9 @@ describe('UsageAccumulator over a resumed Codex process', () => {
 	}
 
 	it('sums a resumed turn to what that turn spent, not the conversation so far', () => {
-		// Turn 1 (an earlier process) spent 12000 in / 550 out. This process makes
-		// two API calls: 13000 in / 120 out, then 13500 in / 60 out.
+		// Turn 1 (an earlier process) spent 12000 in / 400 out. This process makes
+		// two API calls: 13000 in / 90 out, then 13500 in / 60 out (reasoning is part
+		// of output, never added to it).
 		const turn2 = runProcess([
 			tokenCount(
 				{
@@ -401,7 +402,7 @@ describe('UsageAccumulator over a resumed Codex process', () => {
 		]);
 
 		expect(turn2.inputTokens).toBe(26500);
-		expect(turn2.outputTokens).toBe(180);
+		expect(turn2.outputTokens).toBe(150);
 		expect(turn2.cacheReadInputTokens).toBe(25000);
 	});
 });

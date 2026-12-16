@@ -44,6 +44,8 @@ import path from 'path';
 import { existsSync } from 'fs';
 import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
+import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
+import { getLiveModeController } from './live-mode';
 import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
@@ -139,6 +141,8 @@ export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
 	private litePairing = new HostPairingWindow();
+	private startedCloudflareTunnel = false;
+	private pendingTunnelStart: Promise<unknown> | null = null;
 	private getPairingParent: () => BrowserWindow | null = () => null;
 	private buildLitePairingOptions(status: { hostName: string; appVersion: string }) {
 		const isDev = !app.isPackaged;
@@ -153,6 +157,56 @@ export class WebServer {
 			endpoints: () => {
 				const tunnel = tunnelManager.getStatus();
 				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+			tunnelStatus: async (refresh = false) => {
+				if (refresh) clearCloudflaredCache();
+				const installed = await isCloudflaredInstalled();
+				const tunnel = tunnelManager.getStatus();
+				return {
+					installed,
+					running: tunnel.isRunning && !!tunnel.url,
+					...(tunnel.url ? { url: tunnel.url } : {}),
+					...(tunnel.error ? { error: tunnel.error } : {}),
+				};
+			},
+			startTunnel: async () => {
+				const existing = tunnelManager.getStatus();
+				if (existing.isRunning && existing.url) return existing.url;
+				const liveMode = getLiveModeController();
+				if (liveMode?.getStatus().live) {
+					const result = await liveMode.startRemoteControl();
+					if (!result.success) {
+						throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+					}
+					const current = tunnelManager.getStatus();
+					if (!current.isRunning || !current.url) {
+						throw new Error('Cloudflare tunnel started without a public URL.');
+					}
+					return current.url;
+				}
+				if (!this.isRunning) {
+					throw new Error('Existing Maestro server is not running.');
+				}
+				// Claim ownership before awaiting start so stop() cleans up even if shutdown
+				// races startup or tunnelManager enters supervised restart after an initial failure.
+				this.startedCloudflareTunnel = true;
+				const startPromise = tunnelManager.start(this.port);
+				this.pendingTunnelStart = startPromise;
+				try {
+					const result = await startPromise;
+					if (!this.isRunning) {
+						await tunnelManager.stop().catch(() => undefined);
+						throw new Error('Server stopped before Cloudflare tunnel became ready.');
+					}
+					if (!result.success || !result.url) {
+						throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+					}
+					return result.url;
+				} finally {
+					if (this.pendingTunnelStart === startPromise) {
+						this.pendingTunnelStart = null;
+					}
+				}
 			},
 		};
 	}
@@ -1438,7 +1492,24 @@ export class WebServer {
 	}
 
 	async stop(): Promise<void> {
+		const wasRunning = this.isRunning;
+		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
+		this.isRunning = false;
 		await this.litePairing.close();
+		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
+			const pending = this.pendingTunnelStart;
+			this.pendingTunnelStart = null;
+			this.startedCloudflareTunnel = false;
+			if (pending) {
+				await pending.catch(() => undefined);
+			}
+			await tunnelManager.stop().catch((err: unknown) => {
+				logger.warn(
+					`Failed to stop Cloudflare tunnel on server shutdown: ${err instanceof Error ? err.message : String(err)}`,
+					LOG_CONTEXT
+				);
+			});
+		}
 		this.addressWatcher?.stop();
 		this.addressWatcher = null;
 		this.unsubscribeWebUsers?.();
@@ -1449,7 +1520,7 @@ export class WebServer {
 		this.sessionsSnapshotProvider = null;
 		clearSharedCompressedCache();
 		clearStaticRouteCaches();
-		if (!this.isRunning) {
+		if (!wasRunning) {
 			return;
 		}
 

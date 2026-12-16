@@ -20,6 +20,7 @@ For a screenshot example of every option, see [THEMES.md](https://github.com/Run
 - **Tokyo Night** - Soft neon on deep blue
 - **Catppuccin Mocha** - Soothing pastel dark theme
 - **Gruvbox Dark** - Retro groove with warm earth tones
+- **Maesbro** - Warm espresso browns with a copper accent
 
 ### Light Themes
 

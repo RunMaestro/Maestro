@@ -39,12 +39,26 @@ function num(value: unknown): number {
 	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+/** Whether two cumulative usage records report the same totals. */
+function sameUsage(a: CodexUsageRecord, b: CodexUsageRecord): boolean {
+	return (
+		num(a.input_tokens) === num(b.input_tokens) &&
+		num(a.cached_input_tokens) === num(b.cached_input_tokens) &&
+		num(a.output_tokens) === num(b.output_tokens) &&
+		num(a.reasoning_output_tokens) === num(b.reasoning_output_tokens) &&
+		num(a.total_tokens) === num(b.total_tokens)
+	);
+}
+
 /**
  * Accumulates a Codex session's real token totals from its rollout events.
  *
- * Reasoning output is folded into `outputTokens` (it is billed as output), and
- * `cachedTokens` stays a SUBSET of `inputTokens`, matching how Codex reports it.
- * Pricing accounts for that via `CACHE_READ_SUBSET_OF_INPUT` in `modelPricing`.
+ * Reasoning output is already INSIDE `output_tokens` (Codex's own
+ * `blended_total` is non-cached input plus output, with no reasoning term, and
+ * `total_tokens` equals `input_tokens + output_tokens`), so it is never added a
+ * second time. `cachedTokens` stays a SUBSET of `inputTokens`, matching how
+ * Codex reports it. Pricing accounts for that via `CACHE_READ_SUBSET_OF_INPUT`
+ * in `modelPricing`.
  */
 export class CodexTokenCounts {
 	private input = 0;
@@ -58,7 +72,8 @@ export class CodexTokenCounts {
 	addTurn(usage: CodexUsageRecord | null | undefined): void {
 		if (!usage) return;
 		this.input += num(usage.input_tokens);
-		this.output += num(usage.output_tokens) + num(usage.reasoning_output_tokens);
+		// `reasoning_output_tokens` is a subset of `output_tokens`, not an addition.
+		this.output += num(usage.output_tokens);
 		this.cached += num(usage.cached_input_tokens);
 		this.sawAny = true;
 	}
@@ -69,9 +84,21 @@ export class CodexTokenCounts {
 	 * delta since the previous event instead of the whole running total; a total
 	 * that moves BACKWARDS means the session restarted its counter (a resume or a
 	 * fork), so the new value is taken whole rather than clamped to zero.
+	 *
+	 * Codex writes `token_count` again with an unchanged `total_token_usage` when
+	 * only its rate limits change. That repeat still carries the previous turn's
+	 * `last_token_usage`, so it is skipped rather than counted a second time.
 	 */
 	addTokenCountEvent(info: CodexTokenCountInfo | null | undefined): void {
 		if (!info) return;
+
+		if (
+			info.total_token_usage &&
+			this.previousTotal &&
+			sameUsage(info.total_token_usage, this.previousTotal)
+		) {
+			return;
+		}
 
 		if (info.last_token_usage) {
 			this.addTurn(info.last_token_usage);
@@ -89,10 +116,7 @@ export class CodexTokenCounts {
 		const base = restarted ? null : previous;
 
 		this.input += num(total.input_tokens) - num(base?.input_tokens);
-		this.output +=
-			num(total.output_tokens) -
-			num(base?.output_tokens) +
-			(num(total.reasoning_output_tokens) - num(base?.reasoning_output_tokens));
+		this.output += num(total.output_tokens) - num(base?.output_tokens);
 		this.cached += num(total.cached_input_tokens) - num(base?.cached_input_tokens);
 		this.sawAny = true;
 		this.previousTotal = total;
@@ -103,7 +127,7 @@ export class CodexTokenCounts {
 		return this.input;
 	}
 
-	/** Total output tokens, reasoning tokens included. */
+	/** Total output tokens. Codex already counts reasoning tokens inside them. */
 	get outputTokens(): number {
 		return this.output;
 	}

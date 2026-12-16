@@ -40,6 +40,19 @@ class TunnelManager {
 	private backoffMs = INITIAL_BACKOFF_MS;
 	private consecutiveFailures = 0;
 
+	// Bumped by stop(). A start that sees a different value after an await was
+	// stopped while it waited, so it must not spawn or report success.
+	private generation = 0;
+	private establishedListeners = new Set<(url: string) => void>();
+
+	/** Call `listener` with the URL each time a tunnel connects, including supervised reconnects. */
+	onEstablished(listener: (url: string) => void): () => void {
+		this.establishedListeners.add(listener);
+		return () => {
+			this.establishedListeners.delete(listener);
+		};
+	}
+
 	async start(port: number): Promise<TunnelResult> {
 		// Validate port number
 		if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -48,9 +61,13 @@ class TunnelManager {
 
 		// Stop any existing tunnel first (also cancels supervision + timers)
 		await this.stop();
+		const generation = this.generation;
 
 		// Ensure cloudflared is installed and get its path
 		const installed = await isCloudflaredInstalled();
+		if (generation !== this.generation) {
+			return { success: false, error: 'Tunnel start was cancelled' };
+		}
 		if (!installed) {
 			return { success: false, error: 'cloudflared is not installed' };
 		}
@@ -77,6 +94,9 @@ class TunnelManager {
 
 		return new Promise((resolve) => {
 			this.stopping = false;
+			// stop() bumps this. A URL this process prints after a stop (during
+			// the SIGTERM wait) must not count as a connection.
+			const generation = this.generation;
 			logger.info(
 				`Starting cloudflared tunnel for port ${port} using ${cloudflaredBinary}`,
 				'TunnelManager'
@@ -116,7 +136,7 @@ class TunnelManager {
 
 				// Look for the trycloudflare.com URL in accumulated buffer
 				const urlMatch = outputBuffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-				if (urlMatch && !resolved) {
+				if (urlMatch && !resolved && !this.stopping && generation === this.generation) {
 					this.url = urlMatch[0];
 					this.error = null;
 					// A fresh URL means the tunnel established - reset backoff so a
@@ -128,6 +148,7 @@ class TunnelManager {
 					this.process?.stderr?.off('data', handleOutput);
 					this.process?.stdout?.off('data', handleOutput);
 					logger.info(`Tunnel established: ${this.url}`, 'TunnelManager');
+					for (const listener of this.establishedListeners) listener(urlMatch[0]);
 					resolve({ success: true, url: this.url });
 				}
 			};
@@ -228,6 +249,7 @@ class TunnelManager {
 	}
 
 	async stop(): Promise<void> {
+		this.generation++;
 		// Cancel supervision first so the impending exit is treated as intentional.
 		this.supervise = false;
 		this.supervisedPort = null;

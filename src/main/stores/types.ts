@@ -52,6 +52,10 @@ export interface BootstrapSettings {
 	/** Stable identity for this local host, deliberately excluded from synchronized settings. */
 	maestroRemoteInstanceId?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
 }
 
 // ============================================================================
@@ -144,6 +148,8 @@ export interface MaestroSettings {
 	spellCheck: boolean;
 	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.
 	userJourneyEnabled: boolean;
+	// Ask before quitting or closing the main window while agents are working
+	confirmQuitWhileBusy: boolean;
 	// Usage Dashboard provider quota auto-refresh cadence, keyed by provider id
 	// ('claude-code' | 'codex'); value is the interval in ms (0 = off). Read by
 	// the main-process background scheduler (usage-refresh-scheduler.ts).

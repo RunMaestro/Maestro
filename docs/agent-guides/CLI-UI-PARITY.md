@@ -787,6 +787,8 @@ No real host dialog is exercised by the fixture composition tests.
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
 | Next / Previous Agent, Next / Previous Tab, Next / Previous Unread Tab (shortcuts, palette, voice Operator) | `nav agent next`/`previous`, `nav tab next`/`previous`, `nav unread next`/`previous` (each answers where it landed; read: `nav where`) |
 | Unread-only filters: Left Bar agents, tab strip, both | `nav unread-filter <scope> <mode>` (scope `agents`, `tabs`, `both`; mode `on`, `off`, `toggle`) (answers the filter state; read: `nav where --json`) |
+| Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
+| Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
 
 ## Open gaps
 
@@ -892,6 +894,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     does not need a model to turn a request into a command line: it writes the
     command and runs it with `dispatch --shell`. Deleting a card shares its path
     with deleting a chat message, which has no verb either.
+12. **List an agent's Auto Run documents, and the over-cap warning.** The
+    document selector and the Auto Run panel's "Auto Run Folder Too Large"
+    banner (a folder with more than `MAX_AUTO_RUN_DOCUMENTS` documents) have
+    no read verb: `refresh-auto-run` reports only success. The data is behind
+    the `get_auto_run_docs` WS message, which returns the capped list with
+    task counts but not `truncated` / `totalFound`. Closing it means returning
+    those two fields from that message and adding a verb over it
+    (`auto-run docs <agent> --json`).
 
 ### Acappella-specific audit notes
 
@@ -1184,7 +1194,7 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   Existing serialized identity keys and principal values remain supported;
   these UI actions do not migrate or reinterpret prior evidence.
 - **Host LAN and Tailscale access controls** (enable, disable, select a LAN
-  interface, and inspect access state in Connect another device / Manage access).
+  interface, and inspect access state in Remote Desktop Access / Manage access).
   These remain in the protected native host window as a deliberate human-consent
   design choice. Enabling a private listener requires the host owner's review;
   no CLI verbs expose these controls. This is not Live mode: the LIVE pill

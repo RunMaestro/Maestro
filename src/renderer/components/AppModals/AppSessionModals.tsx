@@ -1,6 +1,6 @@
 import { lazy, memo } from 'react';
 import { LazyBoundary } from '../LazyBoundary';
-import type { AdditionalDirectory, ModalSaveOutcome, Theme, Session } from '../../types';
+import type { AdditionalDirectory, AITab, ModalSaveOutcome, Theme, Session } from '../../types';
 
 // Lazy-loaded Session Management Modal Components (never open at cold start)
 const NewInstanceModal = lazy(() =>
@@ -35,6 +35,7 @@ import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import type { PeerGrants } from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /** Shared callback signature for creating a new agent session. */
 export type CreateSessionHandler = (
@@ -74,7 +75,11 @@ export type CreateSessionHandler = (
 	peerGrants?: PeerGrants,
 	/** Group defaults the create form has no control for; stamped onto the new agent. */
 	seedExtras?: GroupDefaultsCreateExtras,
-	harnessControlMode?: HarnessControlMode
+	harnessControlMode?: HarnessControlMode,
+	/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+	permissionMode?: AITab['permissionMode'],
+	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+	cyberAccessProgram?: CodexCyberAccessProgram
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */

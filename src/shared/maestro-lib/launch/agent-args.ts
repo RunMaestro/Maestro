@@ -17,7 +17,12 @@ import { logger } from '../host';
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
 type AgentConfigOverridable = Pick<
 	AgentConfig,
-	'configOptions' | 'defaultEnvVars' | 'readOnlyArgs' | 'resumeArgs' | 'batchModePrefix'
+	| 'configOptions'
+	| 'defaultEnvVars'
+	| 'readOnlyArgs'
+	| 'resumeArgs'
+	| 'batchModePrefix'
+	| 'cyberAccessProgramArgs'
 > &
 	Partial<Pick<AgentConfig, 'id'>>;
 
@@ -222,6 +227,14 @@ export type AgentConfigOverrides = {
 	sessionCustomEffort?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
+	/**
+	 * The agent's Cyber access program (Codex Daybreak), from its typed
+	 * `cyberAccessProgram` field. Emitted through the agent's
+	 * `cyberAccessProgramArgs`; ignored by providers without one. When set, a
+	 * stale `--cyber-access-program` left in custom args is dropped so the CLI
+	 * never sees the flag twice (Codex refuses a repeated flag).
+	 */
+	sessionCyberAccessProgram?: string;
 	/** Optional host-scoped wire menu, checked against the final model flag. */
 	grokEffortMenu?: GrokEffortMenu;
 	/**
@@ -660,16 +673,26 @@ export function applyAgentConfigOverrides(
 			? 'agent'
 			: 'none';
 
+	const cyberArgs =
+		overrides.sessionCyberAccessProgram && agent?.cyberAccessProgramArgs
+			? agent.cyberAccessProgramArgs(overrides.sessionCyberAccessProgram)
+			: [];
+	const cyberFlag = new Set(cyberArgs.length > 0 ? [cyberArgs[0]] : []);
 	const parsedCustomArgs = stripFlags(
-		parseCustomArgs(effectiveCustomArgs, agent?.id === 'grok'),
-		readOnlyPinnedFlags,
-		readOnlyValueTakingFlags
+		stripFlags(
+			parseCustomArgs(effectiveCustomArgs, agent?.id === 'grok'),
+			readOnlyPinnedFlags,
+			readOnlyValueTakingFlags
+		),
+		cyberFlag,
+		cyberFlag
 	);
 	if (parsedCustomArgs.length > 0) {
 		finalArgs = [...finalArgs, ...parsedCustomArgs];
 	} else {
 		customArgsSource = 'none';
 	}
+	finalArgs = [...finalArgs, ...cyberArgs];
 	if (agent?.id === 'grok') {
 		finalArgs = resolveGrokModelEffortArgs(finalArgs, overrides.grokEffortMenu);
 	}

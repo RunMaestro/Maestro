@@ -9,6 +9,7 @@ import { cueStatus } from '../../../cli/commands/cue-status';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import { ExitCode } from '../../../cli/exit-codes';
+import { formatCueStartFailureReason } from '../../../shared/cue/lease-reason';
 
 describe('cueStatus command', () => {
 	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
@@ -43,6 +44,24 @@ describe('cueStatus command', () => {
 		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'Cue engine: blocked (Could not read the Cue engine lease (EBUSY), retrying)'
 		);
+	});
+
+	it('prints failed to start when the database would not open', async () => {
+		const reason = formatCueStartFailureReason(
+			new Error('no such function: maestro_cue_receipt_reader')
+		);
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'cue_status',
+					enabled: false,
+					leaseBlockedReason: reason,
+				}),
+			} as any)
+		);
+
+		await cueStatus({});
+		expect(spies.consoleSpy).toHaveBeenCalledWith(`Cue engine: failed to start. ${reason}.`);
 	});
 
 	it('prints stopped when disabled with no lease block', async () => {

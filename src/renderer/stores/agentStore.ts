@@ -1002,6 +1002,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						effort: turnEffort,
 						runOn: settings.turnRunOnTarget,
 					}),
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// A turn another agent delegated runs in the chain that agent
@@ -1260,6 +1261,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							effort: turnEffort,
 							runOn: settings.turnRunOnTarget,
 						}),
+						sessionCyberAccessProgram: session.cyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						...(item.consultChain ? { consultChain: item.consultChain } : {}),

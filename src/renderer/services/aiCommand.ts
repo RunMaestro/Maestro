@@ -131,6 +131,7 @@ export async function requestAiCommand(options: {
 			customEnvVars: providerSession.customEnvVars,
 			customModel: turnModel,
 			customEffort: turnEffort,
+			cyberAccessProgram: providerSession.cyberAccessProgram,
 			claudeTokenSource: getClaudeTokenSourceFields(providerSession),
 			recentCommands,
 		});
