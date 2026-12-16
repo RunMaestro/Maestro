@@ -69,6 +69,7 @@ import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
+import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
 import { runRemoteDraftCommand } from '../../services/draftMessages';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
@@ -2357,6 +2358,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc?.sendRemoteAutoRunProgrammeCommandResponse,
 				(request) => runRemoteAutoRunProgrammeCommand(request),
 				logRpcFailure('Programme command failed')
+			),
+			bindRemoteRpc(
+				proc?.onRemoteAchievementCardCommand,
+				proc?.sendRemoteAchievementCardCommandResponse,
+				(request) => runRemoteAchievementCardCommand(request),
+				logRpcFailure('Achievement card command failed')
 			),
 			bindRemoteRpc(
 				proc?.onRemoteSetSetting,

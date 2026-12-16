@@ -2,10 +2,11 @@
  * QuitWhenIdleIndicator.tsx
  *
  * Small pill shown while "Quit when idle" or "Restart when idle" is armed.
- * Reassures the user what Maestro will do once allowed, and gives them a
- * Cancel button to back out. Renders in normal flow at the top of the input
- * area, above the thinking pill, so the two stack without overlap. Renders
- * nothing when neither is armed.
+ * Reassures the user what Maestro will do once allowed (including whether
+ * Auto Runs will be saved and resumed), and gives them a Cancel button to
+ * back out. Renders in normal flow at the top of the input area, above the
+ * thinking pill, so the two stack without overlap. Renders nothing when
+ * neither is armed.
  */
 
 import { Hourglass, X } from 'lucide-react';
@@ -20,18 +21,26 @@ interface QuitWhenIdleIndicatorProps {
 export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JSX.Element | null {
 	const quitArmed = useQuitWhenIdleStore((s) => s.armed);
 	const cancelQuit = useQuitWhenIdleStore((s) => s.cancel);
+	const resumeAutoRuns = useQuitWhenIdleStore((s) => s.resumeAutoRuns);
 	const restartMode = useRestartPendingStore((s) => s.mode);
 	const restartDownloadKind = useRestartPendingStore((s) => s.downloadKind);
 	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
 	let label: string;
+	let hint: string;
 	let cancelTitle: string;
 	let onCancel: () => void;
 	let cancelDisabled = false;
 
 	if (quitArmed) {
-		label = 'Quitting When All Operations Finish';
+		// With "Resume Auto Runs" chosen, the quit waits only for the other work.
+		label = resumeAutoRuns
+			? 'Quitting When Interactive Work Finishes'
+			: 'Quitting When All Operations Finish';
+		hint = resumeAutoRuns
+			? `${label}. Auto Runs are saved and resume on the next launch.`
+			: `${label}, Auto Runs included.`;
 		cancelTitle = 'Cancel quit';
 		onCancel = cancelQuit;
 	} else if (restartMode === 'update') {
@@ -39,11 +48,13 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 			restartDownloadKind === 'rollback'
 				? 'Restarting When All Operations Finish'
 				: 'Restarting When Idle to Update';
+		hint = label;
 		cancelTitle = 'Cancel restart';
 		onCancel = cancelRestart;
 		cancelDisabled = restartCommitted;
 	} else if (restartMode === 'relaunch') {
 		label = 'Restarting Maestro When Idle';
+		hint = label;
 		cancelTitle = 'Cancel restart';
 		onCancel = cancelRestart;
 		cancelDisabled = restartCommitted;
@@ -72,7 +83,7 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 				<span
 					className="text-xs font-medium truncate min-w-0"
 					style={{ color: theme.colors.textMain }}
-					title={label}
+					title={hint}
 				>
 					{label}
 				</span>

@@ -367,6 +367,9 @@ export const MODAL_PRIORITIES = {
 	/** About/info modal */
 	ABOUT: 600,
 
+	/** Achievement share card preview, hung over About (which opens it) */
+	ACHIEVEMENT_SHARE_PREVIEW: 601,
+
 	/** Update check modal */
 	UPDATE_CHECK: 610,
 
