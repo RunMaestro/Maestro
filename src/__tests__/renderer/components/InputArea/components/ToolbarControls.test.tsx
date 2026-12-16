@@ -72,6 +72,24 @@ describe('ToolbarControls', () => {
 		expect(screen.getByText('~/project/src')).toBeInTheDocument();
 	});
 
+	it('keeps the AI controls from shrinking so the toggles wrap instead of overlapping', () => {
+		// As `flex-1 min-w-0` this group collapsed in a ~490px main panel and the
+		// model and effort pills painted under History and Full Access.
+		renderToolbar();
+		const group = screen.getByTestId('toolbar-primary-group');
+		expect(group).toHaveClass('shrink-0', 'grow');
+		expect(group).not.toHaveClass('min-w-0');
+		expect(group.parentElement).toHaveClass('flex-wrap');
+	});
+
+	it('lets the terminal path keep shrinking so it can truncate', () => {
+		renderToolbar({
+			session: createInputAreaSession({ inputMode: 'terminal', shellCwd: '/Users/test/project' }),
+			isTerminalMode: true,
+		});
+		expect(screen.getByTestId('toolbar-primary-group')).toHaveClass('min-w-0', 'flex-1');
+	});
+
 	it('opens prompt composer and triggers file input lookup', () => {
 		const onOpenPromptComposer = vi.fn();
 		const click = vi.fn();

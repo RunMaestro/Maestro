@@ -359,7 +359,17 @@ export const ToolbarControls = memo(function ToolbarControls({
 
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			<div className="flex min-w-0 flex-1 gap-1 items-center">
+			{/* The AI-mode group holds fixed-size controls, so it must not shrink:
+			    as `flex-1 min-w-0` it gave up its width instead of letting the
+			    toggle group wrap, and at a ~490px main panel (a tablet with both
+			    side panels open) the model and effort pills painted under History
+			    and Full Access. Unshrinkable, the row wraps the toggles onto a
+			    second line. The terminal group is one truncating path, so it
+			    keeps shrinking. */}
+			<div
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'grow shrink-0'}`}
+				data-testid="toolbar-primary-group"
+			>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
