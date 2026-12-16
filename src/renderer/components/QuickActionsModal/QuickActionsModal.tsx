@@ -387,6 +387,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
 	const isLifecycleOwner = useIsLifecycleOwner();
 	const restartMode = useRestartPendingStore((s) => s.mode);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const quickChatHotkey =
 		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
 	const promptLinksEnabled = useSettingsStore((s) =>
@@ -916,7 +917,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setLogViewerOpen,
 				setProcessMonitorOpen,
 				setUpdateCheckModalOpen,
-				restartPending: Boolean(restartMode),
+				restartMode,
+				restartCommitted,
 				onToggleRestartWhenIdle:
 					!isWebDesktop() && isLifecycleOwner
 						? () => toggleRelaunchWhenIdle(notifyToast)
@@ -1532,6 +1534,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		shortcuts,
 		tabShortcuts,
 		restartMode,
+		restartCommitted,
 		isLifecycleOwner,
 	]);
 

@@ -147,6 +147,7 @@ export type DeferredRestartResult =
 	| { ok: false; stage: 'cancelled' }
 	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision }
 	| { ok: false; stage: 'save'; error: unknown }
+	| { ok: false; stage: 'flush'; error: unknown }
 	| { ok: false; stage: 'relaunch'; message: string };
 
 export interface DeferredRestartOptions {
@@ -236,7 +237,7 @@ export async function performDeferredRestart(
 		logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
 			error: String(flush.error),
 		});
-		return { ok: false, stage: 'save', error: flush.error };
+		return { ok: false, stage: 'flush', error: flush.error };
 	}
 
 	if (options?.isCancelled?.()) {

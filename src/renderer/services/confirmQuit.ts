@@ -53,7 +53,7 @@ export async function flushSessionsBeforeQuit(): Promise<FlushSessionsResult> {
 		logger.error('[Quit] Could not save sessions before quitting', undefined, {
 			error: String(error),
 		});
-		captureException(error, { extra: { context: 'saveSessionsAndConfirmQuit' } });
+		captureException(error, { extra: { context: 'flushSessionsBeforeQuit' } });
 		return { ok: false, error };
 	} finally {
 		clearTimeout(giveUp);

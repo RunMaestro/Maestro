@@ -394,7 +394,7 @@ describe('performDeferredRestart (relaunch)', () => {
 			resumeSessionIds: ['agent-a'],
 		});
 
-		expect(result).toMatchObject({ ok: false, stage: 'save' });
+		expect(result).toMatchObject({ ok: false, stage: 'flush' });
 		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
 		expect(clearRestartResume).toHaveBeenCalledTimes(1);
 		expect(relaunch).not.toHaveBeenCalled();

@@ -51,6 +51,14 @@ export function useRestartWhenIdle(): void {
 
 	const evaluatingRef = useRef(false);
 	const restartingRef = useRef(false);
+	const unmountedRef = useRef(false);
+
+	useEffect(() => {
+		unmountedRef.current = false;
+		return () => {
+			unmountedRef.current = true;
+		};
+	}, []);
 
 	useEffect(() => {
 		if (!mode) {
@@ -67,15 +75,15 @@ export function useRestartWhenIdle(): void {
 			const { mode: activeMode, requestId: startRequestId } = useRestartPendingStore.getState();
 			if (!activeMode) return;
 
-			const isCancelled = () =>
-				disposed ||
+			const isRestartCancelled = () =>
+				unmountedRef.current ||
 				useRestartPendingStore.getState().requestId !== startRequestId ||
 				!useRestartPendingStore.getState().mode;
 
 			evaluatingRef.current = true;
 			try {
 				const decision = await evaluateAutoUpdateRestart(undefined, { allowAutoRunResume });
-				if (isCancelled()) return;
+				if (disposed || isRestartCancelled()) return;
 				if (decision.action === 'wait') {
 					logger.debug('[RestartWhenIdle] Waiting to restart', undefined, decision);
 					return;
@@ -83,7 +91,7 @@ export function useRestartWhenIdle(): void {
 				restartingRef.current = true;
 				const result = await performDeferredRestart(activeMode, decision, {
 					allowAutoRunResume,
-					isCancelled,
+					isCancelled: isRestartCancelled,
 					onCommit: markCommitted,
 				});
 				if (result.ok) {
@@ -102,7 +110,9 @@ export function useRestartWhenIdle(): void {
 					message:
 						result.stage === 'save'
 							? `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`
-							: result.message,
+							: result.stage === 'flush'
+								? `Could not save sessions before restarting: ${ipcErrorMessage(result.error)}`
+								: result.message,
 					dismissible: true,
 				});
 			} catch (error) {

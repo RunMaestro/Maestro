@@ -29,7 +29,8 @@ interface BuildSupportCommandsArgs {
 	setLogViewerOpen: (open: boolean) => void;
 	setProcessMonitorOpen: (open: boolean) => void;
 	setUpdateCheckModalOpen?: (open: boolean) => void;
-	restartPending?: boolean;
+	restartMode?: 'update' | 'relaunch' | null;
+	restartCommitted?: boolean;
 	onToggleRestartWhenIdle?: () => void;
 	setDebugPackageModalOpen?: (open: boolean) => void;
 	startTour?: () => void;
@@ -62,7 +63,8 @@ export function buildSupportCommands({
 	setLogViewerOpen,
 	setProcessMonitorOpen,
 	setUpdateCheckModalOpen,
-	restartPending,
+	restartMode,
+	restartCommitted,
 	onToggleRestartWhenIdle,
 	setDebugPackageModalOpen,
 	startTour,
@@ -294,13 +296,17 @@ export function buildSupportCommands({
 		});
 	}
 
-	if (onToggleRestartWhenIdle) {
+	if (onToggleRestartWhenIdle && !restartCommitted) {
+		const isPending = Boolean(restartMode);
 		commands.push({
 			id: 'restartWhenIdle',
-			label: restartPending ? 'Cancel Pending Restart' : 'Restart Maestro When Idle',
-			subtext: restartPending
-				? 'Cancel the scheduled restart into the installed build'
-				: 'Relaunch into the installed build when safe; long Auto Runs resume',
+			label: isPending ? 'Cancel Pending Restart' : 'Restart Maestro When Idle',
+			subtext:
+				restartMode === 'update'
+					? 'Cancel the scheduled restart to install the downloaded update'
+					: restartMode === 'relaunch'
+						? 'Cancel the scheduled restart into the installed build'
+						: 'Relaunch into the installed build when safe; long Auto Runs resume',
 			action: () => {
 				onToggleRestartWhenIdle();
 				setQuickActionOpen(false);

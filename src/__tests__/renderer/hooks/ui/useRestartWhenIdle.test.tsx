@@ -299,4 +299,51 @@ describe('useRestartWhenIdle', () => {
 		rerender();
 		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
 	});
+
+	it('shows distinct error toasts for Auto Run save failure and session flush failure', async () => {
+		trackAutoRunLaunch('a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { a: taskRun(10, 100) } });
+		useSettingsStore.setState({ autoInstallUpdatesMaxWaitHours: 1 });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockRejectedValue(
+			new Error('autorun write failed')
+		);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(useNotificationStore.getState().toasts).toHaveLength(1));
+		expect(useNotificationStore.getState().toasts[0].message).toContain(
+			'Could not save Auto Run progress: autorun write failed'
+		);
+
+		useNotificationStore.setState({ toasts: [] });
+		useBatchStore.setState({ batchRunStates: {} });
+		registerSessionPersistenceFlush(async () => false);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		await waitFor(() => expect(useNotificationStore.getState().toasts).toHaveLength(1));
+		expect(useNotificationStore.getState().toasts[0].message).toContain(
+			'Could not save sessions before restarting:'
+		);
+	});
+
+	it('does not abort an in-flight restart when maxWaitHours or activity signals change during flush', async () => {
+		let resolveFlush!: (ok: boolean) => void;
+		registerSessionPersistenceFlush(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFlush = resolve;
+				})
+		);
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(resolveFlush).toBeDefined());
+
+		act(() => {
+			useSettingsStore.setState({ autoInstallUpdatesMaxWaitHours: 2 });
+			resolveFlush(true);
+		});
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+		expect(cancelQuitSave).not.toHaveBeenCalled();
+	});
 });
