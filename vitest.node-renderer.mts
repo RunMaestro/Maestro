@@ -90,6 +90,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/tabs/internal/useUnifiedTabHandlers.test.ts',
 	'src/__tests__/renderer/hooks/tabs/useSnoozeScheduler.test.ts',
 	'src/__tests__/renderer/hooks/ui/useDrawerSwipes.test.ts',
+	'src/__tests__/renderer/hooks/ui/useSwipeNavigation.test.ts',
 	'src/__tests__/renderer/hooks/unreadModeParity.test.ts',
 	'src/__tests__/renderer/hooks/useAgentConfiguration.test.ts',
 	'src/__tests__/renderer/hooks/useAgentErrorRecovery.test.ts',
