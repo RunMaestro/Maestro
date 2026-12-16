@@ -809,6 +809,7 @@ describe('useBatchProcessor hook', () => {
 					kind: 'spec-driven',
 					// A run that never crossed a quit carries nothing.
 					carriedElapsedMs: 0,
+					failed: false,
 				})
 			);
 		});
@@ -2307,6 +2308,10 @@ describe('useBatchProcessor hook', () => {
 			expect(result.current.getBatchState('test-session-id').isRunning).toBe(false);
 			// Only one spawn attempt - didn't retry after abort
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			// Ended from an agent error pause: stopped for the toast, failed for Cue.
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ wasStopped: true, failed: true, documents: ['tasks'] })
+			);
 		});
 
 		it('should await error resolution when processTask throws on last task and resume re-reads document', async () => {

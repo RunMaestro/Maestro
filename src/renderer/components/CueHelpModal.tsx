@@ -425,6 +425,29 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 					</div>
 					<div>
 						<p>
+							<strong style={{ color: theme.colors.textMain }}>Auto Run Completed</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires once when an agent&apos;s Auto Run ends, whether it completed, was stopped, or
+							failed. Requires{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session
+							</code>{' '}
+							(the agent whose Auto Run to wait for). Use it to have another agent review a
+							playbook&apos;s work.
+						</p>
+					</div>
+					<div>
+						<p>
 							<strong style={{ color: theme.colors.textMain }}>Task Pending</strong>{' '}
 							<code
 								className="px-1 rounded text-xs"
@@ -898,6 +921,21 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_FROM_AGENT}}'}</code> -
 							Triggering upstream agent ID - sourceSessionId (agent.completed) or sourceAgentId
 							(cli.trigger)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_STATUS}}'}</code> - How
+							the Auto Run ended: completed, stopped, or failed (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_DOCS}}'}</code> -
+							Documents the Auto Run was given, comma-separated (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>
+								{'{{CUE_AUTORUN_COMPLETED_TASKS}}'}
+							</code>{' '}
+							/ <code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_TOTAL_TASKS}}'}</code>{' '}
+							- Tasks the Auto Run completed, and its total (autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_TASK_FILE}}'}</code> - File path

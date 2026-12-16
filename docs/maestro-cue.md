@@ -338,7 +338,7 @@ Cue is configured via a `.maestro/cue.yaml` file placed inside the `.maestro/` d
 
 ## Event Types
 
-Cue supports fourteen event types that trigger subscriptions:
+Cue supports fifteen event types that trigger subscriptions:
 
 | Event Type            | Trigger                                  | Key Fields                        |
 | --------------------- | ---------------------------------------- | --------------------------------- |
@@ -348,6 +348,7 @@ Cue supports fourteen event types that trigger subscriptions:
 | `time.once`           | One moment, then the task deletes itself | `fire_at`                         |
 | `file.changed`        | File created, modified, or deleted       | `watch` (glob pattern)            |
 | `agent.completed`     | Another agent finishes a task            | `source_session`                  |
+| `autorun.completed`   | An agent's Auto Run ends                 | `source_session`                  |
 | `task.pending`        | Unchecked markdown tasks found           | `watch` (glob pattern)            |
 | `github.pull_request` | New PR opened on GitHub                  | `repo` (optional)                 |
 | `github.issue`        | New issue opened on GitHub               | `repo` (optional)                 |

@@ -52,7 +52,7 @@ subscriptions:
     grace_minutes: number # Optional for time.once. Missed-fire window in minutes (default 360)
     self_destruct_on_failure: boolean # Optional for time.once. Remove sub on failed/timeout (default true)
     watch: string # Required for file.changed, task.pending (glob pattern)
-    source_session: string | list # Required for agent.completed (display name or list of names)
+    source_session: string | list # Required for agent.completed and autorun.completed (display name or list of names)
     source_session_ids: string | list # Optional companion to source_session - agent UUID(s). Preferred at runtime; survives renames
     source_sub: string | list # Optional. Upstream subscription name(s) - required when action is "command". Aligns positionally with source_session arrays
     fan_out: list # Optional. Target agent display names for fan-out
@@ -526,7 +526,7 @@ The engine validates your YAML on every load. Common validation errors:
 | `"fire_at" is required`                     | `time.once` events need an ISO-8601 timestamp with timezone offset (use `maestro-cli cue schedule`) |
 | `"fire_at" must include a timezone offset`  | `time.once` `fire_at` must end with `Z`, `±HH:MM`, or `±HHMM`                                       |
 | `"watch" is required`                       | `file.changed` and `task.pending` events need a glob pattern                                        |
-| `"source_session" is required`              | `agent.completed` events need the name of the source agent                                          |
+| `"source_session" is required`              | `agent.completed` and `autorun.completed` events need the name of the source agent                  |
 | `"max_concurrent" must be between 1 and 16` | Keep concurrent runs within the allowed range                                                       |
 | `"max_concurrent_commands" must be 0-10`    | Use an integer from 1 to 10, or `0` / remove the key to share `max_concurrent`                      |
 | `"queue_size" must be between 0 and 5000`   | Keep queue size within the allowed range                                                            |

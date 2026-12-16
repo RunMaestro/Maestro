@@ -86,6 +86,13 @@ export interface BatchCompleteInfo {
 	totalCostUsd: number;
 	/** Number of documents processed */
 	documentsProcessed: number;
+	/** Folder-relative names of the documents the run was given. Absent or empty for a goal run. */
+	documents?: string[];
+	/**
+	 * True when the run was ended while paused on an agent error (which also
+	 * sets `wasStopped`). Cue reports such a run as `failed` rather than `stopped`.
+	 */
+	failed?: boolean;
 	/** Which engine ran it. Undefined is treated as spec-driven downstream. */
 	kind?: AutoRunKind;
 	/** Full final batch result suitable for downstream handoffs. */

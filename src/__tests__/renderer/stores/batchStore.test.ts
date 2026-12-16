@@ -16,6 +16,7 @@ import {
 	getBatchState,
 	selectHasAnyActiveBatch,
 	selectActiveBatchSessionIds,
+	isAutoRunPausedOnAgentError,
 } from '../../../renderer/stores/batchStore';
 import type { TaskCountEntry } from '../../../renderer/stores/batchStore';
 import type { AutoRunTreeNode } from '../../../renderer/hooks/batch/useAutoRunHandlers';
@@ -978,6 +979,36 @@ describe('batchStore', () => {
 			expect(state.errorPaused).toBe(false);
 			expect(state.errorDocumentIndex).toBeUndefined();
 			expect(state.errorTaskDescription).toBeUndefined();
+		});
+	});
+
+	describe('isAutoRunPausedOnAgentError', () => {
+		const pauseOn = (type: string) => {
+			useBatchStore.getState().dispatchBatch({
+				type: 'START_BATCH',
+				sessionId: 'sess-1',
+				payload: createStartBatchPayload(),
+			});
+			useBatchStore.getState().dispatchBatch({ type: 'SET_RUNNING', sessionId: 'sess-1' });
+			useBatchStore.getState().dispatchBatch({
+				type: 'SET_ERROR',
+				sessionId: 'sess-1',
+				payload: { error: { message: 'x', type } as any, documentIndex: 0 },
+			});
+		};
+
+		it('is true while paused on an agent error, and false once the run is stopping', () => {
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+			pauseOn('agent_crashed');
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(true);
+
+			useBatchStore.getState().dispatchBatch({ type: 'SET_STOPPING', sessionId: 'sess-1' });
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+		});
+
+		it('does not count a HITL gate, which pauses through the same state', () => {
+			pauseOn('hitl_gate');
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
 		});
 	});
 

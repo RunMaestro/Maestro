@@ -550,6 +550,9 @@ export function useGoalRunner({
 			const history: GoalIterationRecord[] = [];
 			let exitReason: GoalExitReason = 'stopped-by-user';
 			let exitDetail = 'Stopped by user.';
+			// Set when the run is ended from a pause on a limit error. Cue's
+			// `autorun.completed` reports such a run as `failed`, not `stopped`.
+			let endedOnAgentError = false;
 
 			// Main goal loop. A finite maxIterations is enforced by the evaluator; an
 			// infinite (null) run relies on completion/deadlock/stall to stop, with the
@@ -711,6 +714,7 @@ export function useGoalRunner({
 						if (action === 'abort' || action === 'skip-document') {
 							exitReason = 'stopped-by-user';
 							exitDetail = 'Stopped by user.';
+							endedOnAgentError = true;
 							// The notes this iteration took get an answer, not "working on it".
 							recordSteeringResponse(sessionId, steeringNotes, {
 								summary: `Iteration ${iteration} stopped before it finished`,
@@ -1102,6 +1106,8 @@ export function useGoalRunner({
 					outputTokens: totalOutputTokens,
 					totalCostUsd: totalCost,
 					documentsProcessed: 0,
+					documents: [],
+					failed: endedOnAgentError,
 					kind: 'goal-driven',
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),

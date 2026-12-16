@@ -11,7 +11,11 @@ import type {
 import { gitService } from '../../../services/git';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
-import { useBatchStore, isMirroredBatchRun } from '../../../stores/batchStore';
+import {
+	useBatchStore,
+	isAutoRunPausedOnAgentError,
+	isMirroredBatchRun,
+} from '../../../stores/batchStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { countUnfinishedTasks, findPendingHitlGate, uncheckAllTasks } from '../batchUtils';
@@ -707,6 +711,7 @@ export function useBatchRunner({
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => documents.length,
 				getProgramme: () => programmeLedger.toRecord(),
+				getDocuments: () => documents.map((d) => d.filename),
 				kind: 'spec-driven',
 			};
 
@@ -739,6 +744,11 @@ export function useBatchRunner({
 			// iterations. Mirrors the CLI batch processor so desktop Auto Run honors
 			// the same agent-driven early-exit contract. (#231)
 			let haltRequest: { document: string; reason: string } | null = null;
+
+			// Set when the run is ended from a pause on an agent error (Abort, Stop or
+			// Kill while the error stands). It still counts as stopped everywhere
+			// else; Cue's `autorun.completed` reports it as `failed`.
+			let endedOnAgentError = false;
 
 			// Track the line of the currently-active HITL gate (null when none).
 			// Used to (a) dedupe the sticky toast on Resume-without-tick -
@@ -941,11 +951,13 @@ export function useBatchRunner({
 						// Pause processing until the user resolves the error state
 						const errorResolution = errorResolutionRefs.current[sessionId];
 						if (errorResolution) {
+							const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 							const action = await errorResolution.promise;
 							delete errorResolutionRefs.current[sessionId];
 
 							if (action === 'abort') {
 								stopRequestedRefs.current[sessionId] = true;
+								endedOnAgentError = pausedOnAgentError;
 								break;
 							}
 
@@ -1525,11 +1537,13 @@ export function useBatchRunner({
 							// but processTask threw before the next loop iteration could check for it.
 							const postTaskErrorResolution = errorResolutionRefs.current[sessionId];
 							if (postTaskErrorResolution) {
+								const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 								const action = await postTaskErrorResolution.promise;
 								delete errorResolutionRefs.current[sessionId];
 
 								if (action === 'abort') {
 									stopRequestedRefs.current[sessionId] = true;
+									endedOnAgentError = pausedOnAgentError;
 									break;
 								}
 
@@ -2007,6 +2021,8 @@ export function useBatchRunner({
 					outputTokens: finalTotals.totalOutputTokens,
 					totalCostUsd: finalTotals.totalCost,
 					documentsProcessed: documents.length,
+					documents: documents.map((d) => d.filename),
+					failed: endedOnAgentError,
 					kind: 'spec-driven',
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),

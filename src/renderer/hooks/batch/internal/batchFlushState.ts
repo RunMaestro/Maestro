@@ -26,6 +26,8 @@ export interface AutoRunFlushState {
 	getDocumentsProcessed: () => number;
 	/** The run's acts so far, so a force-killed run still gets its programme. */
 	getProgramme?: () => AutoRunProgrammeRecord | undefined;
+	/** Folder-relative names of the run's documents. Absent for a goal run. */
+	getDocuments?: () => string[];
 	/** Which engine registered this run, so a force-kill reports the same kind. */
 	kind?: AutoRunKind;
 }

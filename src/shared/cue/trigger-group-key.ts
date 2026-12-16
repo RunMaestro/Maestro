@@ -45,6 +45,13 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		// shares one instant and correctly stays a single visual trigger.
 		fire_at: sub.fire_at ?? null,
 		watch: sub.watch ?? null,
+		// `autorun.completed` triggers differ by the agent they wait on. Scoped to
+		// that event: on `agent.completed` the source is a chain edge, not trigger
+		// config, and must not change which subs share a visual trigger.
+		autorun_source:
+			sub.event === 'autorun.completed'
+				? { names: sub.source_session ?? null, ids: sub.source_session_ids ?? null }
+				: null,
 		repo: sub.repo ?? null,
 		poll_minutes: sub.poll_minutes ?? null,
 		gh_state: sub.gh_state ?? null,

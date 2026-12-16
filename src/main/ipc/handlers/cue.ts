@@ -26,9 +26,11 @@ import type { RenamePipelineResult } from '../../cue/cue-pipeline-rename';
 import type { SetCuePipelinesEnabledResult } from '../../cue/cue-pipeline-suspend';
 import { captureException } from '../../utils/sentry';
 import {
+	isEncoreFeatureEnabled,
 	requireEncoreFeature,
 	type EncoreSettingsReader,
 } from '../../../shared/encoreFeatureDefaults';
+import { parseCueAutoRunCompletion } from '../../../shared/cue/contracts';
 import type { CueEngine } from '../../cue/cue-engine';
 import type {
 	CueGraphSession,
@@ -300,6 +302,24 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					options.prompt,
 					options.sourceAgentId
 				);
+			}
+		)
+	);
+
+	// An agent's Auto Run ended (fires `autorun.completed` subscriptions). Every
+	// Auto Run reports here whether or not Cue is on, so a switched-off or absent
+	// engine answers 0 instead of throwing. Returns how many subscriptions fired.
+	ipcMain.handle(
+		'cue:notifyAutoRunCompleted',
+		withIpcErrorLogging(
+			handlerOpts('notifyAutoRunCompleted'),
+			async (report: unknown): Promise<number> => {
+				if (!isEncoreFeatureEnabled(deps.settingsStore, 'maestroCue')) return 0;
+				const completion = parseCueAutoRunCompletion(report);
+				if (!completion) {
+					throw new Error('cue:notifyAutoRunCompleted: malformed Auto Run completion');
+				}
+				return getCueEngine()?.notifyAutoRunCompleted(completion) ?? 0;
 			}
 		)
 	);

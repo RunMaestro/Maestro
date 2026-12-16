@@ -15,6 +15,7 @@ import {
 	type CueConfig,
 	type CueSubscription,
 } from './cue-types';
+import type { CueAutoRunCompletion } from '../../shared/cue/contracts';
 
 /**
  * Per-session view exposed to the completion service. `ownershipWarning` is
@@ -51,6 +52,11 @@ export interface CueCompletionServiceDeps {
 export interface CueCompletionService {
 	hasCompletionSubscribers(sessionId: string): boolean;
 	notifyAgentCompleted(sessionId: string, completionData?: AgentCompletionData): void;
+	/**
+	 * An agent's Auto Run ended. Fires every enabled `autorun.completed`
+	 * subscription that names the agent; returns how many it dispatched.
+	 */
+	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number;
 }
 
 /** The sources an `agent.completed` subscription waits on; more than one makes it a fan-in. */
@@ -60,6 +66,27 @@ export function getMatchingSources(sub: CueSubscription): string[] {
 		: sub.source_session
 			? [sub.source_session]
 			: [];
+}
+
+function asList(value: string | string[] | undefined): string[] {
+	return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+/**
+ * Whether an `autorun.completed` subscription names the agent whose Auto Run
+ * ended: by stable id in `source_session_ids`, or by name or id in
+ * `source_session` (the same two spellings `agent.completed` takes there).
+ * Any one listed agent is enough; there is no fan-in wait across several.
+ */
+export function matchesAutoRunSource(
+	sub: CueSubscription,
+	sessionId: string,
+	sessionName: string
+): boolean {
+	return (
+		asList(sub.source_session_ids).includes(sessionId) ||
+		asList(sub.source_session).some((src) => src === sessionId || src === sessionName)
+	);
 }
 
 /**
@@ -264,6 +291,57 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 					);
 				}
 			}
+		},
+
+		notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
+			if (!deps.enabled()) return 0;
+
+			const { sessionId } = completion;
+			const sessionName =
+				deps.getSessions().find((session) => session.id === sessionId)?.name ?? sessionId;
+
+			let dispatched = 0;
+			for (const [ownerSessionId, view] of deps.getSessionConfigs()) {
+				for (const sub of view.config.subscriptions) {
+					if (sub.event !== 'autorun.completed' || sub.enabled === false) continue;
+					if (sub.agent_id && sub.agent_id !== ownerSessionId) continue;
+					// Same ownership gate as `agent.completed`: a workspace registered as
+					// two agents would otherwise dispatch an unowned sub twice.
+					if (view.ownershipWarning && !sub.agent_id) continue;
+					if (!matchesAutoRunSource(sub, sessionId, sessionName)) continue;
+
+					const event = createCueEvent('autorun.completed', sub.name, {
+						sourceSession: sessionName,
+						// Both spellings of "the agent that did the work", so
+						// {{CUE_SOURCE_AGENT_ID}} and {{CUE_FROM_AGENT}} each resolve.
+						sourceSessionId: sessionId,
+						sourceAgentId: sessionId,
+						status: completion.status,
+						durationMs: completion.elapsedTimeMs,
+						documents: completion.documents,
+						completedTasks: completion.completedTasks,
+						totalTasks: completion.totalTasks,
+					});
+
+					if (sub.filter && !matchesFilter(event.payload, sub.filter)) {
+						deps.onLog(
+							'cue',
+							`[CUE] "${sub.name}" filter not matched (${describeFilter(sub.filter)})`
+						);
+						continue;
+					}
+
+					deps.onLog(
+						'cue',
+						`[CUE] "${sub.name}" triggered (autorun.completed: ${sessionName} ${completion.status}, ${completion.completedTasks}/${completion.totalTasks} tasks)`
+					);
+					// A new chain root: an Auto Run is the user's (or a playbook's) own
+					// work, not a hop of a Cue chain, so it carries no depth or lineage.
+					deps.onDispatch(ownerSessionId, sub, event, sessionName);
+					dispatched++;
+				}
+			}
+			return dispatched;
 		},
 	};
 }

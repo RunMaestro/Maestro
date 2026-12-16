@@ -4,7 +4,7 @@ import type { BatchRunState } from '../../../types';
 import { formatElapsedTime } from '../../../../shared/formatters';
 import { logger } from '../../../utils/logger';
 import { generateId } from '../../../utils/ids';
-import { isMirroredBatchRun } from '../../../stores/batchStore';
+import { isAutoRunPausedOnAgentError, isMirroredBatchRun } from '../../../stores/batchStore';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
@@ -89,6 +89,10 @@ export function useBatchKillAction({
 			// history, process enumeration). Intentionally NOT deleted later - see
 			// the comment on the trailing power.removeReason call.
 			stopRequestedRefs.current[sessionId] = true;
+
+			// Read before anything below clears the pause: a run killed while an
+			// agent error stands ended on that error (Cue reports it as `failed`).
+			const endedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 
 			// 0. Flush Auto Run stats + history BEFORE we tear down timeTracking below.
 			//    stopTracking() deletes the tracker, so elapsed time must be captured now.
@@ -203,6 +207,8 @@ export function useBatchKillAction({
 							outputTokens: finalTotals.totalOutputTokens,
 							totalCostUsd: finalTotals.totalCost,
 							documentsProcessed: flushState.getDocumentsProcessed(),
+							documents: flushState.getDocuments?.() ?? [],
+							failed: endedOnAgentError,
 							// Left undefined when a registration predates the field; the
 							// handler counts a missing kind as spec-driven.
 							kind: flushState.kind,

@@ -134,6 +134,18 @@ export function isAutoRunAlreadyStopping(sessionId: string): boolean {
 	return state?.isRunning === true && state.isStopping === true;
 }
 
+/**
+ * True while this agent's Auto Run is paused on an agent error. A HITL gate
+ * pauses through the same state but is a planned stop for the user, not an
+ * error. Read it BEFORE the pause is resolved: ending the run clears the error.
+ */
+export function isAutoRunPausedOnAgentError(sessionId: string): boolean {
+	const state = useBatchStore.getState().batchRunStates[sessionId];
+	return (
+		state?.errorPaused === true && state.error !== undefined && state.error.type !== 'hitl_gate'
+	);
+}
+
 /** List of session IDs with active batches */
 export function selectActiveBatchSessionIds(s: BatchStoreState): string[] {
 	return Object.entries(s.batchRunStates)

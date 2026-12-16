@@ -278,6 +278,10 @@ export function ActivityLog({
 									eventType === 'task.pending' && entry.event.payload?.filename
 										? ` (${String(entry.event.payload.filename)}: ${String(entry.event.payload.taskCount ?? 0)} task(s))`
 										: '';
+								const autoRunPayload =
+									eventType === 'autorun.completed' && entry.event.payload?.sourceSession
+										? ` (${String(entry.event.payload.sourceSession)}: ${String(entry.event.payload.status ?? '')}, ${String(entry.event.payload.completedTasks ?? 0)}/${String(entry.event.payload.totalTasks ?? 0)} tasks)`
+										: '';
 								const githubPayload =
 									(eventType === 'github.pull_request' ||
 										eventType === 'github.issue' ||
@@ -356,6 +360,7 @@ export function ActivityLog({
 												<div className="truncate">
 													triggered ({eventType}){filePayload}
 													{taskPayload}
+													{autoRunPayload}
 													{githubPayload}
 													{githubLabelPayload}
 												</div>

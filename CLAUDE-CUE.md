@@ -21,6 +21,7 @@ Each agent has a project root. Cue looks for `.maestro/cue.yaml` (preferred) or 
    triggers/*  ───►    │ Trigger sources                            │
                        │  file.changed, github.*, time.*,           │
                        │  task.pending, app.startup, agent.completed│
+                       │  autorun.completed (renderer-reported),    │
                        │  webhook.received, presence.* (OS lock/sleep) │
                        │  (runtime-handled, no source: cli.trigger) │
                        └────────────┬───────────────────────────────┘
@@ -239,6 +240,7 @@ Every source implements the interface in `triggers/cue-trigger-source.ts`. They 
 | `time.once`                          | `cue-once-trigger-source.ts`           | `fire_at`, once                                          | n/a                    | no (fixed epoch point)                                          |
 | `file.changed`                       | `cue-file-watcher-trigger-source.ts`   | chokidar + debounce                                      | no                     | no                                                              |
 | `agent.completed`                    | `cue-completion-service.ts` (reactive) | on completion                                            | n/a                    | n/a                                                             |
+| `autorun.completed`                  | `cue-completion-service.ts` (reactive) | once per Auto Run                                        | n/a                    | n/a                                                             |
 | `github.pull_request`                | `cue-github-poller-trigger-source.ts`  | `poll_minutes`                                           | **yes**                | **yes** (`pollNow()` on resume; SQLite-deduped)                 |
 | `github.issue`                       | same                                   | same                                                     | **yes**                | **yes** (`pollNow()` on resume; SQLite-deduped)                 |
 | `github.label`                       | same                                   | same                                                     | **yes**                | **yes** (`pollNow()` on resume; SQLite-deduped)                 |
@@ -249,6 +251,17 @@ Every source implements the interface in `triggers/cue-trigger-source.ts`. They 
 | `plugin.event`                       | `cue-plugin-trigger-source.ts`         | plugin runtime                                           | n/a                    | no                                                              |
 
 "Seeds on first run" means the source records existing items as already-seen on its first poll so users don't get a flood when adding a new subscription.
+
+### `autorun.completed` (one event per finished Auto Run)
+
+Auto Run is renderer-owned, so the event starts there: the client that draws a run's end (`onComplete` in `useBatchHandlers.ts` for a run it drives, `hostedAgentSync.ts` for a hosted run's last frame) calls `reportAutoRunCompletedToCue()` (`src/renderer/services/autoRunCompletion.ts`) -> `cue:notifyAutoRunCompleted` -> `CueEngine.notifyAutoRunCompleted()` -> `notifyAutoRunCompleted` in `cue-completion-service.ts`. Those are the same two places that raise the "Auto-Run Complete" toast, which is what keeps it at once per run.
+
+- **`agent.completed` cannot do this job.** Auto Run task processes are `<agentId>-batch-<ts>`, which `parseProcessId` rejects, and a match would fire once per task.
+- **Matching:** the agent is in `source_session_ids`, or `source_session` names it (name or id). Any one listed agent fires it: a list is never a fan-in. `agent_id`, the ownership gate and `filter` apply as they do to `agent.completed`.
+- **A new chain root.** The event carries no `chainDepth`, `chainRootId` or `triggeredBy`; `source_sub` does not apply.
+- **Status** (`CueAutoRunEndStatus`): `completed` (natural end), `stopped` (Stop, Kill, halt marker), `failed` (ended while paused on an agent error, read through `isAutoRunPausedOnAgentError()` BEFORE the pause is resolved, because `SET_STOPPING` clears the error). A hosted run reports `completed` or `stopped` only: its last mirrored frame has already lost the error.
+- **The IPC channel never throws for a switched-off Cue.** Every Auto Run reports, so `cue:notifyAutoRunCompleted` answers `0` when the Encore flag is off or there is no engine. It is on the web-bridge allowlist (`bridgeDenyList.ts`) so a run a browser client drives reports too; its argument goes through `parseCueAutoRunCompletion()`.
+- **Not in the standalone engine.** `maestro-cli cue engine` has no renderer and so no Auto Run end to observe.
 
 ### Presence (`cue-presence-monitor.ts`)
 

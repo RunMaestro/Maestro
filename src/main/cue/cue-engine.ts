@@ -31,6 +31,7 @@ import type { CueLogPayload } from '../../shared/cue-log-types';
 
 type QueueOverflowReport = Omit<Extract<CueLogPayload, { type: 'queueOverflow' }>, 'type'>;
 import type { SessionInfo } from '../../shared/types';
+import type { CueAutoRunCompletion } from '../../shared/cue/contracts';
 import {
 	createCueEvent,
 	type AgentCompletionData,
@@ -2912,6 +2913,15 @@ export class CueEngine {
 	/** Notify the engine that an agent session has completed (for agent.completed triggers) */
 	notifyAgentCompleted(sessionId: string, completionData?: AgentCompletionData): void {
 		this.completionService.notifyAgentCompleted(sessionId, completionData);
+	}
+
+	/**
+	 * Notify the engine that an agent's Auto Run ended (for autorun.completed
+	 * triggers). Called once per run, whatever way it ended; returns how many
+	 * subscriptions it fired.
+	 */
+	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
+		return this.completionService.notifyAutoRunCompleted(completion);
 	}
 
 	/** Clear all fan-in state for a session (when Cue is disabled or session removed) */

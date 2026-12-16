@@ -3,6 +3,9 @@ import { renderHook, act } from '@testing-library/react';
 import { useBatchKillAction } from '../../../../renderer/hooks/batch/internal/useBatchKillAction';
 import type { AutoRunFlushState } from '../../../../renderer/hooks/batch/internal/batchFlushState';
 import type { ErrorResolutionEntry } from '../../../../renderer/hooks/batch/internal/useBatchControlActions';
+import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
+import { useBatchStore } from '../../../../renderer/stores/batchStore';
+import type { AgentError } from '../../../../renderer/types';
 
 const endAutoRun = vi.fn(async () => undefined);
 const getActiveProcesses = vi.fn(async () => [] as Array<{ sessionId: string }>);
@@ -20,6 +23,7 @@ beforeEach(() => {
 	removeReason.mockReset();
 	getHistory.mockReset();
 	getHistory.mockResolvedValue([]);
+	useBatchStore.setState({ batchRunStates: {} });
 	(window as unknown as { maestro: unknown }).maestro = {
 		stats: { endAutoRun },
 		process: { getActiveProcesses, kill: killProcess },
@@ -164,8 +168,38 @@ describe('useBatchKillAction', () => {
 			outputTokens: 50,
 			totalCostUsd: 0.01,
 			documentsProcessed: 1,
+			documents: [],
+			failed: false,
 			result: 'Auto Run stopped: completed 3 of 5 tasks across 1 document(s).',
 		});
+	});
+
+	it("reports the run's documents, and a kill during an agent error pause as failed", async () => {
+		const { hook, onComplete } = setupHook({
+			flushAtStart: mkFlush({ getDocuments: () => ['phase-1', 'phase-2'] }),
+		});
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					errorPaused: true,
+					error: { type: 'agent_crashed', message: 'boom' } as AgentError,
+				},
+			},
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(
+			expect.objectContaining({
+				documents: ['phase-1', 'phase-2'],
+				wasStopped: true,
+				failed: true,
+			})
+		);
 	});
 
 	it('carries the kind the runner registered in its flush state', async () => {

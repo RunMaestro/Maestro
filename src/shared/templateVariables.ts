@@ -66,7 +66,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{MAESTRO_CLI_PATH}}  - Platform-appropriate path to maestro-cli
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, github.*, task.pending, cli.trigger, presence.*, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -75,12 +75,17 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{CUE_FILE_DIR}}       - Changed file directory
  *   {{CUE_FILE_EXT}}       - Changed file extension
  *   {{CUE_FILE_CHANGE_TYPE}} - Change type: add, change, or unlink (file.changed events)
- *   {{CUE_SOURCE_SESSION}} - Source session name (agent.completed events)
+ *   {{CUE_SOURCE_SESSION}} - Source agent name (agent.completed and autorun.completed events)
  *   {{CUE_SOURCE_OUTPUT}}  - Source session output (agent.completed events)
  *   {{CUE_SOURCE_STATUS}}  - Source run status: completed, failed, timeout (agent.completed events)
  *   {{CUE_SOURCE_EXIT_CODE}} - Source process exit code (agent.completed events)
- *   {{CUE_SOURCE_DURATION}} - Source run duration in ms (agent.completed events)
+ *   {{CUE_SOURCE_DURATION}} - Source run duration in ms (agent.completed and autorun.completed events)
  *   {{CUE_SOURCE_TRIGGERED_BY}} - Subscription that triggered the source (agent.completed events)
+ *
+ *   {{CUE_AUTORUN_STATUS}}          - How the Auto Run ended: completed, stopped, or failed (autorun.completed events)
+ *   {{CUE_AUTORUN_DOCS}}            - Comma-separated documents the Auto Run was given (autorun.completed events)
+ *   {{CUE_AUTORUN_COMPLETED_TASKS}} - Tasks the Auto Run completed (autorun.completed events)
+ *   {{CUE_AUTORUN_TOTAL_TASKS}}     - Tasks the Auto Run had in total (autorun.completed events)
  *
  *   {{CUE_TASK_FILE}}        - File path with pending tasks (task.pending events)
  *   {{CUE_TASK_FILE_NAME}}   - File name with pending tasks (task.pending events)
@@ -103,8 +108,8 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{CUE_GH_ASSIGNEES}}    - Comma-separated assignees (github.issue events)
  *
  *   {{CUE_CLI_PROMPT}}      - Prompt text passed via --prompt flag (cli.trigger events)
- *   {{CUE_SOURCE_AGENT_ID}} - Source agent ID passed via --source-agent-id (cli.trigger events)
- *   {{CUE_FROM_AGENT}}      - Triggering upstream agent ID or session ID - populated from sourceSessionId (agent.completed) or sourceAgentId (cli.trigger)
+ *   {{CUE_SOURCE_AGENT_ID}} - Source agent ID: passed via --source-agent-id (cli.trigger events), or the agent whose Auto Run ended (autorun.completed events)
+ *   {{CUE_FROM_AGENT}}      - Triggering upstream agent ID or session ID - populated from sourceSessionId (agent.completed, autorun.completed) or sourceAgentId (cli.trigger)
  *
  *   {{CUE_FIRE_AT}}         - Originally-scheduled fire timestamp (ISO-8601 with timezone) for time.once events
  *
@@ -270,6 +275,13 @@ export interface TemplateContext {
 		sourceExitCode?: string;
 		sourceDuration?: string;
 		sourceTriggeredBy?: string;
+		// Auto Run end fields (autorun.completed)
+		/** How the run ended: completed, stopped, or failed. */
+		autoRunStatus?: string;
+		/** Comma-separated folder-relative document names. Empty for a goal run. */
+		autoRunDocs?: string;
+		autoRunCompletedTasks?: string;
+		autoRunTotalTasks?: string;
 		// Task pending fields (task.pending)
 		taskFile?: string;
 		taskFileName?: string;
@@ -316,7 +328,8 @@ export interface TemplateContext {
 		cliPrompt?: string;
 		sourceAgentId?: string;
 		// Unified upstream-agent session ID - `sourceSessionId` for agent.completed,
-		// `sourceAgentId` for cli.trigger. Surfaced as {{CUE_FROM_AGENT}}.
+		// `sourceAgentId` for cli.trigger; autorun.completed sets both to the agent
+		// whose Auto Run ended. Surfaced as {{CUE_FROM_AGENT}}.
 		fromAgent?: string;
 		// time.once fields - originally-scheduled fire timestamp (ISO-8601 with TZ).
 		fireAt?: string;
@@ -373,13 +386,34 @@ export const TEMPLATE_VARIABLES = [
 	{ variable: '{{TAB_NAME}}', description: 'Custom tab name' },
 	{ variable: '{{CONTEXT_USAGE}}', description: 'Context usage %' },
 	{
+		variable: '{{CUE_AUTORUN_COMPLETED_TASKS}}',
+		description: 'Tasks the Auto Run completed (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_DOCS}}',
+		description: 'Documents the Auto Run was given, comma-separated (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_STATUS}}',
+		description: 'How the Auto Run ended: completed, stopped, or failed (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_TOTAL_TASKS}}',
+		description: 'Tasks the Auto Run had in total (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
 		variable: '{{CUE_CLI_PROMPT}}',
 		description: 'CLI prompt override (cli.trigger events)',
 		cueOnly: true,
 	},
 	{
 		variable: '{{CUE_SOURCE_AGENT_ID}}',
-		description: 'Source agent ID passed via --source-agent-id (cli.trigger events)',
+		description:
+			'Source agent ID: --source-agent-id (cli.trigger) or the agent whose Auto Run ended (autorun.completed)',
 		cueOnly: true,
 	},
 	{
@@ -879,6 +913,12 @@ export function substituteTemplateVariables(
 		CUE_SOURCE_EXIT_CODE: context.cue?.sourceExitCode || '',
 		CUE_SOURCE_DURATION: context.cue?.sourceDuration || '',
 		CUE_SOURCE_TRIGGERED_BY: context.cue?.sourceTriggeredBy || '',
+
+		// Cue autorun.completed variables
+		CUE_AUTORUN_STATUS: context.cue?.autoRunStatus || '',
+		CUE_AUTORUN_DOCS: context.cue?.autoRunDocs || '',
+		CUE_AUTORUN_COMPLETED_TASKS: context.cue?.autoRunCompletedTasks || '',
+		CUE_AUTORUN_TOTAL_TASKS: context.cue?.autoRunTotalTasks || '',
 
 		// Cue task variables
 		CUE_TASK_FILE: context.cue?.taskFile || '',

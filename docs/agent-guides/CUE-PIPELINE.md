@@ -24,6 +24,7 @@ All 15 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`
 | `time.once`                          | One-shot wall-clock trigger (`fire_at`, self-destructs after)                 | `triggers/cue-once-trigger-source.ts`                                    |
 | `file.changed`                       | File system change via chokidar watcher                                       | `triggers/cue-file-watcher-trigger-source.ts`                            |
 | `agent.completed`                    | Fires when another agent finishes                                             | `cue-completion-service.ts` (reactive)                                   |
+| `autorun.completed`                  | Fires once when an agent's Auto Run ends                                      | `cue-completion-service.ts` (reactive)                                   |
 | `github.pull_request`                | New PRs detected via `gh` CLI polling / optional webhook                      | `triggers/cue-github-poller-trigger-source.ts`                           |
 | `github.issue`                       | New issues detected via `gh` CLI polling / optional webhook                   | `triggers/cue-github-poller-trigger-source.ts`                           |
 | `github.label`                       | A label added to a PR or issue (repo issue-event feed)                        | `triggers/cue-github-poller-trigger-source.ts`                           |
@@ -119,6 +120,7 @@ Template variables populated for events:
 - All events: `cue.eventType`, `cue.triggerName`, `cue.runId`, `cue.eventTimestamp`
 - `file.changed`: `cue.filePath`, `cue.fileName`, `cue.fileDir`, `cue.fileExt`, `cue.fileChangeType`
 - `agent.completed`: `cue.sourceSession`, `cue.sourceOutput`, `cue.sourceStatus`, `cue.sourceExitCode`
+- `autorun.completed`: `cue.sourceSession`, `cue.sourceAgentId`, `cue.autoRunStatus`, `cue.autoRunDocs`, `cue.autoRunCompletedTasks`, `cue.autoRunTotalTasks`, `cue.sourceDuration`
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `presence.*`: `cue.presenceReason`, `cue.awaySince`, `cue.awayMinutes`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
