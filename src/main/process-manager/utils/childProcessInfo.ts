@@ -174,7 +174,7 @@ export function getChildProcesses(
 						// macOS ps doesn't support --ppid, try alternate form
 						execFile('ps', ['-o', 'pid=,comm=', '-p', String(safePid)], { timeout: 3000 }, () => {
 							// Fall back to pgrep + ps approach for macOS
-							getChildProcessesDarwin(safePid).then(resolve);
+							getChildProcessesDarwin(safePid, reportUnknown).then(resolve);
 						});
 						return;
 					}
@@ -186,12 +186,28 @@ export function getChildProcesses(
 }
 
 /**
- * macOS fallback: use pgrep -P to find children, then ps to get their commands.
+ * macOS/POSIX fallback: use pgrep -P to find children, then ps to get their commands.
+ * Distinguishes pgrep exit code 1 (no matching children -> confirmed idle `[]`)
+ * from real failures (spawn error, timeout, exit code >= 2), which return `null`
+ * when `reportUnknown` is true.
  */
-function getChildProcessesDarwin(parentPid: number): Promise<ChildProcessInfo[]> {
+function getChildProcessesDarwin(
+	parentPid: number,
+	reportUnknown: boolean
+): Promise<ChildProcessInfo[] | null> {
 	return new Promise((resolve) => {
 		execFile('pgrep', ['-P', String(parentPid)], { timeout: 3000 }, (error, stdout) => {
-			if (error || !stdout.trim()) {
+			if (error) {
+				const exitCode = (error as { code?: number | string }).code;
+				const killed = (error as { killed?: boolean }).killed === true;
+				if (!killed && exitCode === 1) {
+					resolve([]);
+					return;
+				}
+				resolve(reportUnknown ? null : []);
+				return;
+			}
+			if (!stdout.trim()) {
 				resolve([]);
 				return;
 			}

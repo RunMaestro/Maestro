@@ -127,4 +127,44 @@ describe('childProcessInfo', () => {
 		failBoth();
 		expect(await getChildProcesses(1000)).toEqual([]);
 	});
+
+	it('distinguishes pgrep no-match (exit code 1) from enumeration failure on POSIX', async () => {
+		mockIsWindows = false;
+
+		// pgrep exit code 1 -> confirmed idle ([]) even with reportUnknown: true
+		mockExecFile
+			.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+				cb(Object.assign(new Error('ps --ppid unsupported'), { code: 1 }))
+			)
+			.mockImplementationOnce(
+				(_c: string, _a: string[], _o: unknown, cb: (e: null, s: string) => void) => cb(null, '')
+			)
+			.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+				cb(Object.assign(new Error('no matching processes'), { code: 1 }))
+			);
+		expect(await getChildProcesses(1000, { reportUnknown: true })).toEqual([]);
+
+		// pgrep spawn failure (ENOENT) -> null with reportUnknown: true, [] by default
+		const failPgrep = (err: Error) => {
+			mockExecFile
+				.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+					cb(Object.assign(new Error('ps --ppid failed'), { code: 2 }))
+				)
+				.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+					cb(new Error('ps failed'))
+				)
+				.mockImplementationOnce((_c: string, _a: string[], _o: unknown, cb: (e: Error) => void) =>
+					cb(err)
+				);
+		};
+
+		failPgrep(Object.assign(new Error('spawn pgrep ENOENT'), { code: 'ENOENT' }));
+		expect(await getChildProcesses(1000, { reportUnknown: true })).toBeNull();
+
+		failPgrep(Object.assign(new Error('pgrep timed out'), { killed: true }));
+		expect(await getChildProcesses(1000, { reportUnknown: true })).toBeNull();
+
+		failPgrep(Object.assign(new Error('spawn pgrep ENOENT'), { code: 'ENOENT' }));
+		expect(await getChildProcesses(1000)).toEqual([]);
+	});
 });
