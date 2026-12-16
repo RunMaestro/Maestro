@@ -598,6 +598,41 @@ function undoneLineFor(
 }
 
 /**
+ * Each act's time, fitted inside the run's running time. Acts are disjoint
+ * parts of the run, so their sum can never exceed it; a run recorded before
+ * acts read the run's own clock counted the hours it sat parked on an error
+ * (a usage limit) into the act it parked in. When the recorded acts outgrow
+ * the run, every act is held under one common ceiling, set so the acts sum to
+ * the running time: the short acts keep their recorded time and only the
+ * swollen ones come down. Acts that already fit come back unchanged.
+ */
+function fitActTimesToRunningTime(
+	actsMs: readonly number[],
+	runningTimeMs: number | undefined
+): number[] {
+	const times = actsMs.map((ms) => Math.max(0, Number.isFinite(ms) ? ms : 0));
+	if (typeof runningTimeMs !== 'number' || !Number.isFinite(runningTimeMs) || runningTimeMs <= 0) {
+		return times;
+	}
+	const sum = times.reduce((total, ms) => total + ms, 0);
+	if (sum <= runningTimeMs) return times;
+	// Lowest acts first: each one that fits under an even share of what is left
+	// keeps its time; the first that does not sets the ceiling for the rest.
+	const ascending = [...times].sort((a, b) => a - b);
+	let left = runningTimeMs;
+	let ceiling = 0;
+	for (let i = 0; i < ascending.length; i++) {
+		const share = left / (ascending.length - i);
+		if (ascending[i] > share) {
+			ceiling = Math.floor(share);
+			break;
+		}
+		left -= ascending[i];
+	}
+	return times.map((ms) => Math.min(ms, ceiling));
+}
+
+/**
  * Build the programme for a History entry, or `null` when the entry carries
  * none (a run from before programmes, or not an Auto Run summary at all).
  *
@@ -613,14 +648,18 @@ export function buildAutoRunProgramme(
 	if (!record || !Array.isArray(record.acts) || record.acts.length === 0) return null;
 	const isGoal = record.kind === 'goal-driven';
 
+	const actTimesMs = fitActTimesToRunningTime(
+		record.acts.map((act) => act.elapsedMs),
+		entry.elapsedTimeMs
+	);
 	const acts: AutoRunProgrammeAct[] = record.acts.map((act, index) => {
 		const finished = act.tasksCompleted >= act.tasksTotal;
 		return {
 			numeral: toRomanNumeral(index + 1),
 			name: actName(act),
 			document: act.name,
-			elapsedMs: act.elapsedMs,
-			time: formatDurationCompact(act.elapsedMs),
+			elapsedMs: actTimesMs[index],
+			time: formatDurationCompact(actTimesMs[index]),
 			tasksCompleted: act.tasksCompleted,
 			tasksTotal: act.tasksTotal,
 			tally: isGoal ? `${act.tasksCompleted}%` : `${act.tasksCompleted} of ${act.tasksTotal}`,
@@ -641,7 +680,7 @@ export function buildAutoRunProgramme(
 				startTime: entry.timestamp,
 				// A recorded act always ran at least one turn; the floor keeps a
 				// sub-millisecond act from reading as an unfinished run.
-				duration: Math.max(1, act.elapsedMs),
+				duration: Math.max(1, actTimesMs[index]),
 				tasksTotal: act.tasksTotal,
 				tasksCompleted: act.tasksCompleted,
 				kind: record.kind,

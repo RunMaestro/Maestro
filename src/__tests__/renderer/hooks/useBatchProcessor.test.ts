@@ -2069,6 +2069,89 @@ describe('useBatchProcessor hook', () => {
 			await startPromise;
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
 		});
+
+		it("keeps the time parked on an error out of the act's time, as the run's running time does", async () => {
+			// Bench-Lab: Act II recorded 13h 6m inside a 4h 4m run, because the act
+			// counted the hours the run sat paused on a usage limit.
+			const PARKED_MS = 10 * 60 * 60 * 1000;
+			const realNow = Date.now.bind(Date);
+			let skewMs = 0;
+			const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skewMs);
+
+			const contentInitial = '- [ ] Task 1\n- [ ] Task 2';
+			const contentAfterFirst = '- [x] Task 1\n- [ ] Task 2';
+			const contentAfterSecond = '- [x] Task 1\n- [x] Task 2';
+			const docStates = [
+				contentInitial,
+				contentInitial,
+				contentInitial,
+				contentAfterFirst,
+				contentAfterFirst,
+				contentAfterSecond,
+			];
+			mockReadDoc.mockImplementation(async () => ({
+				success: true,
+				content: docStates.shift() ?? contentAfterSecond,
+			}));
+
+			let pauseHandler:
+				| ((sessionId: string, error: AgentError, documentIndex: number, task?: string) => void)
+				| null = null;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				if (pauseHandler) {
+					pauseHandler(
+						'test-session-id',
+						{
+							type: 'auth_expired',
+							message: 'Login required',
+							recoverable: true,
+							timestamp: Date.now(),
+						},
+						0,
+						'Task 1'
+					);
+					pauseHandler = null;
+				}
+				return { success: true, agentSessionId: 'session-1' };
+			});
+
+			try {
+				const { result } = setupProcessor();
+				pauseHandler = result.current.pauseBatchOnError;
+
+				let startPromise: Promise<void>;
+				act(() => {
+					startPromise = result.current.startBatchRun(
+						'test-session-id',
+						{
+							documents: [{ filename: 'tasks', resetOnCompletion: false }],
+							prompt: 'Test',
+							loopEnabled: false,
+						},
+						'/test/folder'
+					);
+				});
+
+				await waitFor(() =>
+					expect(result.current.getBatchState('test-session-id').errorPaused).toBe(true)
+				);
+				// The run sits parked for ten hours before the user (or auto-resume) resumes it.
+				skewMs = PARKED_MS;
+				act(() => {
+					result.current.resumeAfterError('test-session-id');
+				});
+				await startPromise;
+
+				const finalEntry = mockOnAddHistoryEntry.mock.calls
+					.map((call) => call[0])
+					.find((entry) => entry?.autoRunProgramme);
+				const [act0] = finalEntry?.autoRunProgramme.acts ?? [];
+				expect(finalEntry?.elapsedTimeMs).toBeLessThan(PARKED_MS);
+				expect(act0?.elapsedMs).toBeLessThanOrEqual(finalEntry?.elapsedTimeMs);
+			} finally {
+				nowSpy.mockRestore();
+			}
+		});
 	});
 
 	describe('error pause handling when processTask throws', () => {

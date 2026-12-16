@@ -39,7 +39,7 @@ import {
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
-import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../../../services/systemSleep';
+import { beginSleepAwareSpan } from '../../../services/systemSleep';
 import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
 import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
 import { getBasename } from '../../../../shared/formatters';
@@ -903,8 +903,11 @@ export function useBatchRunner({
 					let docTasksCompleted = 0;
 					let skipCurrentDocumentAfterError = false;
 					// The programme's act for this document: its active time, its turns,
-					// and what the agent said each finished task did (the notes).
-					const actSpan = beginSleepAwareSpan();
+					// and what the agent said each finished task did (the notes). The time
+					// is read off the run's own clock, the one its running time comes from,
+					// so an act stops counting while the run is parked on an error (a
+					// usage limit can park it for hours) and never outgrows the run.
+					const actClockStartMs = timeTracking.getElapsedTime(sessionId);
 					let actTurns = 0;
 					const actHighlights: string[] = [];
 
@@ -1553,7 +1556,7 @@ export function useBatchRunner({
 							});
 						}
 						programmeLedger.recordDocument(docEntry.filename, {
-							elapsedMs: sleepAwareElapsedMs(actSpan),
+							elapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - actClockStartMs),
 							tasksCompleted: docTasksCompleted,
 							undoneTasks,
 							heading,

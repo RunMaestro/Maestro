@@ -627,6 +627,9 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
+				// The programme's pass time comes off the run's own clock, as its running
+				// time does, so machine sleep in the pass never outgrows the run.
+				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
 				let result: Awaited<ReturnType<SpawnAgentFn>>;
 				try {
 					result = await onSpawnAgent(
@@ -809,7 +812,7 @@ export function useGoalRunner({
 					: `Iteration ${iteration} failed`;
 				// The programme notes quote a pass by its synopsis; a failed pass has none.
 				programmeLedger.recordGoalPass({
-					elapsedMs: elapsedTimeMs,
+					elapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - passClockStartMs),
 					progress: displayProgress,
 					...(result.success ? { highlight: synopsis } : {}),
 				});

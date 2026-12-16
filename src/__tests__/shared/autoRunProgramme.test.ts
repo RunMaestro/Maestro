@@ -227,6 +227,37 @@ describe('buildAutoRunProgramme', () => {
 		expect(programme.sessionId).toBe('agent-1');
 	});
 
+	it('fits acts recorded longer than the run inside its running time (Bench-Lab)', () => {
+		// Recorded before acts read the run's clock: Act II counted ~10h parked on
+		// a usage limit, so the acts (14h 6m) outgrew the 4h 4m run.
+		const ledger = documentLedger();
+		ledger.recordDocument('Setup', { elapsedMs: 58 * MIN, tasksCompleted: 5, undoneTasks: [] });
+		ledger.recordDocument('Bench', { elapsedMs: 786 * MIN, tasksCompleted: 9, undoneTasks: [] });
+		ledger.recordDocument('Report', { elapsedMs: 2 * MIN, tasksCompleted: 1, undoneTasks: [] });
+		const programme = buildAutoRunProgramme(
+			entryWith(ledger.toRecord(), { elapsedTimeMs: 244 * MIN })
+		)!;
+
+		expect(programme.acts.map((a) => a.time)).toEqual(['58m', '3h 4m', '2m']);
+		const actsMs = programme.acts.reduce((sum, a) => sum + a.elapsedMs, 0);
+		expect(actsMs).toBeLessThanOrEqual(programme.runningTimeMs);
+		expect(programme.runningTime).toBe('4h 4m');
+	});
+
+	it('holds every swollen act under one ceiling and leaves acts that fit untouched', () => {
+		const ledger = documentLedger();
+		ledger.recordDocument('A', { elapsedMs: 300 * MIN, tasksCompleted: 1, undoneTasks: [] });
+		ledger.recordDocument('B', { elapsedMs: 10 * MIN, tasksCompleted: 1, undoneTasks: [] });
+		ledger.recordDocument('C', { elapsedMs: 200 * MIN, tasksCompleted: 1, undoneTasks: [] });
+		const swollen = buildAutoRunProgramme(
+			entryWith(ledger.toRecord(), { elapsedTimeMs: 110 * MIN })
+		)!;
+		expect(swollen.acts.map((a) => a.elapsedMs)).toEqual([50 * MIN, 10 * MIN, 50 * MIN]);
+
+		const fits = buildAutoRunProgramme(entryWith(ledger.toRecord(), { elapsedTimeMs: 600 * MIN }))!;
+		expect(fits.acts.map((a) => a.elapsedMs)).toEqual([300 * MIN, 10 * MIN, 200 * MIN]);
+	});
+
 	it('prints no undone line and offers no finish when every task is done', () => {
 		const ledger = documentLedger();
 		ledger.recordDocument('Only', { elapsedMs: MIN, tasksCompleted: 3, undoneTasks: [] });
