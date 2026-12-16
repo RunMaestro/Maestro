@@ -105,6 +105,9 @@ describe('ProcessManager restart commitment gate', () => {
 			});
 
 		try {
+			const exits: Array<[string, number]> = [];
+			pm.on('command-exit', (sid: string, code: number) => exits.push([sid, code]));
+
 			const sshPromise = pm.runCommand('sess-ssh-1', 'echo hi', '/tmp', undefined, undefined, {
 				id: 'remote-1',
 				name: 'dev',
@@ -118,12 +121,39 @@ describe('ProcessManager restart commitment gate', () => {
 			// Visible immediately before resolveSshPath() resolves.
 			expect(pm.hasActiveCommands()).toBe(true);
 
-			// Cancelling before spawn cleans up cleanly.
+			// Cancelling before spawn settles immediately with 137 without waiting for resolveSshPath().
 			expect(pm.cancelCommand('sess-ssh-1')).toBe(true);
 			expect(pm.hasActiveCommands()).toBe(false);
+			expect(await sshPromise).toEqual({ exitCode: 137 });
+			expect(exits).toEqual([['sess-ssh-1', 137]]);
 
+			// A late resolveSshPath() resolution must not spawn or emit a second exit.
 			releaseSsh('/usr/bin/ssh');
-			await sshPromise;
+			await Promise.resolve();
+			expect(pm.hasActiveCommands()).toBe(false);
+			expect(exits).toEqual([['sess-ssh-1', 137]]);
+		} finally {
+			resolveSshPathGate = null;
+		}
+	});
+
+	it('cleans up active SSH command registration when spawn throws synchronously (e.g. NUL byte)', async () => {
+		const pm = new ProcessManager();
+		resolveSshPathGate = async () => '/usr/bin/ssh\0bad';
+
+		try {
+			await expect(
+				pm.runCommand('sess-ssh-nul', 'echo hi', '/tmp', undefined, undefined, {
+					id: 'remote-1',
+					name: 'dev',
+					host: 'example.com',
+					username: 'user',
+					port: 22,
+					privateKeyPath: '/tmp/key',
+					enabled: true,
+				})
+			).rejects.toThrow();
+			expect(pm.hasActiveCommands()).toBe(false);
 		} finally {
 			resolveSshPathGate = null;
 		}
