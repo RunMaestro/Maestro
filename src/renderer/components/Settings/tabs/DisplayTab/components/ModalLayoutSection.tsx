@@ -18,7 +18,7 @@ export function ModalLayoutSection({ theme, resetModalSizes }: ModalLayoutSectio
 						Saved modal sizes
 					</div>
 					<div className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-						Clear custom dialog dimensions.
+						Clear custom dialog dimensions on this device.
 					</div>
 				</div>
 				<button

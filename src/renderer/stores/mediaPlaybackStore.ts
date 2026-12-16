@@ -51,6 +51,7 @@
 import { create } from 'zustand';
 
 import { mediaItemId, pushMediaHistory, trimMediaQueue, type MediaItem } from '../utils/mediaItems';
+import { persistClientViewSetting } from '../utils/clientViewSettings';
 import {
 	normalizeMediaAspect,
 	type MediaFloatFootprint,
@@ -282,8 +283,9 @@ interface MediaPlaybackStoreState {
 	rememberAspect: (itemId: string, aspect: number) => void;
 }
 
+/** Where the widget sits is a fact about one screen: see clientViewSettings.ts. */
 function persistFloat(float: PersistedMediaFloat): void {
-	window.maestro?.settings?.set(MEDIA_FLOAT_SETTINGS_KEY, float);
+	persistClientViewSetting(MEDIA_FLOAT_SETTINGS_KEY, float);
 }
 
 /**

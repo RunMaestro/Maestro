@@ -65,6 +65,7 @@ import { sanitizeMediaItems, sanitizeMediaTimes } from '../utils/mediaItems';
 import { sanitizeMediaFloat } from '../utils/mediaFloatGeometry';
 import { logger } from '../utils/logger';
 import { persistSidePanelWidth, readPersistedSidePanelWidth } from '../utils/sidePanelWidth';
+import { persistClientViewSetting, readClientViewSetting } from '../utils/clientViewSettings';
 import { useUIStore } from './uiStore';
 import {
 	useSnoozeHistoryStore,
@@ -987,7 +988,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 				[key]: normalized,
 			};
 			set({ modalSizes: next });
-			window.maestro.settings.set('modalSizes', next);
+			persistClientViewSetting('modalSizes', next);
 		},
 
 		// Single-key counterpart to resetModalSizes, backing the double-click-to-reset
@@ -999,12 +1000,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			const next = { ...current };
 			delete next[key];
 			set({ modalSizes: next });
-			window.maestro.settings.set('modalSizes', next);
+			persistClientViewSetting('modalSizes', next);
 		},
 
 		resetModalSizes: () => {
 			set({ modalSizes: {} });
-			window.maestro.settings.set('modalSizes', {});
+			persistClientViewSetting('modalSizes', {});
 		},
 
 		setConcertoStageFloating: (value) => {
@@ -1015,7 +1016,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setConcertoStagePosition: (value) => {
 			const normalized = value ? normalizeModalPosition(value) : null;
 			set({ concertoStagePosition: normalized });
-			window.maestro.settings.set('concertoStagePosition', normalized);
+			persistClientViewSetting('concertoStagePosition', normalized);
 		},
 
 		setTextareaHeight: (key, value) => {
@@ -1027,7 +1028,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 				[key]: normalized,
 			};
 			set({ textareaHeights: next });
-			window.maestro.settings.set('textareaHeights', next);
+			persistClientViewSetting('textareaHeights', next);
 		},
 
 		setMarkdownEditMode: (value) => {
@@ -2081,17 +2082,28 @@ export async function loadAllSettings(): Promise<void> {
 				Math.min(RIGHT_PANEL_MAX_WIDTH, rightPanelWidth)
 			);
 
-		if (allSettings['modalSizes'] !== undefined)
-			patch.modalSizes = sanitizeModalSizes(allSettings['modalSizes']);
+		// Modal sizes, textarea heights and the Concerto stage position are
+		// per-screen like the panel widths above: a web-desktop client reads its
+		// own copy (see clientViewSettings.ts).
+		const modalSizes = readClientViewSetting('modalSizes', allSettings['modalSizes']);
+		if (modalSizes !== undefined) patch.modalSizes = sanitizeModalSizes(modalSizes);
 
 		if (allSettings['concertoStageFloating'] !== undefined)
 			patch.concertoStageFloating = allSettings['concertoStageFloating'] === true;
 
-		if (allSettings['concertoStagePosition'] !== undefined)
-			patch.concertoStagePosition = normalizeModalPosition(allSettings['concertoStagePosition']);
+		const concertoStagePosition = readClientViewSetting(
+			'concertoStagePosition',
+			allSettings['concertoStagePosition']
+		);
+		if (concertoStagePosition !== undefined)
+			patch.concertoStagePosition = normalizeModalPosition(concertoStagePosition);
 
-		if (allSettings['textareaHeights'] !== undefined)
-			patch.textareaHeights = sanitizeTextareaHeights(allSettings['textareaHeights']);
+		const textareaHeights = readClientViewSetting(
+			'textareaHeights',
+			allSettings['textareaHeights']
+		);
+		if (textareaHeights !== undefined)
+			patch.textareaHeights = sanitizeTextareaHeights(textareaHeights);
 
 		if (allSettings['markdownEditMode'] !== undefined)
 			patch.markdownEditMode = allSettings['markdownEditMode'] as boolean;
@@ -2354,8 +2366,13 @@ export async function loadAllSettings(): Promise<void> {
 		// Position and per-kind width only: the player's height is derived from
 		// whatever is loaded (audio has no picture, video wants its own aspect
 		// ratio), so it is not a stored number.
-		if (allSettings[MEDIA_FLOAT_SETTINGS_KEY] !== undefined) {
-			const float = sanitizeMediaFloat(allSettings[MEDIA_FLOAT_SETTINGS_KEY]);
+		// Per-screen too: a web-desktop client reads its own copy.
+		const mediaFloat = readClientViewSetting(
+			MEDIA_FLOAT_SETTINGS_KEY,
+			allSettings[MEDIA_FLOAT_SETTINGS_KEY]
+		);
+		if (mediaFloat !== undefined) {
+			const float = sanitizeMediaFloat(mediaFloat);
 			if (float)
 				useMediaPlaybackStore.setState({
 					floatPosition: { top: float.top, left: float.left },
