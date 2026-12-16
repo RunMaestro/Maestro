@@ -65,6 +65,9 @@ describe('childProcessInfo', () => {
 			{ pid: 5101, command: 'rustc' },
 		]);
 		expect(parsePowerShellCimJson('   \r\n')).toEqual([]);
+		expect(
+			parsePowerShellCimJson('{"ProcessId":5102,"Name":"elevated-build.exe","CommandLine":null}')
+		).toEqual([{ pid: 5102, command: 'elevated-build.exe' }]);
 
 		mockExecFile
 			.mockImplementationOnce(

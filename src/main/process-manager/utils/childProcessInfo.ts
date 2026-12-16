@@ -74,7 +74,9 @@ export function parsePowerShellCimJson(stdout: string): ChildProcessInfo[] | nul
 		if (!item || typeof item !== 'object') continue;
 		const rec = item as Record<string, unknown>;
 		const pid = typeof rec.ProcessId === 'number' ? rec.ProcessId : Number(rec.ProcessId);
-		const command = typeof rec.CommandLine === 'string' ? rec.CommandLine.trim() : '';
+		const rawCmd = typeof rec.CommandLine === 'string' ? rec.CommandLine.trim() : '';
+		const rawName = typeof rec.Name === 'string' ? rec.Name.trim() : '';
+		const command = rawCmd || rawName;
 		if (Number.isInteger(pid) && pid > 0 && command) {
 			children.push({ pid, command });
 		}
@@ -132,7 +134,7 @@ export function getChildProcesses(
 							'-NoProfile',
 							'-NonInteractive',
 							'-Command',
-							`Get-CimInstance Win32_Process -Filter "ParentProcessId=${safePid}" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`,
+							`Get-CimInstance Win32_Process -Filter "ParentProcessId=${safePid}" | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress`,
 						],
 						{ timeout: 3000, windowsHide: true },
 						(psError, psStdout) => {
