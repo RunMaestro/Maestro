@@ -83,6 +83,29 @@ interface FeedbackDraftState {
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
 
+/**
+ * Whether two live snapshots hold the same user content. The editor rebuilds
+ * the snapshot whenever its saved id changes, with fresh timestamps, so `id`,
+ * `createdAt` and `updatedAt` are ignored. Arrays and the last response are
+ * compared by reference: the editor keeps them stable until they change.
+ */
+function sameDraftContent(a: FeedbackDraft | null, b: FeedbackDraft | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.suggestedName === b.suggestedName &&
+		a.category === b.category &&
+		a.summary === b.summary &&
+		a.confidence === b.confidence &&
+		a.agentType === b.agentType &&
+		a.messages === b.messages &&
+		a.attachments === b.attachments &&
+		a.inputDraft === b.inputDraft &&
+		a.includeDebugPackage === b.includeDebugPackage &&
+		a.lastResponse === b.lastResponse
+	);
+}
+
 export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	isMinimized: false,
 	hasDraft: false,
@@ -95,7 +118,14 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	setMinimized: (minimized) => set({ isMinimized: minimized }),
 	setHasDraft: (hasDraft) => set({ hasDraft }),
 	setActiveDraft: (draft) =>
-		set((state) => ({ activeDraft: draft, draftRevision: state.draftRevision + 1 })),
+		set((state) => ({
+			activeDraft: draft,
+			// A re-serialize that only stamps the saved id or new timestamps is
+			// not an edit, so it must not look like one to the restart check.
+			draftRevision: sameDraftContent(state.activeDraft, draft)
+				? state.draftRevision
+				: state.draftRevision + 1,
+		})),
 	loadDrafts: async () => {
 		try {
 			const { drafts } = await window.maestro.feedback.drafts.list();

@@ -32,6 +32,38 @@ describe('feedbackDraftStore', () => {
 		window.maestro.feedback.drafts.delete.mockResolvedValue({});
 	});
 
+	it('counts a content change as an edit but not a re-serialize that only stamps the saved id', () => {
+		const store = useFeedbackDraftStore.getState();
+		const messages: FeedbackDraft['messages'] = [];
+		const attachments: FeedbackDraft['attachments'] = [];
+		store.setActiveDraft(makeDraft({ id: '', messages, attachments, inputDraft: 'hello' }));
+		const afterFirst = useFeedbackDraftStore.getState().draftRevision;
+
+		// The editor rebuilds the snapshot after the first save stamps the id,
+		// with fresh timestamps and the same content: not an edit.
+		store.setActiveDraft(
+			makeDraft({
+				id: 'saved-1',
+				messages,
+				attachments,
+				inputDraft: 'hello',
+				createdAt: 2,
+				updatedAt: 2,
+			})
+		);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst);
+
+		// Typing is an edit.
+		store.setActiveDraft(
+			makeDraft({ id: 'saved-1', messages, attachments, inputDraft: 'hello there' })
+		);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst + 1);
+
+		// Clearing the editor is an edit too.
+		store.setActiveDraft(null);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst + 2);
+	});
+
 	it('loadDrafts populates the drafts list from the IPC bridge', async () => {
 		const draft = makeDraft();
 		window.maestro.feedback.drafts.list.mockResolvedValue({ drafts: [draft] });
