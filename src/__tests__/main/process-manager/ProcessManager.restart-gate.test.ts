@@ -57,4 +57,16 @@ describe('ProcessManager restart commitment gate', () => {
 
 		pm.setRestartCommittedCheck(null);
 	});
+
+	it('reports hasActiveCommands() false when idle and true while a runCommand is in flight', async () => {
+		const pm = new ProcessManager();
+		expect(pm.hasActiveCommands()).toBe(false);
+
+		const cmdPromise = pm.runCommand('sess-active-1', 'sleep 0.2', process.cwd());
+		expect(pm.hasActiveCommands()).toBe(true);
+
+		pm.cancelCommand('sess-active-1');
+		await cmdPromise.catch(() => {});
+		expect(pm.hasActiveCommands()).toBe(false);
+	});
 });

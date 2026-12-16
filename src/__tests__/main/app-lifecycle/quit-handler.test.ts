@@ -1640,11 +1640,11 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
-		it('refuses app:relaunch as busy when a Cue run is active and replays a queued user quit', async () => {
+		it('refuses app:relaunch as busy when main-side work (Cue or command-card) is active and replays a queued user quit', async () => {
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 			const quitHandler = createQuitHandler({
 				...(deps as Parameters<typeof createQuitHandler>[0]),
-				hasActiveCueRuns: () => true,
+				getActiveWorkReason: () => 'A shell command is currently active.',
 			});
 			quitHandler.setup();
 
@@ -1655,7 +1655,7 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(result).toEqual({
 				success: false,
 				busy: true,
-				error: 'A Maestro Cue run is currently active.',
+				error: 'A shell command is currently active.',
 			});
 			expect(mockQuit).not.toHaveBeenCalled();
 			expect(quitHandler.isRestartCommitted()).toBe(false);

@@ -41,6 +41,11 @@ export class LocalCommandRunner {
 
 	constructor(private emitter: EventEmitter) {}
 
+	/** Whether any local `runCommand()` process is currently running. */
+	hasActiveCommands(): boolean {
+		return this.running.size > 0;
+	}
+
 	/**
 	 * Terminate an in-flight command started by `run()`.
 	 * Returns false when nothing is running under that sessionId.

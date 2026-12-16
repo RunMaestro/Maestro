@@ -758,6 +758,16 @@ const getWindowForSession = (sessionId: string): BrowserWindow | null => {
 const preloadPath = path.join(__dirname, 'preload.js');
 const rendererProductionUrl = `${RENDERER_SCHEME}://app/index.html`;
 
+const getActiveMainWorkReason = (): string | null => {
+	if ((cueEngine?.getActiveRuns().length ?? 0) > 0) {
+		return 'A Maestro Cue run is currently active.';
+	}
+	if (processManager?.hasActiveCommands()) {
+		return 'A shell command is currently active.';
+	}
+	return null;
+};
+
 // Create window manager with dependency injection (Phase 4 refactoring)
 const windowManager = createWindowManager({
 	windowStateStore,
@@ -769,7 +779,7 @@ const windowManager = createWindowManager({
 	autoHideMenuBar,
 	getConfirmQuit: () => quitHandler?.confirmQuit,
 	getResetInstallConfirmation: () => quitHandler?.resetInstallConfirmation,
-	hasActiveCueRuns: () => (cueEngine?.getActiveRuns().length ?? 0) > 0,
+	getActiveWorkReason: getActiveMainWorkReason,
 	// Multi-window wiring: the manager registers the primary as `isMain` and every
 	// secondary window it builds. `getIsQuitting` lets a closing secondary skip
 	// registry churn once a quit is already in flight (the registry dies with the
@@ -1251,7 +1261,7 @@ app
 			require('./app-lifecycle/quit-handler') as typeof import('./app-lifecycle/quit-handler');
 		const { tunnelManager } = require('./tunnel-manager') as typeof import('./tunnel-manager');
 		quitHandler = createQuitHandler({
-			hasActiveCueRuns: () => (cueEngine?.getActiveRuns().length ?? 0) > 0,
+			getActiveWorkReason: getActiveMainWorkReason,
 			stopPluginToolAuthority: () => {
 				pluginsShuttingDown = true;
 				pluginStartupToken = {};

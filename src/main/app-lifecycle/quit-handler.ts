@@ -270,8 +270,11 @@ export interface QuitHandlerDependencies {
 	 * executed (used by tests).
 	 */
 	checkRelaunchTarget?: (targetPath: string) => RelaunchResult;
-	/** Optional check for active Cue runs; when true, `app:relaunch` refuses as busy. */
-	hasActiveCueRuns?: () => boolean;
+	/**
+	 * Optional main-side check for active work (Cue runs, in-flight command-card
+	 * runs from any window). Returns a human-readable reason when busy, or null.
+	 */
+	getActiveWorkReason?: () => string | null;
 }
 
 /** Quit handler state */
@@ -400,7 +403,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		listPendingRemoteWrites,
 		spawnRelaunch,
 		checkRelaunchTarget,
-		hasActiveCueRuns,
+		getActiveWorkReason,
 	} = deps;
 
 	/**
@@ -568,9 +571,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 					}
 					return check;
 				}
-				if (hasActiveCueRuns?.()) {
+				const activeWorkReason = getActiveWorkReason?.() ?? null;
+				if (activeWorkReason) {
 					const queuedIntent = state.queuedIntentDuringSave;
-					logger.info('Refusing app:relaunch: active Cue run in progress', 'Window');
+					logger.info(`Refusing app:relaunch: ${activeWorkReason}`, 'Window');
 					resetPendingQuitState();
 					if (queuedIntent) {
 						requestConfirmation(queuedIntent);
@@ -578,7 +582,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 					return {
 						success: false,
 						busy: true,
-						error: 'A Maestro Cue run is currently active.',
+						error: activeWorkReason,
 					};
 				}
 				logger.info('Relaunch confirmed by renderer', 'Window');

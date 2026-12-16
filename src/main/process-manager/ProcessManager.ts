@@ -1410,4 +1410,16 @@ export class ProcessManager extends EventEmitter {
 			(this._sshCommandRunner?.cancel(sessionId) ?? false)
 		);
 	}
+
+	/**
+	 * Whether any one-shot `runCommand()` (local or SSH, from any window) is
+	 * currently in flight. Used by main-side restart checks so a `!` command in
+	 * a secondary window holds a deferred restart.
+	 */
+	hasActiveCommands(): boolean {
+		return (
+			(this._localCommandRunner?.hasActiveCommands() ?? false) ||
+			(this._sshCommandRunner?.hasActiveCommands() ?? false)
+		);
+	}
 }

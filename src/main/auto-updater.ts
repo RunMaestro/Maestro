@@ -14,6 +14,7 @@ import path from 'path';
 import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
+import { discardAutoRunRestartAttempt } from './autorun-restart-resume';
 import { isWebContentsAvailable } from './utils/safe-send';
 import { shellEscape } from './utils/shell-escape';
 import { getReleaseDownloadFeedUrl, rollbackTargetRefusal } from './update-checker';
@@ -38,11 +39,23 @@ let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
 let onInstallFailed: (() => void) | null = null;
-let hasActiveCueRuns: (() => boolean) | null = null;
+let getActiveWorkReason: (() => string | null) | null = null;
+/**
+ * Tracks a `quitAndInstall()` handoff that returned normally (e.g. macOS
+ * MacUpdater waiting on the native updater). If an asynchronous `error` event
+ * arrives later, the permanent error listener resets install admission and
+ * discards this attempt's checkpoints.
+ */
+let pendingInstallActive = false;
+let pendingInstallAttemptId: string | null = null;
 
 export interface InstallUpdateOptions {
-	/** When true (deferred/unattended restarts), refuse as busy if a Cue run is active. */
+	/** When true (deferred/unattended restarts), refuse as busy if main-side work (Cue or command-card runs) is active. */
 	requireCueIdle?: boolean;
+	/** Downloaded version approved by the deferred watcher; refuses as busy if currentStatus differs. */
+	expectedVersion?: string;
+	/** Deferred restart attempt id, discarded if a late asynchronous installer error arrives. */
+	attemptId?: string;
 }
 
 export interface InstallUpdateResult {
@@ -244,6 +257,24 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
 			stack: err.stack,
 		});
+		if (pendingInstallActive) {
+			const failedAttemptId = pendingInstallAttemptId;
+			pendingInstallActive = false;
+			pendingInstallAttemptId = null;
+			onInstallFailed?.();
+			if (failedAttemptId) {
+				void discardAutoRunRestartAttempt(failedAttemptId).catch((discardErr) => {
+					logger.warn(
+						'Could not discard Auto Run checkpoints after late install error',
+						'AutoUpdater',
+						{
+							attemptId: failedAttemptId,
+							error: String(discardErr),
+						}
+					);
+				});
+			}
+		}
 		currentStatus = { status: 'error', error: describeUpdateError(err) };
 		sendStatusToRenderer();
 	});
@@ -315,8 +346,11 @@ export interface InitAutoUpdaterOptions {
 	 * so the quit handler clears the install/restart confirmation flags.
 	 */
 	onInstallFailed?: () => void;
-	/** Optional check for active Cue runs; used when `updates:install` passes `requireCueIdle`. */
-	hasActiveCueRuns?: () => boolean;
+	/**
+	 * Optional main-side check for active work (Cue runs, in-flight command-card
+	 * runs from any window); used when `updates:install` passes `requireCueIdle`.
+	 */
+	getActiveWorkReason?: () => string | null;
 }
 
 /**
@@ -326,7 +360,9 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
 	onInstallFailed = options?.onInstallFailed ?? null;
-	hasActiveCueRuns = options?.hasActiveCueRuns ?? null;
+	getActiveWorkReason = options?.getActiveWorkReason ?? null;
+	pendingInstallActive = false;
+	pendingInstallAttemptId = null;
 
 	// If a test injected a mock updater before initAutoUpdater(), attach listeners
 	// immediately so existing test harnesses can emit updater events directly.
@@ -404,13 +440,32 @@ function setupIpcHandlers(): void {
 	ipcMain.handle(
 		'updates:install',
 		(_event, options?: InstallUpdateOptions): InstallUpdateResult => {
-			if (options?.requireCueIdle && hasActiveCueRuns?.()) {
-				logger.info('Refusing updates:install: active Cue run in progress', 'AutoUpdater');
-				return {
-					accepted: false,
-					busy: true,
-					error: 'A Maestro Cue run is currently active.',
-				};
+			if (options?.expectedVersion) {
+				if (
+					currentStatus.status !== 'downloaded' ||
+					currentStatus.info?.version !== options.expectedVersion
+				) {
+					logger.info(
+						`Refusing updates:install: expected downloaded version ${options.expectedVersion}, got ${currentStatus.status} (${currentStatus.info?.version ?? 'none'})`,
+						'AutoUpdater'
+					);
+					return {
+						accepted: false,
+						busy: true,
+						error: 'Downloaded update changed before installation.',
+					};
+				}
+			}
+			if (options?.requireCueIdle) {
+				const activeWorkReason = getActiveWorkReason?.() ?? null;
+				if (activeWorkReason) {
+					logger.info(`Refusing updates:install: ${activeWorkReason}`, 'AutoUpdater');
+					return {
+						accepted: false,
+						busy: true,
+						error: activeWorkReason,
+					};
+				}
 			}
 			const autoUpdater = getAutoUpdater();
 			const appImage = isLinux() && Boolean(process.env.APPIMAGE);
@@ -513,6 +568,11 @@ function setupIpcHandlers(): void {
 				}
 				return { accepted: false, error: install.error.message };
 			}
+			// Keep tracking the install after quitAndInstall() returns so a late
+			// asynchronous error (e.g. macOS MacUpdater failing after handoff) resets
+			// restart admission and discards this attempt's checkpoints.
+			pendingInstallActive = true;
+			pendingInstallAttemptId = options?.attemptId ?? null;
 			return { accepted: true };
 		}
 	);

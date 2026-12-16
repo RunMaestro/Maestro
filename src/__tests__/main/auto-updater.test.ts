@@ -287,7 +287,7 @@ describe('main/auto-updater', () => {
 			expect(mockAutoUpdater.removeListener).toHaveBeenCalledWith('error', expect.any(Function));
 		});
 
-		it('refuses updates:install as busy when requireCueIdle is set and a Cue run is active', async () => {
+		it('refuses updates:install as busy when requireCueIdle is set and main-side work is active', async () => {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');
 			__setAutoUpdaterForTesting(
@@ -297,7 +297,7 @@ describe('main/auto-updater', () => {
 
 			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
 				onBeforeQuitAndInstall,
-				hasActiveCueRuns: () => true,
+				getActiveWorkReason: () => 'A shell command is currently active.',
 			});
 
 			const installHandler = ipcHandlers.get('updates:install')!;
@@ -306,10 +306,64 @@ describe('main/auto-updater', () => {
 			expect(result).toEqual({
 				accepted: false,
 				busy: true,
-				error: 'A Maestro Cue run is currently active.',
+				error: 'A shell command is currently active.',
 			});
 			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
 			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+		});
+
+		it('refuses updates:install as busy when expectedVersion does not match the downloaded package', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+
+			// Simulate a rollback finishing download after the watcher approved 1.2.0.
+			listeners.get('update-downloaded')?.({ version: '1.0.0' });
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const mismatch = installHandler({}, { expectedVersion: '1.2.0' });
+			expect(mismatch).toEqual({
+				accepted: false,
+				busy: true,
+				error: 'Downloaded update changed before installation.',
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			// Matching version proceeds normally.
+			const match = installHandler({}, { expectedVersion: '1.0.0' });
+			expect(match).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('resets install confirmation when a late asynchronous updater error arrives after quitAndInstall returns', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			// macOS MacUpdater returns without throwing, then emits 'error' asynchronously.
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-mac' })).toEqual({ accepted: true });
+			expect(onInstallFailed).not.toHaveBeenCalled();
+
+			listeners.get('error')?.(new Error('Native updater failed to apply'));
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
 		});
 	});
 

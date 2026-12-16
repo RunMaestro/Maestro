@@ -191,6 +191,8 @@ export function createUpdatesApi() {
 			ipcRenderer.invoke('updates:rollback', targetTag),
 		install: (options?: {
 			requireCueIdle?: boolean;
+			expectedVersion?: string;
+			attemptId?: string;
 		}): Promise<{ accepted: boolean; busy?: boolean; error?: string }> =>
 			ipcRenderer.invoke('updates:install', options),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
