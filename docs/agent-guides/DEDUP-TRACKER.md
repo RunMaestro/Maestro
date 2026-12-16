@@ -166,9 +166,9 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
   - **Managers (base extracted):** `src/main/spec-command-manager.ts` (`createSpecCommandManager`) provides the shared manager base; `speckit-manager.ts` and `openspec-manager.ts` wrap it with separate refresh logic.
   - **Settings panel (DONE via PR #2284, `0a0ea84b06`):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx`; `SpecKitCommandsPanel.tsx` and `OpenSpecCommandsPanel.tsx` are thin config wrappers.
   - **IPC handlers and renderer services (DONE via `b1aaacade9`, superseding closed PR #2302):** `src/main/ipc/handlers/specCommandHandler.ts` and `src/renderer/services/specCommandService.ts` now exist on `51f5092cef` (with thin `speckit.ts` / `openspec.ts` entry files).
-  - **EditingCommand:** Down from 3 definitions to 2 (`src/renderer/components/AICommandsPanel.tsx:33` and `src/renderer/components/SpecCommandsPanel.tsx:17`).
+  - **EditingCommand (not a duplicate, checked 2026-12-15):** Down from 3 definitions to 2 (`src/renderer/components/AICommandsPanel.tsx:34` has `{ id, command, description, prompt }`; `src/renderer/components/SpecCommandsPanel.tsx:17` has `{ id, prompt }`). Different fields, so not duplicates.
 - **KEEP:** `src/main/spec-command-manager.ts`, `src/main/ipc/handlers/specCommandHandler.ts`, `src/renderer/services/specCommandService.ts`, and `src/renderer/components/SpecCommandsPanel.tsx`
-- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `prompts/speckit/` / `prompts/openspec/`, and the 2 `EditingCommand` definitions.
+- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers and `prompts/speckit/` / `prompts/openspec/`.
 
 ### 14. Duplicate Type/Interface Definitions (top offenders reduced; full 28-interface list not re-scanned)
 
@@ -313,19 +313,17 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** 6 local copies across the stores listed above
 - **Estimated savings:** ~24 lines
 
-### 41. Inline "is the caret in a text field" Guards (PARTIAL: 6 original resolved, 4 newer open)
+### 41. Inline "is the caret in a text field" Guards (RESOLVED 2026-12-16)
 
 Numbered out of document order: this came from a targeted 2026-09-14 grep, not the original scan, and inserting it here keeps it under P2 without renumbering #28-40.
 
-- **Evidence:** grep-verified 2026-12-14 on `51f5092cef` for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
-- **PARTIAL 2026-12-14:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) now use the shared helpers on `51f5092cef` (superseding closed PR #2313). 4 newer inline sites added after the original scan remain open below.
+- **Evidence:** grep-verified 2026-12-16 against rc `63109fe0bf` (plus `231ac40a4e`) for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
+- **RESOLVED 2026-12-16:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) were consolidated on `51f5092cef` (superseding closed PR #2313). The 2 redundant newer sites (`src/renderer/components/Crew/CrewUmlDiagram.tsx` and `src/renderer/components/OmpWorkbench/OmpBackgroundJobsModal.tsx`) now use `isTextInputTarget()` in `231ac40a4e` (also fixing missing `contentEditable` coverage in `OmpBackgroundJobsModal`).
 - **KEEP:** `isTextInputTarget()` / `isTextEntryTarget()` in `renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()` / `isEditingTextFocused()` in `renderer/utils/editableTarget.ts`. See [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) for which to pick.
-- **OPEN (4 newer sites found 2026-12-14 on `51f5092cef`):**
-  - `src/renderer/components/Crew/CrewUmlDiagram.tsx:241` (arrow-key guard checking `INPUT`/`TEXTAREA`/`isContentEditable`): use `isTextInputTarget()`.
-  - `src/renderer/components/OmpWorkbench/OmpBackgroundJobsModal.tsx:121` (arrow-key and `x`/`X` guard checking `INPUT`/`TEXTAREA` only, missing `isContentEditable`): use `isTextInputTarget()`.
-  - `src/renderer/components/Crew/CrewModal.tsx:362` (Escape handler checking `activeEl.tagName === 'INPUT'` plus `boardFilterInputRef.current` or `aria-label` containing `'filter'` to blur a focused filter input): may differ on purpose because it blurs a specific filter `<input>` rather than guarding a generic text-entry surface.
-  - `src/renderer/hooks/usePluginKeybindings.ts:107` (`isEditableTarget` checking `INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`): may differ on purpose because it also excludes `SELECT` (neither `isTextInputTarget()` nor `isEditingTextTarget()` checks `SELECT`); can compose `isTextInputTarget(el) || el.tagName === 'SELECT'` if consolidated.
-- **DO NOT TOUCH (3 original sites that differ on purpose):** `usePipelineKeyboard.ts:86`, `GitDiffViewer.tsx:93`, `MediaViewer.tsx:561`.
+- **DO NOT TOUCH (5 sites that differ on purpose):**
+  - `src/renderer/hooks/cue/usePipelineKeyboard.ts:86`, `src/renderer/components/GitDiffViewer.tsx:94`, `src/renderer/components/FilePreview/MediaViewer.tsx:564` (3 original sites).
+  - `src/renderer/components/Crew/CrewModal.tsx:362`: Escape rung 2 blurs a specific focused filter `<input>` (matched by `boardFilterInputRef.current` or `aria-label` containing `'filter'`), not a generic text-entry guard.
+  - `src/renderer/hooks/usePluginKeybindings.ts:107`: `isEditableTarget` also excludes `SELECT` (native select typeahead), which neither `isTextInputTarget()` nor `isEditingTextTarget()` checks.
 
 ### 42. Per-character Text Width Estimates (3 inline copies, 3 different constants)
 
