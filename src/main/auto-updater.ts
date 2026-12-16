@@ -457,6 +457,8 @@ function setupIpcHandlers(): void {
 		if (watchInstall) autoUpdater.once('error', noteInstallError);
 		try {
 			autoUpdater.quitAndInstall(false, true);
+		} catch (err) {
+			noteInstallError(err);
 		} finally {
 			if (watchInstall) autoUpdater.removeListener('error', noteInstallError);
 			if (appImage && install.error) app.requestSingleInstanceLock();

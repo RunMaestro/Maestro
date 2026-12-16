@@ -1495,6 +1495,7 @@ app
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
 		});
+		processManager.setRestartCommittedCheck(() => quitHandler?.isRestartCommitted() ?? false);
 		// Durable SSH turns the last run left running at quit: their tabs are busy
 		// from the first look, and they reattach only when a renderer asks for
 		// them, so their output and their end reach a tab. Until then the remote

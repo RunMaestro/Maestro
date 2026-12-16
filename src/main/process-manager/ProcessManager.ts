@@ -318,6 +318,13 @@ export class ProcessManager extends EventEmitter {
 		this._sshCommandRunner = value;
 	}
 
+	private isRestartCommitted: (() => boolean) | null = null;
+
+	/** Register a restart-commitment predicate so every spawn path refuses once a restart commits. */
+	setRestartCommittedCheck(check: (() => boolean) | null): void {
+		this.isRestartCommitted = check;
+	}
+
 	/**
 	 * Spawn a new process for a session.
 	 *
@@ -325,6 +332,13 @@ export class ProcessManager extends EventEmitter {
 	 * creation attaches to a live handle; generic terminal spawn can still replace it.
 	 */
 	spawn(config: ProcessConfig): SpawnResult {
+		if (this.isRestartCommitted?.()) {
+			return {
+				pid: 0,
+				success: false,
+				error: 'Maestro is restarting; new turns cannot start right now.',
+			};
+		}
 		// Capture before spawner callbacks can mutate the caller's record.
 		// This is an opaque correlation echo, never an ownership claim.
 		// Invalid untyped inputs remain absent rather than manufacturing a token.

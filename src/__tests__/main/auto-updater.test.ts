@@ -436,6 +436,23 @@ describe('main/auto-updater', () => {
 			expect(status.error).toContain('Command sudo exited with code 1');
 			expect(status.error).toContain(`sudo apt install '${DEB}'`);
 		});
+
+		it('catches a synchronous throw from quitAndInstall and resets install confirmation', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			const onInstallFailed = vi.fn();
+			const { install } = await setup(vi.fn(), onInstallFailed);
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				throw new Error('installer boom');
+			});
+
+			const result = await install();
+
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('installer boom'),
+			});
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	describe('Linux install helpers', () => {
