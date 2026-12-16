@@ -195,19 +195,21 @@ export class FederationPairingSession {
 			throw new Error(SELF_PAIR_ERROR);
 		}
 		this.completionError = undefined;
-		const task = this.completeConnection(connection)
-			.then(() => {
-				this.emitState();
-			})
-			.catch((error) => {
-				this.completionError = error instanceof Error ? error.message : String(error);
-				this.emitState();
-			})
-			.finally(() => {
+		const task = this.completeConnection(connection).then(
+			() => {
 				if (this.pendingCompletion === task) {
 					this.pendingCompletion = null;
 				}
-			});
+				this.emitState();
+			},
+			(error) => {
+				if (this.pendingCompletion === task) {
+					this.pendingCompletion = null;
+				}
+				this.completionError = error instanceof Error ? error.message : String(error);
+				this.emitState();
+			}
+		);
 		this.pendingCompletion = task;
 	}
 
@@ -271,6 +273,15 @@ export class FederationPairingSession {
 			return {
 				discovery: base.discovery,
 				pairing: { phase: 'cancelled', error: this.completionError },
+			};
+		}
+		if (
+			this.pendingCompletion &&
+			(base.pairing.phase === 'connected' || base.pairing.phase === 'paired')
+		) {
+			return {
+				discovery: base.discovery,
+				pairing: { ...base.pairing, phase: 'finishing' },
 			};
 		}
 		return base;

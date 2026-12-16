@@ -335,29 +335,30 @@ export function syncHostedAgents(): void {
 				current === session ? next : projectHostedSession(current, input)
 			);
 		}
+		// A background tab's saved transcript, read when a turn's own entries are not here yet.
+		const slotOf = (tabId: string) =>
+			usePeerMirrorStore.getState().transcripts[hosted.peerId]?.[
+				liveTurnKey(hosted.agentId, tabId)
+			];
+		const transcript: HostedTranscriptAccess = {
+			// The rule the shown tab's read follows: never while one is out, never again after one
+			// failed (the next stale mark or reconnect asks again), so a failing host is not polled.
+			read: (tabId) => {
+				const slot = slotOf(tabId);
+				if (!hosted.connected || slot?.loading || slot?.error) return;
+				if (!slot || slot.stale || !slot.loaded) {
+					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
+				}
+			},
+			isCurrent: (tabId) => {
+				const slot = slotOf(tabId);
+				return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
+			},
+		};
+		// A consult of a turn the host queued fires in the window that armed it (its own
+		// `mentionsAwaitingHostStart` map), including secondary windows and web-desktop tabs.
+		fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
 		if (!readOnlyProjection) {
-			// A background tab's saved transcript, read when a turn's own entries are not here yet.
-			const slotOf = (tabId: string) =>
-				usePeerMirrorStore.getState().transcripts[hosted.peerId]?.[
-					liveTurnKey(hosted.agentId, tabId)
-				];
-			const transcript: HostedTranscriptAccess = {
-				// The rule the shown tab's read follows: never while one is out, never again after one
-				// failed (the next stale mark or reconnect asks again), so a failing host is not polled.
-				read: (tabId) => {
-					const slot = slotOf(tabId);
-					if (!hosted.connected || slot?.loading || slot?.error) return;
-					if (!slot || slot.stale || !slot.loaded) {
-						void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
-					}
-				},
-				isCurrent: (tabId) => {
-					const slot = slotOf(tabId);
-					return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
-				},
-			};
-			// A consult of a turn the host queued fires as that turn starts.
-			fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
 			// A hand-off armed on a turn the host runs releases when the host's turn ends, with the
 			// answer the host saved.
 			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
@@ -405,6 +406,8 @@ export function startHostedAgentSync(
 		const deadlines = (
 			readOnlyProjection
 				? [
+						// Window-owned hosted @mention consults still expire/fire in the sending window.
+						nextHostStartDeadline(),
 						// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
 						nextHostHandOverDeadline(),
 					]

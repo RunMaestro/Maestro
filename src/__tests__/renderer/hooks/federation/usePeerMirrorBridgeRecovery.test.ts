@@ -464,10 +464,11 @@ describe('startHostedAgentSync readOnlyProjection mode', () => {
 			'live browser transcript',
 		]);
 
-		// Hub-owned write/retry/mention/handoff side-effects are skipped.
+		// Hub-owned write/retry/handoff side-effects are skipped, while window-owned
+		// hosted @mention consults still fire in the sending window.
 		expect(sideEffects.createPendingHostTabs).not.toHaveBeenCalled();
 		expect(sideEffects.retryConnectionOutagesNow).not.toHaveBeenCalled();
-		expect(sideEffects.fireHostStartedMentions).not.toHaveBeenCalled();
+		expect(sideEffects.fireHostStartedMentions).toHaveBeenCalled();
 		expect(sideEffects.followHostedHandoffs).not.toHaveBeenCalled();
 
 		// Turning hosting off does not release local records from a read-only projection.

@@ -575,4 +575,103 @@ describe('FederationPairingSession', () => {
 		expect(credentials.get).not.toHaveBeenCalled();
 		controller.close();
 	});
+
+	it('reports phase="finishing" until station persistence settles, then reports connected or cancelled error', async () => {
+		const safeSend = vi.fn();
+		let capturedConnect: ((connection: DiscoveredConnection) => void) | undefined;
+		let capturedChanged: (() => void) | undefined;
+
+		let resolveUpsert: ((value: PairedStationConfig) => void) | undefined;
+		let rejectUpsert: ((reason?: unknown) => void) | undefined;
+		const upsertSpy = vi.spyOn(pairedStationsStore, 'upsert');
+
+		const connectedState: DiscoveryPairingState = {
+			...EMPTY_PAIRING_STATE,
+			pairing: { phase: 'connected' },
+		};
+		const fakeController: PairingControllerLike = {
+			snapshot: vi.fn(() => connectedState),
+			control: vi.fn(async () => undefined),
+			close: vi.fn(),
+		};
+
+		const session = new FederationPairingSession({
+			pairedStationsStore,
+			stationsStore,
+			credentials,
+			safeSend,
+			createController: (changed, _profiles, connect) => {
+				capturedChanged = changed;
+				capturedConnect = connect;
+				return fakeController;
+			},
+		});
+
+		const conn: DiscoveredConnection = {
+			profile: {
+				id: 'discovered-finishing',
+				name: 'Studio Mac',
+				transport: 'tailscale',
+				url: 'http://100.64.0.99:4123/.well-known/maestro/connect',
+				instanceId: 'remote-studio-mac',
+			},
+			capabilities: ['sessions'],
+			credential: 'cred-token',
+			peerId: 'node-studio',
+		};
+
+		// 1. Success path: while upsert is pending, status() and pushed snapshots report "finishing",
+		// never "connected", until persistence completes.
+		upsertSpy.mockImplementationOnce(
+			() =>
+				new Promise<PairedStationConfig>((resolve) => {
+					resolveUpsert = resolve;
+				})
+		);
+		capturedConnect?.(conn);
+		capturedChanged?.();
+		expect(session.status().pairing.phase).toBe('finishing');
+		expect(safeSend).toHaveBeenLastCalledWith(
+			FEDERATION_PAIR_STATE_CHANNEL,
+			expect.objectContaining({ pairing: expect.objectContaining({ phase: 'finishing' }) })
+		);
+
+		resolveUpsert?.({
+			stationId: 'paired:studio-1',
+			displayName: 'Studio Mac',
+			instanceId: 'remote-studio-mac',
+			transport: {
+				kind: 'tailscale',
+				origin: 'http://100.64.0.99:4123',
+				tailscaleNodeId: 'node-studio',
+			},
+			enabled: true,
+			createdAt: 1_700_000_000_000,
+		});
+		await session.flushPending();
+		expect(session.status().pairing.phase).toBe('connected');
+		expect(safeSend).toHaveBeenLastCalledWith(
+			FEDERATION_PAIR_STATE_CHANNEL,
+			expect.objectContaining({ pairing: expect.objectContaining({ phase: 'connected' }) })
+		);
+
+		// 2. Failure path: if persistence fails, status() moves from "finishing" to "cancelled" with error.
+		safeSend.mockClear();
+		upsertSpy.mockImplementationOnce(
+			() =>
+				new Promise<PairedStationConfig>((_resolve, reject) => {
+					rejectUpsert = reject;
+				})
+		);
+		capturedConnect?.(conn);
+		expect(session.status().pairing.phase).toBe('finishing');
+
+		rejectUpsert?.(new Error('disk full'));
+		await session.flushPending();
+		expect(session.status().pairing).toEqual({ phase: 'cancelled', error: 'disk full' });
+		expect(safeSend).toHaveBeenLastCalledWith(
+			FEDERATION_PAIR_STATE_CHANNEL,
+			expect.objectContaining({ pairing: { phase: 'cancelled', error: 'disk full' } })
+		);
+	});
 });

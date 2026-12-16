@@ -71,6 +71,7 @@ const ACTIVE_PAIRING_PHASES = new Set([
 	'awaiting-host',
 	'pin-issued',
 	'awaiting-confirmation',
+	'finishing',
 ]);
 
 function getPairingBridge(): PairingFederationBridge | undefined {
@@ -663,6 +664,16 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 						>
 							<Spinner size={16} color={theme.colors.accent} decorative />
 							<span>Confirm access on the other computer</span>
+						</div>
+					)}
+
+					{pairingPhase === 'finishing' && (
+						<div
+							className="flex items-center gap-2 text-sm"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Spinner size={16} color={theme.colors.accent} decorative />
+							<span>Saving paired station...</span>
 						</div>
 					)}
 
