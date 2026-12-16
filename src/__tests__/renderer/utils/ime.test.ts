@@ -54,6 +54,22 @@ describe('isImeComposing', () => {
 		expect(isImeComposing(keyEvent({ key: 'Enter', ...SAFARI_229 }))).toBe(false);
 	});
 
+	it('tracks real composition events dispatched anywhere in the document', () => {
+		const input = document.createElement('input');
+		document.body.appendChild(input);
+		try {
+			input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+			expect(isImeComposing(keyEvent({ key: 'Enter', ...SAFARI_229 }))).toBe(true);
+
+			const now = vi.spyOn(performance, 'now').mockReturnValue(9000);
+			input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+			now.mockReturnValue(9000 + IME_COMPOSITION_END_GRACE_MS + 1);
+			expect(isImeComposing(keyEvent({ key: 'Enter', ...SAFARI_229 }))).toBe(false);
+		} finally {
+			input.remove();
+		}
+	});
+
 	it('supports native DOM KeyboardEvents as well', () => {
 		const nativeComposing = new KeyboardEvent('keydown', { key: 'Escape' });
 		Object.defineProperty(nativeComposing, 'isComposing', { value: true, configurable: true });
