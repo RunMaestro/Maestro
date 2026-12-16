@@ -21,6 +21,8 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 	startTunnel: vi.fn(),
 	stopTunnel: vi.fn(),
 	turnLiveModeOff: vi.fn(),
+	getNamedTunnelSummary: vi.fn(),
+	setNamedTunnel: vi.fn(),
 }));
 
 import {
@@ -29,6 +31,8 @@ import {
 	handleLiveStop,
 	handleLiveTunnelStart,
 	handleLiveTunnelStop,
+	handleLiveTunnelConfigGet,
+	handleLiveTunnelConfigSet,
 } from '../../../../main/web-server/handlers/messageHandlers/liveMode';
 import {
 	getLiveModeDependencies,
@@ -38,6 +42,8 @@ import {
 	startTunnel,
 	stopTunnel,
 	turnLiveModeOff,
+	getNamedTunnelSummary,
+	setNamedTunnel,
 } from '../../../../main/web-server/live-mode';
 
 const STATE = {
@@ -65,7 +71,7 @@ function makeClient() {
 	};
 }
 
-const deps = { getWebServer: vi.fn(() => ({})) };
+const deps = { getWebServer: vi.fn(() => ({})), machineLocalStore: { get: vi.fn(), set: vi.fn() } };
 
 /** A socket that presented this boot's CLI secret. */
 const CLI = { id: 'cli', cli: true } as never;
@@ -98,6 +104,8 @@ describe('live_* WebSocket handlers', () => {
 		['live_stop', handleLiveStop],
 		['live_tunnel_start', handleLiveTunnelStart],
 		['live_tunnel_stop', handleLiveTunnelStop],
+		['live_tunnel_config_get', handleLiveTunnelConfigGet],
+		['live_tunnel_config_set', handleLiveTunnelConfigSet],
 	] as const)('%s refuses a browser client (LAN or tunnel)', async (type, handle) => {
 		const ctx = makeCtx();
 		const browser = { id: 'phone' } as never;
@@ -116,6 +124,7 @@ describe('live_* WebSocket handlers', () => {
 		expect(turnLiveModeOff).not.toHaveBeenCalled();
 		expect(startTunnel).not.toHaveBeenCalled();
 		expect(stopTunnel).not.toHaveBeenCalled();
+		expect(setNamedTunnel).not.toHaveBeenCalled();
 	});
 
 	it('answers with an error before startup has registered the deps', async () => {
@@ -216,5 +225,67 @@ describe('live_* WebSocket handlers', () => {
 			CLI,
 			expect.objectContaining({ type: 'live_tunnel_stop_result', success: true, ...STATE })
 		);
+	});
+
+	describe('live_tunnel_config', () => {
+		const SUMMARY = {
+			hostname: 'maestro.example.com',
+			kind: 'name' as const,
+			name: 'maestro',
+			service: 'http://127.0.0.1:8080',
+		};
+
+		it('get reports the saved tunnel from the machine-local store', () => {
+			vi.mocked(getNamedTunnelSummary).mockReturnValue(SUMMARY);
+			const ctx = makeCtx();
+			handleLiveTunnelConfigGet(ctx, CLI, { type: 'live_tunnel_config_get', requestId: 'r1' });
+
+			expect(getNamedTunnelSummary).toHaveBeenCalledWith({}, deps.machineLocalStore);
+			expect(ctx.send).toHaveBeenCalledWith(
+				CLI,
+				expect.objectContaining({
+					type: 'live_tunnel_config_get_result',
+					success: true,
+					namedTunnel: SUMMARY,
+					requestId: 'r1',
+				})
+			);
+		});
+
+		it('set passes the config through and relays the result', async () => {
+			vi.mocked(setNamedTunnel).mockResolvedValue({ success: true, namedTunnel: SUMMARY });
+			const ctx = makeCtx();
+			await handleLiveTunnelConfigSet(ctx, CLI, {
+				type: 'live_tunnel_config_set',
+				requestId: 'r1',
+				config: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			} as never);
+
+			expect(setNamedTunnel).toHaveBeenCalledWith(
+				{ hostname: 'maestro.example.com', tunnel: 'maestro' },
+				{},
+				undefined,
+				deps.machineLocalStore
+			);
+			expect(ctx.send).toHaveBeenCalledWith(
+				CLI,
+				expect.objectContaining({
+					type: 'live_tunnel_config_set_result',
+					success: true,
+					namedTunnel: SUMMARY,
+				})
+			);
+		});
+
+		it('set with config null clears the tunnel', async () => {
+			vi.mocked(setNamedTunnel).mockResolvedValue({ success: true, namedTunnel: null });
+			await handleLiveTunnelConfigSet(makeCtx(), CLI, {
+				type: 'live_tunnel_config_set',
+				requestId: 'r1',
+				config: null,
+			} as never);
+
+			expect(setNamedTunnel).toHaveBeenCalledWith(null, {}, undefined, deps.machineLocalStore);
+		});
 	});
 });

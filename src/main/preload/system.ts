@@ -77,6 +77,11 @@ export function createTunnelApi() {
 		start: () => ipcRenderer.invoke('tunnel:start'),
 		stop: () => ipcRenderer.invoke('tunnel:stop'),
 		getStatus: () => ipcRenderer.invoke('tunnel:getStatus'),
+		/** The saved named tunnel (no token), or null for a quick tunnel. */
+		getNamedTunnel: () => ipcRenderer.invoke('tunnel:getNamedTunnel'),
+		/** Save the user's own tunnel, or clear it with null. Restarts a running tunnel. */
+		setNamedTunnel: (input: { hostname: string; tunnel: string } | null) =>
+			ipcRenderer.invoke('tunnel:setNamedTunnel', input),
 	};
 }
 

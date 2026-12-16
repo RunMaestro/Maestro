@@ -2296,6 +2296,13 @@ interface MaestroAPI {
 		start: () => Promise<{ success: boolean; url?: string; error?: string }>;
 		stop: () => Promise<{ success: boolean }>;
 		getStatus: () => Promise<{ isRunning: boolean; url: string | null; error: string | null }>;
+		getNamedTunnel: () => Promise<import('../shared/liveMode').NamedTunnelSummary | null>;
+		setNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<{
+			success: boolean;
+			error?: string;
+			namedTunnel: import('../shared/liveMode').NamedTunnelSummary | null;
+			tunnel?: { success: boolean; url?: string; error?: string };
+		}>;
 	};
 	sshRemote: {
 		saveConfig: (config: {

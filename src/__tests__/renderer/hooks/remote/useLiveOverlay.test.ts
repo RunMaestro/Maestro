@@ -123,4 +123,108 @@ describe('useLiveOverlay', () => {
 			expect(result.current.tunnelUrl).toBeNull();
 		});
 	});
+
+	describe('named tunnel', () => {
+		const originalMaestro = (window as any).maestro;
+		const SUMMARY = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: 'http://127.0.0.1:8080',
+		};
+		let emit: ((state: any) => void) | null = null;
+		const setNamedTunnel = vi.fn();
+		const getNamedTunnel = vi.fn();
+
+		beforeEach(() => {
+			emit = null;
+			setNamedTunnel.mockReset();
+			getNamedTunnel.mockReset();
+			getNamedTunnel.mockResolvedValue(SUMMARY);
+			(window as any).maestro = {
+				...originalMaestro,
+				live: {
+					onStateChanged: vi.fn((handler: (state: any) => void) => {
+						emit = handler;
+						return vi.fn();
+					}),
+				},
+				tunnel: {
+					getStatus: vi.fn().mockResolvedValue({ isRunning: false, url: null, error: null }),
+					isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
+					getNamedTunnel,
+					setNamedTunnel,
+				},
+			};
+		});
+
+		afterEach(() => {
+			(window as any).maestro = originalMaestro;
+		});
+
+		it('reads the saved tunnel when the panel opens', async () => {
+			const { result } = renderHook(() => useLiveOverlay(true));
+			expect(getNamedTunnel).not.toHaveBeenCalled();
+
+			await act(async () => {
+				result.current.setLiveOverlayOpen(true);
+			});
+
+			expect(getNamedTunnel).toHaveBeenCalled();
+			expect(result.current.namedTunnel).toEqual(SUMMARY);
+		});
+
+		it('follows the tunnel setting main pushes, and keeps it when a push omits it', () => {
+			const { result } = renderHook(() => useLiveOverlay(true));
+			const tunnel = { isRunning: false, url: null, error: null };
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel, namedTunnel: SUMMARY }));
+			expect(result.current.namedTunnel).toEqual(SUMMARY);
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel }));
+			expect(result.current.namedTunnel).toEqual(SUMMARY);
+
+			act(() => emit!({ live: true, url: 'http://x/tok', tunnel, namedTunnel: null }));
+			expect(result.current.namedTunnel).toBeNull();
+		});
+
+		it('save shows the restarted tunnel at its fixed address', async () => {
+			setNamedTunnel.mockResolvedValue({
+				success: true,
+				namedTunnel: SUMMARY,
+				tunnel: { success: true, url: 'https://maestro.example.com/tok' },
+			});
+			const { result } = renderHook(() => useLiveOverlay(true));
+
+			let error: string | null = 'unset';
+			await act(async () => {
+				error = await result.current.saveNamedTunnel({
+					hostname: 'maestro.example.com',
+					tunnel: 'maestro',
+				});
+			});
+
+			expect(error).toBeNull();
+			expect(result.current.namedTunnel).toEqual(SUMMARY);
+			expect(result.current.tunnelStatus).toBe('connected');
+			expect(result.current.tunnelUrl).toBe('https://maestro.example.com/tok');
+		});
+
+		it('save returns the refusal so the form can show it', async () => {
+			setNamedTunnel.mockResolvedValue({
+				success: false,
+				error: 'Enter the public hostname',
+				namedTunnel: null,
+			});
+			const { result } = renderHook(() => useLiveOverlay(true));
+
+			let error: string | null = null;
+			await act(async () => {
+				error = await result.current.saveNamedTunnel({ hostname: 'nope', tunnel: 'maestro' });
+			});
+
+			expect(error).toBe('Enter the public hostname');
+			expect(result.current.tunnelStatus).toBe('off');
+		});
+	});
 });

@@ -2,7 +2,7 @@
  * Live Mode WebSocket message handlers: `maestro-cli live`.
  *
  * Handles: live_status, live_start, live_stop, live_tunnel_start,
- * live_tunnel_stop. Every one calls the Live Mode service the LIVE panel's IPC
+ * live_tunnel_stop, live_tunnel_config_get, live_tunnel_config_set. Every one calls the Live Mode service the LIVE panel's IPC
  * handlers call, so the CLI and the panel cannot drift. CLI sockets only.
  *
  * Turning Live on or off REPLACES the server this socket is connected to (the
@@ -17,6 +17,8 @@ import { isCloudflaredInstalled } from '../../../utils/cliDetection';
 import {
 	getLiveModeDependencies,
 	getLiveModeState,
+	getNamedTunnelSummary,
+	setNamedTunnel,
 	isLiveModeOn,
 	startLiveServer,
 	startTunnel,
@@ -220,6 +222,63 @@ export async function handleLiveTunnelStop(
 	} catch (error) {
 		ctx.send(client, {
 			type: 'live_tunnel_stop_result',
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+			requestId: message.requestId,
+		});
+	}
+}
+
+/** live_tunnel_config_get - the saved named tunnel (never its token). */
+export function handleLiveTunnelConfigGet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const deps = requireDeps(ctx, client, message, 'live_tunnel_config_get_result');
+	if (!deps) return;
+	ctx.send(client, {
+		type: 'live_tunnel_config_get_result',
+		success: true,
+		namedTunnel: getNamedTunnelSummary(deps.getWebServer(), deps.machineLocalStore),
+		requestId: message.requestId,
+	});
+}
+
+/**
+ * live_tunnel_config_set - save the user's own Cloudflare tunnel, or clear it
+ * with `config: null`. A running tunnel moves onto the new setting.
+ */
+export async function handleLiveTunnelConfigSet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	const deps = requireDeps(ctx, client, message, 'live_tunnel_config_set_result');
+	if (!deps) return;
+	const raw = (message as { config?: unknown }).config;
+	const input =
+		raw && typeof raw === 'object'
+			? {
+					hostname: String((raw as { hostname?: unknown }).hostname ?? ''),
+					tunnel: String((raw as { tunnel?: unknown }).tunnel ?? ''),
+				}
+			: null;
+	try {
+		const result = await setNamedTunnel(
+			input,
+			deps.getWebServer(),
+			undefined,
+			deps.machineLocalStore
+		);
+		ctx.send(client, {
+			type: 'live_tunnel_config_set_result',
+			...result,
+			requestId: message.requestId,
+		});
+	} catch (error) {
+		ctx.send(client, {
+			type: 'live_tunnel_config_set_result',
 			success: false,
 			error: error instanceof Error ? error.message : String(error),
 			requestId: message.requestId,

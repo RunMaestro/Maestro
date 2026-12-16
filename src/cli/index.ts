@@ -210,7 +210,7 @@ import { setTheme } from './commands/set-theme';
 import { gloss } from './commands/gloss';
 import { themeShow, themeExport, themeImport, themeSet } from './commands/theme';
 import { encoreList, encoreSet } from './commands/encore';
-import { liveStatus, liveOn, liveOff, liveTunnel } from './commands/live';
+import { liveStatus, liveOn, liveOff, liveTunnel, liveTunnelConfig } from './commands/live';
 import { setVerbosity } from './output/verbosity';
 import { pianolaWatch, pianolaRules, pianolaAddRule, pianolaLog } from './commands/pianola';
 import { pianolaLearn } from './commands/pianola-learn';
@@ -2492,6 +2492,22 @@ live
 	.description('Start (on) or stop (off) the Cloudflare tunnel. "on" needs the web interface on.')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((state, options) => liveTunnel(state, options));
+
+live
+	.command('tunnel-config')
+	.description(
+		'Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.'
+	)
+	.option('--hostname <host>', 'Public hostname routed to the tunnel (e.g. maestro.example.com)')
+	.option(
+		'--token <token>',
+		'Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file)'
+	)
+	.option('--token-file <path>', 'Read the tunnel token from a file')
+	.option('--name <tunnel>', 'Name or UUID of a tunnel made with `cloudflared tunnel create`')
+	.option('--clear', 'Forget the named tunnel and go back to quick tunnels')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => liveTunnelConfig(options));
 
 // Encore commands - list and toggle experimental Encore features (applies live)
 const encore = program

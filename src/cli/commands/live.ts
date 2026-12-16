@@ -8,11 +8,13 @@
 // reconnect through the refreshed discovery file and poll `live_status` until
 // the swap has landed.
 
+import { readFileSync } from 'fs';
 import { withMaestroClient } from '../services/maestro-client';
 import { sendSimpleCommand, failCommand } from '../services/session-command';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
-import type { LiveModeState } from '../../shared/liveMode';
+import { resolveCliPath } from '../utils/parse';
+import type { LiveModeState, NamedTunnelSummary } from '../../shared/liveMode';
 
 /** How long to wait for the server swap before giving up. */
 const SWAP_TIMEOUT_MS = 20_000;
@@ -103,6 +105,7 @@ function toJson(status: LiveStatusResult): Record<string, unknown> {
 			url: status.tunnel?.url ?? null,
 			error: status.tunnel?.error ?? null,
 		},
+		namedTunnel: status.namedTunnel ?? null,
 		...(status.cloudflaredInstalled === undefined
 			? {}
 			: { cloudflaredInstalled: status.cloudflaredInstalled }),
@@ -124,6 +127,9 @@ function printStatus(status: LiveStatusResult, options: LiveOptions, headline?: 
 		console.log(`  Tunnel: error - ${tunnel.error}`);
 	} else {
 		console.log('  Tunnel: off');
+	}
+	if (status.namedTunnel) {
+		console.log(`  Named tunnel: ${describeNamedTunnel(status.namedTunnel)}`);
 	}
 	if (status.cloudflaredInstalled === false) {
 		console.log('  cloudflared is not installed, so the tunnel is unavailable.');
@@ -208,6 +214,116 @@ export async function liveTunnel(state: string, options: LiveOptions): Promise<v
 		}
 		const status = await readLiveStatus();
 		printStatus(status, options, normalized === 'on' ? 'Tunnel is on' : 'Tunnel is off');
+	} catch (error) {
+		failCommand(errorMessage(error), options.json);
+	}
+}
+
+interface LiveTunnelConfigOptions extends LiveOptions {
+	hostname?: string;
+	token?: string;
+	tokenFile?: string;
+	name?: string;
+	clear?: boolean;
+}
+
+interface NamedTunnelResult {
+	success: boolean;
+	error?: string;
+	namedTunnel: NamedTunnelSummary | null;
+	tunnel?: TunnelStartResult;
+}
+
+function describeNamedTunnel(summary: NamedTunnelSummary): string {
+	const auth = summary.kind === 'token' ? 'dashboard token' : `tunnel "${summary.name}"`;
+	return `https://${summary.hostname} (${auth})`;
+}
+
+function printNamedTunnel(
+	result: NamedTunnelResult,
+	options: LiveOptions,
+	headline?: string
+): void {
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				namedTunnel: result.namedTunnel,
+				...(result.tunnel ? { tunnel: result.tunnel } : {}),
+			})
+		);
+		return;
+	}
+	if (headline && !isQuiet()) console.log(formatSuccess(headline));
+	const summary = result.namedTunnel;
+	if (!summary) {
+		console.log('Remote Control uses a quick tunnel (a new trycloudflare.com address each start).');
+		return;
+	}
+	console.log(`Named tunnel: ${describeNamedTunnel(summary)}`);
+	if (summary.kind === 'token') {
+		console.log(
+			summary.service
+				? `  In Cloudflare, point the public hostname's service at ${summary.service}`
+				: '  Turn the web interface on to see the service address the public hostname must point at.'
+		);
+	}
+	if (result.tunnel && !result.tunnel.success) {
+		console.log(`  Tunnel restart failed: ${result.tunnel.error ?? 'unknown error'}`);
+	} else if (result.tunnel?.url) {
+		console.log(`  Tunnel: ${result.tunnel.url}`);
+	}
+}
+
+/**
+ * `maestro-cli live tunnel-config` - show, set, or clear the user's own
+ * Cloudflare tunnel (a fixed Remote Control address). Mirrors the LIVE panel's
+ * "Your own domain" form.
+ */
+export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promise<void> {
+	try {
+		const sources = [options.token, options.tokenFile, options.name].filter(
+			(value) => value !== undefined
+		);
+		const writing = options.clear || options.hostname !== undefined || sources.length > 0;
+
+		if (!writing) {
+			const result = await sendSimpleCommand<NamedTunnelResult>(
+				{ type: 'live_tunnel_config_get' },
+				'live_tunnel_config_get_result'
+			);
+			if (!result.success) throw new Error(result.error || 'Failed to read the named tunnel');
+			printNamedTunnel(result, options);
+			return;
+		}
+
+		let config: { hostname: string; tunnel: string } | null = null;
+		if (!options.clear) {
+			if (!options.hostname) throw new Error("Pass --hostname with the tunnel's public hostname.");
+			if (sources.length !== 1) {
+				throw new Error('Pass exactly one of --token, --token-file, or --name.');
+			}
+			const tunnel = options.tokenFile
+				? readFileSync(resolveCliPath(options.tokenFile), 'utf8').trim()
+				: (options.token ?? options.name ?? '').trim();
+			config = { hostname: options.hostname, tunnel };
+		} else if (options.hostname !== undefined || sources.length > 0) {
+			throw new Error('--clear takes no other options.');
+		}
+
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<NamedTunnelResult>(
+				{ type: 'live_tunnel_config_set', config },
+				'live_tunnel_config_set_result',
+				TUNNEL_TIMEOUT_MS
+			)
+		);
+		if (!result.success) throw new Error(result.error || 'Failed to save the named tunnel');
+		printNamedTunnel(
+			result,
+			options,
+			config ? 'Named tunnel saved' : 'Named tunnel removed; Remote Control uses a quick tunnel'
+		);
 	} catch (error) {
 		failCommand(errorMessage(error), options.json);
 	}

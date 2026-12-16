@@ -740,6 +740,8 @@ function SessionListInner(props: SessionListProps) {
 		tunnelError,
 		activeUrlTab,
 		setActiveUrlTab,
+		namedTunnel,
+		saveNamedTunnel,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -1696,6 +1698,8 @@ function SessionListInner(props: SessionListProps) {
 											setLiveOverlayOpen={setLiveOverlayOpen}
 											restartWebServer={restartWebServer}
 											restartTunnel={restartTunnel}
+											namedTunnel={namedTunnel}
+											saveNamedTunnel={saveNamedTunnel}
 										/>
 									)}
 								</div>

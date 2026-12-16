@@ -54,6 +54,8 @@ function createDefaultProps(overrides: Partial<Parameters<typeof LiveOverlayPane
 		setLiveOverlayOpen: vi.fn(),
 		restartWebServer: vi.fn(),
 		restartTunnel: vi.fn(),
+		namedTunnel: null,
+		saveNamedTunnel: vi.fn().mockResolvedValue(null),
 		...overrides,
 	};
 }
@@ -277,6 +279,100 @@ describe('LiveOverlayPanel', () => {
 	// -----------------------------------------------------------------------
 	// Persistent Web Link
 	// -----------------------------------------------------------------------
+	describe('your own domain (named tunnel)', () => {
+		const NAMED = {
+			hostname: 'maestro.example.com',
+			kind: 'token' as const,
+			name: null,
+			service: 'http://127.0.0.1:3456',
+		};
+
+		it('offers a fixed address while Remote Control uses a quick tunnel', () => {
+			render(<LiveOverlayPanel {...createDefaultProps()} />);
+			expect(screen.getByText(/a new address every start/)).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Use your own domain' })).toBeInTheDocument();
+			expect(
+				screen.getByText(/The remote URL still changes unless you use your own domain/)
+			).toBeInTheDocument();
+		});
+
+		it('saves the hostname and token the user enters', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue(null);
+			render(<LiveOverlayPanel {...createDefaultProps({ saveNamedTunnel })} />);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+			fireEvent.change(screen.getByLabelText('Public hostname'), {
+				target: { value: 'maestro.example.com' },
+			});
+			fireEvent.change(screen.getByLabelText('Tunnel token or tunnel name'), {
+				target: { value: 'maestro' },
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+			});
+
+			expect(saveNamedTunnel).toHaveBeenCalledWith({
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(screen.queryByLabelText('Public hostname')).not.toBeInTheDocument();
+		});
+
+		it('keeps the form open and shows the error when the save is refused', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue('Enter the public hostname');
+			render(<LiveOverlayPanel {...createDefaultProps({ saveNamedTunnel })} />);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+			fireEvent.change(screen.getByLabelText('Public hostname'), { target: { value: 'nope' } });
+			fireEvent.change(screen.getByLabelText('Tunnel token or tunnel name'), {
+				target: { value: 'maestro' },
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+			});
+
+			expect(screen.getByText('Enter the public hostname')).toBeInTheDocument();
+			expect(screen.getByLabelText('Public hostname')).toBeInTheDocument();
+		});
+
+		it('shows the saved hostname and the service Cloudflare must point at', () => {
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({ namedTunnel: NAMED, persistentWebLink: true })}
+				/>
+			);
+			expect(screen.getByText('maestro.example.com')).toBeInTheDocument();
+			expect(screen.getByText('http://127.0.0.1:3456')).toBeInTheDocument();
+			expect(
+				screen.getByText('Same local and remote URL after restarts and updates.')
+			).toBeInTheDocument();
+			expect(screen.queryByText(/Turn on Persistent Web Link/)).not.toBeInTheDocument();
+		});
+
+		it('warns that the URL still changes without a Persistent Web Link', () => {
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({ namedTunnel: NAMED, persistentWebLink: false })}
+				/>
+			);
+			expect(screen.getByText(/Turn on Persistent Web Link below/)).toBeInTheDocument();
+		});
+
+		it('Remove goes back to a quick tunnel', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue(null);
+			render(<LiveOverlayPanel {...createDefaultProps({ namedTunnel: NAMED, saveNamedTunnel })} />);
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+			});
+			expect(saveNamedTunnel).toHaveBeenCalledWith(null);
+		});
+
+		it('is hidden while cloudflared is not installed', () => {
+			render(<LiveOverlayPanel {...createDefaultProps({ cloudflaredInstalled: false })} />);
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+		});
+	});
+
 	describe('persistent web link', () => {
 		it('renders the toggle as a switch reflecting the current value', () => {
 			render(<LiveOverlayPanel {...createDefaultProps({ persistentWebLink: true })} />);

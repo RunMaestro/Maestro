@@ -1,13 +1,19 @@
 /**
  * @file live.test.ts
- * @description Tests for the `live status|on|off|tunnel` CLI commands.
+ * @description Tests for the `live status|on|off|tunnel|tunnel-config` CLI commands.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
 
-import { liveStatus, liveOn, liveOff, liveTunnel } from '../../../cli/commands/live';
+import {
+	liveStatus,
+	liveOn,
+	liveOff,
+	liveTunnel,
+	liveTunnelConfig,
+} from '../../../cli/commands/live';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
 type Reply = Record<string, unknown> | Error;
@@ -34,13 +40,13 @@ const ON_TUNNEL = {
  * Error reply rejects, the way a dropped connection mid-swap does.
  */
 function route(replies: Record<string, Reply[]>) {
-	const sent: Array<{ type: string; timeout?: number }> = [];
+	const sent: Array<{ type: string; timeout?: number; payload: Record<string, unknown> }> = [];
 	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 		action({
 			sendCommand: vi
 				.fn()
 				.mockImplementation((payload: { type: string }, _rt: string, timeout?: number) => {
-					sent.push({ type: payload.type, timeout });
+					sent.push({ type: payload.type, timeout, payload });
 					const queue = replies[payload.type];
 					if (!queue) return Promise.reject(new Error(`unexpected ${payload.type}`));
 					const reply = queue.length > 1 ? queue.shift()! : queue[0];
@@ -83,6 +89,7 @@ describe('live commands', () => {
 				live: true,
 				url: 'http://192.168.1.5:8080/tok',
 				tunnel: { running: true, url: 'https://abc.trycloudflare.com/tok', error: null },
+				namedTunnel: null,
 				cloudflaredInstalled: true,
 			});
 		});
@@ -198,6 +205,75 @@ describe('live commands', () => {
 			await liveTunnel('off', { json: true });
 			expect(sent.map((s) => s.type)).toEqual(['live_tunnel_stop', 'live_status']);
 			expect(lastJson(logSpy)).toMatchObject({ tunnel: { running: false } });
+		});
+	});
+
+	describe('tunnel-config', () => {
+		const SUMMARY = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: 'http://127.0.0.1:8080',
+		};
+
+		it('shows the saved tunnel when given no options', async () => {
+			const sent = route({
+				live_tunnel_config_get: [{ success: true, namedTunnel: SUMMARY }],
+			});
+			await liveTunnelConfig({ json: true });
+			expect(sent.map((s) => s.type)).toEqual(['live_tunnel_config_get']);
+			expect(lastJson(logSpy)).toEqual({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('saves a hostname and tunnel name', async () => {
+			const sent = route({
+				live_tunnel_config_set: [{ success: true, namedTunnel: SUMMARY }],
+			});
+			await liveTunnelConfig({ hostname: 'maestro.example.com', name: 'maestro', json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'live_tunnel_config_set',
+				config: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+			// A running tunnel restarts on save, which can take as long as a start.
+			expect(sent[0].timeout ?? 0).toBeGreaterThan(30_000);
+			expect(lastJson(logSpy)).toMatchObject({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('clears the tunnel with --clear', async () => {
+			const sent = route({
+				live_tunnel_config_set: [{ success: true, namedTunnel: null }],
+			});
+			await liveTunnelConfig({ clear: true, json: true });
+			expect(sent[0].payload).toEqual({ type: 'live_tunnel_config_set', config: null });
+		});
+
+		it('needs a hostname and exactly one tunnel source before connecting', async () => {
+			await expect(liveTunnelConfig({ name: 'maestro', json: true })).rejects.toThrow('__exit__');
+			await expect(
+				liveTunnelConfig({ hostname: 'maestro.example.com', json: true })
+			).rejects.toThrow('__exit__');
+			await expect(
+				liveTunnelConfig({
+					hostname: 'maestro.example.com',
+					name: 'maestro',
+					token: 'eyJabc',
+					json: true,
+				})
+			).rejects.toThrow('__exit__');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays the app refusing the input', async () => {
+			route({
+				live_tunnel_config_set: [
+					{ success: false, error: 'Enter the public hostname', namedTunnel: null },
+				],
+			});
+			await expect(
+				liveTunnelConfig({ hostname: 'x.trycloudflare.com', name: 'maestro', json: true })
+			).rejects.toThrow('__exit__');
+			expect(String(lastJson(logSpy).error)).toContain('public hostname');
 		});
 	});
 });

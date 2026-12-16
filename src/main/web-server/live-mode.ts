@@ -27,7 +27,14 @@ import {
 	readCliServerInfo,
 } from '../../shared/cli-server-discovery';
 import { getCliSecret } from './auth/cli-secret';
-import type { LiveModeState } from '../../shared/liveMode';
+import {
+	parseNamedTunnelInput,
+	readNamedTunnelConfig,
+	summarizeNamedTunnel,
+	type LiveModeState,
+	type NamedTunnelConfig,
+	type NamedTunnelSummary,
+} from '../../shared/liveMode';
 
 export type { LiveModeState };
 
@@ -52,7 +59,9 @@ export interface LiveModeDependencies {
 /** The machine-local store surface Live Mode uses (`maestro-bootstrap`, or a test double). */
 export interface MachineLocalStore {
 	get(key: 'remoteControlWasOn'): boolean | undefined;
+	get(key: 'remoteControlNamedTunnel'): unknown;
 	set(key: 'remoteControlWasOn', value: boolean): void;
+	set(key: 'remoteControlNamedTunnel', value: NamedTunnelConfig | null): void;
 }
 
 /**
@@ -322,9 +331,19 @@ export const LIVE_LAST_PORT_KEY = 'webInterfaceLastPort';
  * path that brings Live Mode up starts the tunnel again. Quitting does not
  * clear it; turning the tunnel or Live off does. A quick tunnel gets a new
  * `*.trycloudflare.com` address on every start, so this brings the switch
- * back, not the old URL.
+ * back, not the old URL. A named tunnel (`REMOTE_CONTROL_NAMED_TUNNEL_KEY`)
+ * keeps its address, so with one this brings the same URL back.
  */
 export const REMOTE_CONTROL_WAS_ON_KEY = 'remoteControlWasOn';
+
+/**
+ * Machine-local key (`maestro-bootstrap`): the user's own Cloudflare tunnel
+ * (hostname plus token or tunnel name). With it, Remote Control runs that
+ * tunnel and keeps one address across restarts instead of a quick tunnel's new
+ * one. Machine-local for two reasons: the token is a secret, and two machines
+ * running one tunnel would split the hostname's traffic between them.
+ */
+export const REMOTE_CONTROL_NAMED_TUNNEL_KEY = 'remoteControlNamedTunnel';
 
 /**
  * True until the first Live Mode start of this process has run. Only that
@@ -514,6 +533,7 @@ export function getLiveModeState(
 		live,
 		url: live ? webServer.getSecureUrl() : null,
 		tunnel: getTunnelState(webServer, tunnel),
+		namedTunnel: getNamedTunnelSummary(webServer),
 	};
 }
 
@@ -759,8 +779,9 @@ export async function turnLiveModeOff(
 // ============================================================================
 
 /**
- * Start a Cloudflare quick tunnel to the Live Mode server. Refuses while Live
- * is off: the only server running then is the loopback CLI server, and
+ * Start a Cloudflare tunnel to the Live Mode server: the user's own named
+ * tunnel when one is saved on this machine, otherwise a quick tunnel. Refuses
+ * while Live is off: the only server running then is the loopback CLI server, and
  * tunneling it would publish the CLI's control channel to the internet.
  */
 export async function startTunnel(
@@ -780,7 +801,7 @@ export async function startTunnel(
 	const port = parseInt(parsedUrl.port, 10);
 	const tokenPath = parsedUrl.pathname; // e.g., "/7d7f7162-614c-43e2-bb8a-8a8123c2f56a"
 
-	const result = await tunnel.start(port);
+	const result = await tunnel.start(port, readNamedTunnel(machineLocalStore));
 	notifyLiveModeChanged(webServer, tunnel);
 
 	if (result.success && result.url) {
@@ -808,4 +829,102 @@ export async function stopTunnel(
 	rememberRemoteControl(machineLocalStore, false);
 	notifyLiveModeChanged(webServer, tunnel);
 	return { success: true };
+}
+
+// ============================================================================
+// Named Cloudflare tunnel (fixed Remote Control address)
+// ============================================================================
+
+/** The saved named tunnel on this machine, or null (quick tunnel). */
+export function readNamedTunnel(
+	machineLocalStore: MachineLocalStore | undefined = registeredDeps?.machineLocalStore
+): NamedTunnelConfig | null {
+	if (!machineLocalStore) return null;
+	try {
+		return readNamedTunnelConfig(machineLocalStore.get(REMOTE_CONTROL_NAMED_TUNNEL_KEY));
+	} catch (err: any) {
+		logger.warn(`Failed to read the named tunnel: ${err?.message ?? err}`, 'Live');
+		return null;
+	}
+}
+
+/**
+ * The secret-free view of the saved named tunnel, with the origin it must
+ * forward to while Live is on. Null when Remote Control uses a quick tunnel.
+ */
+export function getNamedTunnelSummary(
+	webServer: WebServer | null,
+	machineLocalStore: MachineLocalStore | undefined = registeredDeps?.machineLocalStore
+): NamedTunnelSummary | null {
+	const config = readNamedTunnel(machineLocalStore);
+	if (!config) return null;
+	let port: number | null = null;
+	if (isLiveModeOn(webServer)) {
+		const parsed = parseInt(new URL(webServer.getSecureUrl()).port, 10);
+		port = isBindablePort(parsed) ? parsed : null;
+	}
+	return summarizeNamedTunnel(config, port);
+}
+
+/** Result of saving or clearing the named tunnel. */
+export interface SetNamedTunnelResult {
+	success: boolean;
+	error?: string;
+	namedTunnel: NamedTunnelSummary | null;
+	/** Set when a running tunnel was restarted onto the new setting. */
+	tunnel?: TunnelResult;
+}
+
+/**
+ * Save (or, with null, clear) the user's own Cloudflare tunnel on this machine.
+ * A tunnel already running moves onto the new setting at once, so the address
+ * shown is never one the process is not serving.
+ */
+export async function setNamedTunnel(
+	input: { hostname: string; tunnel: string } | null,
+	webServer: WebServer | null = registeredDeps?.getWebServer() ?? null,
+	tunnel: TunnelManagerLike = defaultTunnelManager,
+	machineLocalStore: MachineLocalStore | undefined = registeredDeps?.machineLocalStore
+): Promise<SetNamedTunnelResult> {
+	if (!machineLocalStore) {
+		return {
+			success: false,
+			error: 'Live mode control is not ready yet. Retry once the app has finished starting.',
+			namedTunnel: null,
+		};
+	}
+
+	let config: NamedTunnelConfig | null = null;
+	if (input) {
+		const parsed = parseNamedTunnelInput(input);
+		if ('error' in parsed) {
+			return {
+				success: false,
+				error: parsed.error,
+				namedTunnel: getNamedTunnelSummary(webServer, machineLocalStore),
+			};
+		}
+		config = parsed.config;
+	}
+
+	machineLocalStore.set(REMOTE_CONTROL_NAMED_TUNNEL_KEY, config);
+	logger.info(
+		config
+			? `Remote Control will use the named tunnel for ${config.hostname}`
+			: 'Remote Control will use a quick tunnel',
+		'Live'
+	);
+
+	let restarted: TunnelResult | undefined;
+	if (tunnel.getStatus().isRunning && isLiveModeOn(webServer)) {
+		restarted = await startTunnel(webServer, tunnel, machineLocalStore);
+	} else {
+		notifyLiveModeChanged(webServer, tunnel);
+	}
+
+	return {
+		success: true,
+		namedTunnel: getNamedTunnelSummary(webServer, machineLocalStore),
+		...(restarted ? { tunnel: restarted } : {}),
+	};
 }

@@ -49,6 +49,9 @@ import {
 	LIVE_LAST_PORT_KEY,
 	LIVE_MODE_WAS_ON_KEY,
 	REMOTE_CONTROL_WAS_ON_KEY,
+	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
+	setNamedTunnel,
+	getNamedTunnelSummary,
 	resetRemoteControlRestoreForTests,
 	type LiveModeDependencies,
 	type TunnelManagerLike,
@@ -79,6 +82,20 @@ function makeTunnel() {
 		stop: vi.fn().mockResolvedValue(undefined),
 		getStatus: vi.fn(() => ({ isRunning: false, url: null, error: null })),
 	} satisfies TunnelManagerLike;
+}
+
+/** A machine-local store double backed by a plain object. */
+function makeMachineStore(initial: Record<string, unknown> = {}) {
+	const data: Record<string, unknown> = { ...initial };
+	return {
+		get: vi.fn((key: string) => data[key]),
+		set: vi.fn((key: string, value: unknown) => {
+			data[key] = value;
+		}),
+	} as never as LiveModeDependencies['machineLocalStore'] & {
+		get: ReturnType<typeof vi.fn>;
+		set: ReturnType<typeof vi.fn>;
+	};
 }
 
 describe('Live Mode service', () => {
@@ -237,8 +254,136 @@ describe('Live Mode service', () => {
 
 			const result = await startTunnel(makeServer() as never, tunnel);
 
-			expect(tunnel.start).toHaveBeenCalledWith(8080);
+			expect(tunnel.start).toHaveBeenCalledWith(8080, null);
 			expect(result).toEqual({ success: true, url: 'https://x.trycloudflare.com/tok' });
+		});
+
+		it('runs the named tunnel saved on this machine, at its fixed hostname', async () => {
+			const tunnel = makeTunnel();
+			tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+			const store = makeMachineStore({
+				remoteControlNamedTunnel: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+
+			const result = await startTunnel(makeServer() as never, tunnel, store);
+
+			expect(tunnel.start).toHaveBeenCalledWith(8080, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(result).toEqual({ success: true, url: 'https://maestro.example.com/tok' });
+		});
+
+		it('falls back to a quick tunnel when the saved named tunnel is malformed', async () => {
+			const tunnel = makeTunnel();
+			tunnel.start.mockResolvedValue({ success: true, url: 'https://x.trycloudflare.com' });
+			const store = makeMachineStore({ remoteControlNamedTunnel: { hostname: 'nope' } });
+
+			await startTunnel(makeServer() as never, tunnel, store);
+
+			expect(tunnel.start).toHaveBeenCalledWith(8080, null);
+		});
+	});
+
+	describe('named tunnel setting', () => {
+		const TUNNEL_TOKEN = btoa(
+			JSON.stringify({
+				a: '0123456789abcdef0123456789abcdef',
+				t: '11111111-2222-3333-4444-555555555555',
+				s: 'c2VjcmV0LXNlY3JldC1zZWNyZXQ=',
+			})
+		);
+
+		it('saves a valid tunnel on this machine and reports it without the token', async () => {
+			const store = makeMachineStore();
+			const tunnel = makeTunnel();
+
+			const result = await setNamedTunnel(
+				{ hostname: 'https://Maestro.example.com/', tunnel: TUNNEL_TOKEN },
+				makeServer() as never,
+				tunnel,
+				store
+			);
+
+			expect(store.set).toHaveBeenCalledWith(REMOTE_CONTROL_NAMED_TUNNEL_KEY, {
+				hostname: 'maestro.example.com',
+				tunnel: TUNNEL_TOKEN,
+			});
+			expect(result).toEqual({
+				success: true,
+				namedTunnel: {
+					hostname: 'maestro.example.com',
+					kind: 'token',
+					name: null,
+					service: 'http://127.0.0.1:8080',
+				},
+			});
+			expect(JSON.stringify(result)).not.toContain(TUNNEL_TOKEN);
+			// Not running, so nothing restarts.
+			expect(tunnel.start).not.toHaveBeenCalled();
+		});
+
+		it('refuses bad input and leaves the saved tunnel alone', async () => {
+			const store = makeMachineStore();
+
+			const result = await setNamedTunnel(
+				{ hostname: 'abc.trycloudflare.com', tunnel: 'maestro' },
+				makeServer() as never,
+				makeTunnel(),
+				store
+			);
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/public hostname/);
+			expect(store.set).not.toHaveBeenCalled();
+		});
+
+		it('moves a running tunnel onto the new setting at once', async () => {
+			const store = makeMachineStore();
+			const tunnel = makeTunnel();
+			tunnel.getStatus.mockReturnValue({
+				isRunning: true,
+				url: 'https://old.trycloudflare.com',
+				error: null,
+			} as never);
+			tunnel.start.mockResolvedValue({ success: true, url: 'https://maestro.example.com' });
+
+			const result = await setNamedTunnel(
+				{ hostname: 'maestro.example.com', tunnel: 'maestro' },
+				makeServer() as never,
+				tunnel,
+				store
+			);
+
+			expect(tunnel.start).toHaveBeenCalledWith(8080, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(result.tunnel).toEqual({ success: true, url: 'https://maestro.example.com/tok' });
+		});
+
+		it('clears the tunnel with null, back to quick tunnels', async () => {
+			const store = makeMachineStore({
+				remoteControlNamedTunnel: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+
+			const result = await setNamedTunnel(null, makeServer() as never, makeTunnel(), store);
+
+			expect(store.set).toHaveBeenCalledWith(REMOTE_CONTROL_NAMED_TUNNEL_KEY, null);
+			expect(result).toEqual({ success: true, namedTunnel: null });
+		});
+
+		it('summarizes the saved tunnel with no service while Live is off', () => {
+			const store = makeMachineStore({
+				remoteControlNamedTunnel: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+
+			expect(getNamedTunnelSummary(null, store)).toEqual({
+				hostname: 'maestro.example.com',
+				kind: 'name',
+				name: 'maestro',
+				service: null,
+			});
 		});
 	});
 

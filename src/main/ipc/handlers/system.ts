@@ -29,7 +29,13 @@ import { checkForUpdates, listRollbackTargets } from '../../update-checker';
 import { sendCheckin } from '../../checkin';
 import { setAllowPrerelease } from '../../auto-updater';
 import { WebServer } from '../../web-server';
-import { startTunnel, stopTunnel, getTunnelState } from '../../web-server/live-mode';
+import {
+	startTunnel,
+	stopTunnel,
+	getTunnelState,
+	getNamedTunnelSummary,
+	setNamedTunnel,
+} from '../../web-server/live-mode';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
 import { MaestroSettings } from './persistence';
@@ -467,6 +473,16 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 	ipcMain.handle('tunnel:stop', async () => stopTunnel(getWebServer(), tunnelManager));
 
 	ipcMain.handle('tunnel:getStatus', async () => getTunnelState(getWebServer(), tunnelManager));
+
+	// The user's own Cloudflare tunnel (fixed Remote Control address). Shared
+	// with `maestro-cli live tunnel config`. The read never returns the token.
+	ipcMain.handle('tunnel:getNamedTunnel', async () => getNamedTunnelSummary(getWebServer()));
+
+	ipcMain.handle(
+		'tunnel:setNamedTunnel',
+		async (_event, input: { hostname: string; tunnel: string } | null) =>
+			setNamedTunnel(input, getWebServer(), tunnelManager)
+	);
 
 	// ============ DevTools Handlers ============
 
