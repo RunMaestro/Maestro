@@ -126,6 +126,19 @@ export function abortRun(run: GroupChatWorkflowRun, reason: string): GroupChatWo
 	return nextRun;
 }
 
+/** Mark a finished run's banner dismissed. An active run, or one already dismissed, is unchanged. */
+export function dismissRun(run: GroupChatWorkflowRun, now = Date.now()): GroupChatWorkflowRun {
+	const nextRun = copyRun(run);
+	if (isRunActive(run) || run.dismissedAt !== undefined) return nextRun;
+	nextRun.dismissedAt = now;
+	return nextRun;
+}
+
+/** Whether a finished run's banner was dismissed, so the Stage Strip hides it. */
+export function isRunDismissed(run: GroupChatWorkflowRun): boolean {
+	return !isRunActive(run) && run.dismissedAt !== undefined;
+}
+
 /** Return the stage at the run's cursor, or null after the final stage. */
 export function getCurrentStage(run: GroupChatWorkflowRun): GroupChatWorkflowStage | null {
 	return run.plan.stages[run.currentStageIndex] ?? null;

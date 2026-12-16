@@ -1268,10 +1268,11 @@ registerGroup(
 		],
 		'stop <chat>': ["Stop a group chat's moderator and participants", groupChatCmd.groupChatStop],
 		'workflow <chat>': [
-			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it",
+			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner",
 			{
 				'--approve': 'Approve the plan waiting for approval (sends the moderator "go")',
 				'--cancel': 'Cancel the workflow that is running or waiting for approval',
+				'--dismiss': "Dismiss a finished (complete or failed) run's banner in the chat",
 			},
 			groupChatCmd.groupChatWorkflow,
 		],
@@ -5679,7 +5680,7 @@ registerSubcommands(
 		),
 		'tab [target]': qcState(
 			'tab',
-			"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
+			"Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)"
 		),
 		'thinking [mode]': qcState(
 			'thinking',

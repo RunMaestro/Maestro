@@ -1,41 +1,12 @@
 /* ---- About Maestro, dressed as the runmaestro.ai house --------------------
- * The stage pieces here (the velvet bar, the hall, the ticket, the two
- * buttons) keep their own colours in every theme, with fixed text on them;
- * the card body between them follows the theme. Colours match
- * utils/theatrePalette.ts. The ticket is the site's `.v3-ticket`, untilted.
+ * The stage pieces here (the hall, the ticket's print) keep their own colours
+ * in every theme, with fixed text on them; the card body between them follows
+ * the theme. Colours match utils/theatrePalette.ts. The ticket itself and the
+ * two buttons are the shared ui/TheatreTicket and ui/TheatreButton.
  */
 
-/* Letterspaced mono, the house's small caps. */
-.about-mono {
-	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
-	text-transform: uppercase;
-	letter-spacing: 0.28em;
-}
-
-/* ---- The velvet bar ---------------------------------------------------- */
-.about-bar {
-	position: relative;
-	height: 38px;
-	flex-shrink: 0;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 0 10px;
-	background: linear-gradient(#5b2d91, #42206e);
-	border-bottom: 1px solid #d4a017;
-	color: #f3e4c2;
-}
-
-.about-bar-title {
-	position: absolute;
-	left: 50%;
-	transform: translateX(-50%);
-	margin: 0;
-	font-size: 10.5px;
-	font-weight: 600;
-	white-space: nowrap;
-	pointer-events: none;
-}
+/* The house's letterspaced mono and the velvet bar live with the shared
+   frame, in ui/TheatreModal.css. */
 
 /* ---- The body: the hall over the stack ---------------------------------- */
 /* The card's scrolling body. The card fits it, so the footer sits on the
@@ -202,40 +173,9 @@
 	}
 }
 
-/* ---- The ticket -------------------------------------------------------- */
-.about-ticket {
-	--stub: 132px;
-	display: flex;
-	color: #2a1440;
-	border-radius: 10px;
-	/* Card stock with a notch punched top and bottom at the perforation. */
-	background:
-		radial-gradient(circle at var(--stub) 0, transparent 8px, #f3e4c2 8.5px) top / 100% 51%
-			no-repeat,
-		radial-gradient(circle at var(--stub) 100%, transparent 8px, #f3e4c2 8.5px) bottom / 100% 51%
-			no-repeat;
-	filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.5));
-}
-
-.about-ticket-stub {
-	width: var(--stub);
-	flex-shrink: 0;
-	margin: 10px 0;
-	padding: 0 8px;
-	border-right: 2px dashed rgba(42, 20, 64, 0.35);
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	text-align: center;
-}
-
-.about-ticket-admit {
-	font-size: 8.5px;
-	font-weight: 600;
-}
-
+/* ---- The ticket's print ---------------------------------------------- */
+/* The stock, stub, body, rows and rule are the shared ticket
+   (ui/TheatreTicket.css); these are About's own lines on it. */
 .about-ticket-since {
 	font-size: 10.5px;
 	font-style: italic;
@@ -263,50 +203,6 @@
 	color: #8a6516;
 }
 
-.about-ticket-body {
-	flex: 1;
-	min-width: 0;
-	margin: 7px;
-	padding: 8px 14px;
-	outline: 1px dashed rgba(42, 20, 64, 0.22);
-	outline-offset: -3px;
-	border-radius: 6px;
-}
-
-.about-ticket-heading {
-	font-size: 9px;
-	font-weight: 600;
-	color: #6b3fa0;
-}
-
-.about-ticket-grid {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 3px 26px;
-	margin-top: 6px;
-	font-size: 12px;
-}
-
-.about-ticket-grid > div,
-.about-ticket-total {
-	display: flex;
-	justify-content: space-between;
-	align-items: baseline;
-	gap: 8px;
-}
-
-.about-ticket-value {
-	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
-	font-weight: 700;
-}
-
-.about-ticket-total {
-	margin-top: 6px;
-	padding-top: 5px;
-	border-top: 1px solid rgba(42, 20, 64, 0.2);
-	font-size: 12px;
-}
-
 .about-ticket-cost {
 	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
 	font-size: 20px;
@@ -318,46 +214,6 @@
 	font-size: 11px;
 	font-weight: 400;
 	color: #6b3fa0;
-}
-
-/* ---- The two buttons --------------------------------------------------- */
-.about-btn {
-	height: 38px;
-	border-radius: 7px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	font-size: 14px;
-	font-weight: 700;
-	transition:
-		filter 0.15s ease-out,
-		transform 0.15s ease-out;
-}
-
-.about-btn:hover {
-	filter: brightness(1.12);
-}
-
-.about-btn:active {
-	transform: translateY(1px);
-}
-
-.about-btn:focus-visible {
-	outline: 2px solid #f4c430;
-	outline-offset: 2px;
-}
-
-.about-btn--velvet {
-	background: #4b2380;
-	border: 1px solid #7a4fb8;
-	color: #ffffff;
-}
-
-.about-btn--gold {
-	background: linear-gradient(#f0c057, #dca23a);
-	border: 1px solid #b8862a;
-	color: #23103a;
 }
 
 /* ---- The footer -------------------------------------------------------- */

@@ -622,6 +622,29 @@ describe('group-chat commands', () => {
 			expect(spies.processExitSpy).toHaveBeenCalledWith(2);
 		});
 
+		it('dismisses a finished run with --dismiss', async () => {
+			const dismissed = { ...run, status: 'aborted', dismissedAt: 5 };
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				group_chat_workflow: { type: 'group_chat_workflow_result', success: true, run: dismissed },
+			});
+
+			await groupChatWorkflow('Release', { dismiss: true });
+
+			expect(sent[1]).toEqual({ type: 'group_chat_workflow', chatId: 'abc123', action: 'dismiss' });
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Dismissed the workflow banner in abc123');
+			expect(formatWorkflowRun(dismissed as never).split('\n')[0]).toBe(
+				'Ship it (aborted, dismissed)'
+			);
+		});
+
+		it('refuses --dismiss with another action', async () => {
+			await expect(groupChatWorkflow('Release', { cancel: true, dismiss: true })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
 		it('formats each stage with its status and assignees', () => {
 			expect(formatWorkflowRun(run as never)).toBe(
 				[

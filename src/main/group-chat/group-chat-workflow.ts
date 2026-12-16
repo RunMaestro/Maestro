@@ -1,6 +1,6 @@
 /**
  * @file group-chat-workflow.ts
- * @description The desktop's workflow actions (show, approve, cancel). The Stage Strip's IPC
+ * @description The desktop's workflow actions (show, approve, cancel, dismiss). The Stage Strip's IPC
  * handler and the bridge's `group_chat_workflow` message both call this, so a button and
  * `maestro-cli group-chat workflow` reach the same code.
  */
@@ -11,7 +11,7 @@ import type {
 	GroupChatWorkflowActionResult,
 } from '../../shared/group-chat-workflow-types';
 import { runGroupChatWorkflowAction } from '../../shared/maestro-lib/groupchat/workflow/actions';
-import { cancelWorkflow, getWorkflowRun } from './group-chat-router';
+import { cancelWorkflow, dismissWorkflow, getWorkflowRun } from './group-chat-router';
 import { submitMessage } from './group-chat-queue';
 
 export function runDesktopGroupChatWorkflowAction(
@@ -22,6 +22,7 @@ export function runDesktopGroupChatWorkflowAction(
 		{
 			getRun: getWorkflowRun,
 			cancel: (id) => cancelWorkflow(id),
+			dismiss: dismissWorkflow,
 			// Through the queue, as a typed message goes: sent now when the room is idle,
 			// queued behind anything already waiting otherwise.
 			sendApproval: async (id, message) => {

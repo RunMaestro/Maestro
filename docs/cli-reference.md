@@ -1454,12 +1454,13 @@ maestro-cli group-chat add <chat> <agent-id>
 
 ## `maestro-cli group-chat workflow <chat>`
 
-Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it
+Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner
 
 | Option      | Description                                                      | Default |
 | ----------- | ---------------------------------------------------------------- | ------- |
 | `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
 | `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
+| `--dismiss` | Dismiss a finished (complete or failed) run's banner in the chat | -       |
 | `--json`    | Output as JSON (for scripting)                                   | -       |
 
 ## `maestro-cli group-chat archive <chat>`
@@ -8645,7 +8646,7 @@ maestro-cli quick-chat pin on
 
 ## `maestro-cli quick-chat tab [target]`
 
-Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)
+Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

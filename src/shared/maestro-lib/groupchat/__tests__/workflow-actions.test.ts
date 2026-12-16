@@ -1,11 +1,11 @@
 /**
  * @file workflow-actions.test.ts
- * @description The workflow actions every host shares: show, approve, cancel.
+ * @description The workflow actions every host shares: show, approve, cancel, dismiss.
  */
 
 import { describe, expect, it, vi } from 'vitest';
 import { runGroupChatWorkflowAction, WORKFLOW_APPROVAL_MESSAGE } from '../workflow/actions';
-import { approveRun, createRun } from '../workflow/state';
+import { abortRun, approveRun, createRun, dismissRun } from '../workflow/state';
 import type { GroupChatWorkflowRun } from '../../../group-chat-workflow-types';
 
 const plan = {
@@ -20,6 +20,9 @@ function deps(run: GroupChatWorkflowRun | null) {
 	return {
 		getRun: vi.fn(async () => current),
 		cancel: vi.fn(async () => current),
+		dismiss: vi.fn(async () =>
+			current && current.status === 'aborted' ? dismissRun(current) : null
+		),
 		sendApproval: vi.fn(async () => {
 			if (current) current = approveRun(current);
 		}),
@@ -56,6 +59,19 @@ describe('runGroupChatWorkflowAction', () => {
 		expect(await runGroupChatWorkflowAction(d, 'chat', 'approve')).toMatchObject({
 			ok: false,
 			error: 'The chat is still working.',
+		});
+	});
+
+	it('dismisses a finished run, and refuses when none has finished', async () => {
+		const finished = deps(abortRun(approveRun(createRun(plan)), 'Stage failed'));
+		const result = await runGroupChatWorkflowAction(finished, 'chat', 'dismiss');
+		expect(finished.dismiss).toHaveBeenCalledWith('chat');
+		expect(result.ok && result.run?.dismissedAt).toEqual(expect.any(Number));
+
+		const waiting = deps(createRun(plan));
+		expect(await runGroupChatWorkflowAction(waiting, 'chat', 'dismiss')).toMatchObject({
+			ok: false,
+			error: 'This chat has no finished workflow to dismiss.',
 		});
 	});
 

@@ -251,6 +251,25 @@ describe('staged workflows in the group chat engine', () => {
 		expect(await h.engine.cancelWorkflow(chat.id)).toBeNull();
 	});
 
+	it('dismisses a finished run on disk, refuses an active one, and a new plan shows again', async () => {
+		const chat = await chatWith('Alice', 'Bob');
+		await h.engine.routeUserMessage(chat.id, TWO_STAGE_PLAN, h.launcher);
+		// A plan still waiting for approval is not dismissable.
+		expect(await h.engine.dismissWorkflow(chat.id)).toBeNull();
+		await h.engine.routeUserMessage(chat.id, 'cancel', h.launcher);
+
+		const dismissed = await h.engine.dismissWorkflow(chat.id);
+		expect(dismissed?.dismissedAt).toEqual(expect.any(Number));
+		expect(h.runs.at(-1)?.dismissedAt).toBe(dismissed?.dismissedAt);
+		// Saved on the run record, so a reload keeps it hidden.
+		expect((await h.store.loadWorkflowRun(chat.id))?.dismissedAt).toBe(dismissed?.dismissedAt);
+		// Dismissing again keeps the first mark.
+		expect((await h.engine.dismissWorkflow(chat.id))?.dismissedAt).toBe(dismissed?.dismissedAt);
+
+		await h.engine.routeUserMessage(chat.id, TWO_STAGE_PLAN, h.launcher);
+		expect((await h.engine.getWorkflowRun(chat.id))?.dismissedAt).toBeUndefined();
+	});
+
 	it('takes a plan the user pasted without running the moderator', async () => {
 		const chat = await chatWith('Alice', 'Bob');
 		await h.engine.routeUserMessage(chat.id, TWO_STAGE_PLAN, h.launcher);

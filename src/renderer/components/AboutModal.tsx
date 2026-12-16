@@ -1,29 +1,27 @@
-import { useRef, useCallback, useMemo, useState } from 'react';
-import { X, ExternalLink, Github, Trophy, Check } from 'lucide-react';
+import { useRef, useCallback, useMemo } from 'react';
+import { ExternalLink, Github, Trophy, Check } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { AchievementCard } from './AchievementCard';
 import { theatreTimelineHeight } from './AchievementCard/utils/badgeHistory';
-import { Modal } from './ui/Modal';
+import { TheatreModal } from './ui/TheatreModal';
+import { TheatreButton } from './ui/TheatreButton';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { MAESTRO_LINKS } from './ui/MaestroLinks';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
-import { GiltFrameBorder } from './ui/GiltFrame';
 import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { AboutHero } from './About/AboutHero';
 import { AboutStatsTicket } from './About/AboutStatsTicket';
-import { ABOUT_FRAME_THICKNESS, ABOUT_WIDTH, aboutDefaultSize } from './About/aboutSize';
+import { ABOUT_WIDTH } from './About/aboutSize';
 import { ABOUT_STACK_PADDING } from './About/aboutLayout';
 import { useAboutLayout } from './About/useAboutLayout';
 import { LeaderboardStandingStrip } from './About/LeaderboardStandingStrip';
 import { longestRunRankLabel } from './About/leaderboardStandingCells';
 import { useLeaderboardStanding } from './About/useLeaderboardStanding';
-import { getViewportSize } from '../utils/modalSizing';
-import { useEventListener } from '../hooks/utils/useEventListener';
 import './About/AboutTheatre.css';
 
 interface AboutModalProps {
@@ -67,17 +65,6 @@ export function AboutModal({
 		onCloseRef.current();
 	}, []);
 
-	// The card fits its content; this is only its cap, and it follows the window.
-	// A height the user dragged to replaces the cap (the card still fits its
-	// content under it, so no drag can leave an empty band under the footer).
-	const [defaultSize, setDefaultSize] = useState(() => aboutDefaultSize(getViewportSize()));
-	useEventListener('resize', () => {
-		const next = aboutDefaultSize(getViewportSize());
-		setDefaultSize((current) =>
-			current.width === next.width && current.height === next.height ? current : next
-		);
-	});
-
 	// The room under the cap goes to the medallion, then to the timeline.
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const stackRef = useRef<HTMLDivElement>(null);
@@ -89,49 +76,32 @@ export function AboutModal({
 	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, cardRef, timelineHeight);
 	const { standing, loading: standingLoading } = useLeaderboardStanding(leaderboardRegistration);
 
-	const gold = THEATRE_COLORS.goldBright;
-
-	// The velvet bar: the Maestro house links, the title, and the close X, in gilt.
-	const customHeader = (
-		<div className="about-bar">
-			<div className="flex items-center gap-1">
-				{MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
-					<HoverTooltip key={id} label={description} theme={theme}>
-						<GhostIconButton
-							onClick={() => openUrl(buildMaestroUrl(url))}
-							ariaLabel={title}
-							color={gold}
-						>
-							<Icon className="w-4 h-4" />
-						</GhostIconButton>
-					</HoverTooltip>
-				))}
-			</div>
-			<h2 className="about-mono about-bar-title">About Maestro</h2>
-			<GhostIconButton onClick={onClose} color={gold} ariaLabel="Close modal">
-				<X className="w-4 h-4" />
+	// The velvet bar leads with the Maestro house links, in gilt.
+	const houseLinks = MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
+		<HoverTooltip key={id} label={description} theme={theme}>
+			<GhostIconButton
+				onClick={() => openUrl(buildMaestroUrl(url))}
+				ariaLabel={title}
+				color={THEATRE_COLORS.goldBright}
+			>
+				<Icon className="w-4 h-4" />
 			</GhostIconButton>
-		</div>
-	);
+		</HoverTooltip>
+	));
 
 	return (
-		<Modal
+		<TheatreModal
 			theme={theme}
 			title="About Maestro"
 			priority={MODAL_PRIORITIES.ABOUT}
 			onClose={handleEscape}
+			onCloseButton={onClose}
 			width={ABOUT_WIDTH}
-			defaultSize={defaultSize}
-			fitContentHeight
+			barLeading={houseLinks}
 			cardRef={cardRef}
-			customHeader={customHeader}
-			showHeader={true}
 			// A new key for the theatre layout: a size saved for the earlier,
 			// shorter cards would cut the ticket off behind a scrollbar.
 			resizeKey="about-theatre"
-			frame={
-				<GiltFrameBorder placement="outside" thickness={ABOUT_FRAME_THICKNESS} fitToViewport />
-			}
 			// The scrolling happens in `.about-body`, which the layout measures.
 			contentClassName="flex flex-col flex-1 min-h-0"
 			// Below these the achievement tiles and the two-column ticket start
@@ -180,22 +150,20 @@ export function AboutModal({
 					<div
 						className={`grid ${onOpenLeaderboardRegistration ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}
 					>
-						<button
-							type="button"
+						<TheatreButton
+							tone="velvet"
 							onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
-							className="about-btn about-btn--velvet"
 							data-testid="about-github"
 						>
 							<Github className="w-4 h-4" />
 							GitHub
 							<ExternalLink className="w-3.5 h-3.5 opacity-70" />
-						</button>
+						</TheatreButton>
 
 						{onOpenLeaderboardRegistration && (
-							<button
-								type="button"
+							<TheatreButton
+								tone="gold"
 								onClick={onOpenLeaderboardRegistration}
-								className="about-btn about-btn--gold"
 								data-testid="about-leaderboard"
 								data-registered={isLeaderboardRegistered ? 'true' : undefined}
 							>
@@ -206,19 +174,19 @@ export function AboutModal({
 								) : (
 									<ExternalLink className="w-3.5 h-3.5 opacity-70" />
 								)}
-							</button>
+							</TheatreButton>
 						)}
 					</div>
 
 					{/* Origin: the line and the flags share one row */}
 					<div className="flex items-center justify-center gap-3 pb-0.5">
-						<span className="about-mono about-footer" style={{ color: theme.colors.textDim }}>
+						<span className="theatre-mono about-footer" style={{ color: theme.colors.textDim }}>
 							Born in Austin, TX
 						</span>
 						<MaestroFlags width={34} />
 					</div>
 				</div>
 			</div>
-		</Modal>
+		</TheatreModal>
 	);
 }

@@ -13,7 +13,7 @@
  * Pure: no store, no clock. The engine passes `now` in.
  */
 
-import { toLocalYmd } from './localDay';
+import { addLocalDays, toLocalYmd } from './localDay';
 
 /** The name every daily tab starts with, before its date. */
 export const QUICK_CHAT_DAILY_TAB_PREFIX = 'Quick Chat ';
@@ -31,9 +31,19 @@ export function quickChatDay(now: number | Date): string {
 	return toLocalYmd(now);
 }
 
+/** The local calendar day before the one `now` falls on, as `YYYY-MM-DD`. */
+export function quickChatYesterday(now: number | Date): string {
+	return addLocalDays(quickChatDay(now), -1);
+}
+
+/** The daily tab's name for a local day (`YYYY-MM-DD`). */
+export function quickChatDailyTabNameForDay(day: string): string {
+	return `${QUICK_CHAT_DAILY_TAB_PREFIX}${day}`;
+}
+
 /** The daily tab's name for the local day `now` falls on. */
 export function quickChatDailyTabName(now: number | Date): string {
-	return `${QUICK_CHAT_DAILY_TAB_PREFIX}${quickChatDay(now)}`;
+	return quickChatDailyTabNameForDay(quickChatDay(now));
 }
 
 /** The `YYYY-MM-DD` a daily tab's name carries, or null for any other name. */

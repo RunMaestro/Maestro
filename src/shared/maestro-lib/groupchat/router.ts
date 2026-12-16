@@ -3458,6 +3458,7 @@ Review the agent responses above. Either:
 		// Staged workflows
 		getWorkflowRun: (groupChatId: string) => workflows.get(groupChatId),
 		cancelWorkflow,
+		dismissWorkflow: (groupChatId: string) => workflows.dismiss(groupChatId),
 		forgetWorkflow: (groupChatId: string) => workflows.forget(groupChatId),
 		noteWorkflowParticipantRemoved,
 	};

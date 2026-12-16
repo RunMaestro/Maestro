@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { MarqueeSign } from '../ui/MarqueeSign';
 import { copyAppDiagnostics } from '../../services/copyDiagnostics';
 import { ABOUT_MEDALLION_MIN, aboutHeroMinHeight, aboutHeroOverlap } from './aboutLayout';
+import '../ui/TheatreModal.css';
 import './AboutTheatre.css';
 
 interface AboutHeroProps {
@@ -32,7 +33,7 @@ export function AboutHero({ medallion = ABOUT_MEDALLION_MIN }: AboutHeroProps) {
 					<MarqueeSign />
 				</div>
 				<div className="about-hero-plate">
-					<span className="about-mono">Agent Orchestration Command Center</span>
+					<span className="theatre-mono">Agent Orchestration Command Center</span>
 					<span className="about-hero-plate-dot" aria-hidden="true">
 						·
 					</span>
