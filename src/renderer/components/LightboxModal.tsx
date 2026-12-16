@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { Copy, Check, PenLine, Trash2 } from 'lucide-react';
 import { useLayerStack } from '../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { ConfirmModal } from './ConfirmModal';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
 import type { Theme } from '../types';
@@ -117,6 +118,12 @@ export function LightboxModal({
 		setShowDeleteConfirm(true);
 	}, [onDelete]);
 
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: goToPrev,
+		onNext: goToNext,
+		enabled: canNavigate && !showDeleteConfirm,
+	});
+
 	const goToPrevRef = useRef(goToPrev);
 	const goToNextRef = useRef(goToNext);
 	const promptDeleteRef = useRef(promptDelete);
@@ -229,6 +236,7 @@ export function LightboxModal({
 			role="dialog"
 			aria-modal="true"
 			aria-label="Image Lightbox"
+			{...swipeNavigation}
 		>
 			{canNavigate && (
 				<button

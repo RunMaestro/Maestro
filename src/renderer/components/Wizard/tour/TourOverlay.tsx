@@ -12,6 +12,7 @@
 import { useEffect, useCallback, useRef, useState } from 'react';
 import type { Theme, Shortcut } from '../../../types';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../../../hooks/ui/useSwipeNavigation';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { TourStep } from './TourStep';
 import { TourWelcome } from './TourWelcome';
@@ -247,6 +248,14 @@ export function TourOverlay({
 	});
 
 	// Don't render if not open
+	// Swipe the tour forward and back, the same steps the arrow keys take. The
+	// last step finishes the tour, which stays a deliberate tap on its button.
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: currentStepIndex > 0 ? previousStep : undefined,
+		onNext: isLastStep ? undefined : nextStep,
+		enabled: isOpen && !showWelcome,
+	});
+
 	if (!isOpen) {
 		return null;
 	}
@@ -264,6 +273,7 @@ export function TourOverlay({
 			role="dialog"
 			aria-modal="true"
 			aria-label="Interface tour"
+			{...swipeNavigation}
 		>
 			{/* Dark overlay with spotlight cutout */}
 			<div

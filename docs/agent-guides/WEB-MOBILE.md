@@ -317,6 +317,10 @@ two. Nothing may therefore depend on "narrow" to work for a finger.
   the backdrop closes it. As columns both can be open, so each edge is armed on
   its own and each panel closes only itself. The gesture was once armed only
   below 768px, which left a sideways tablet with the header buttons alone.
+- **Anything with previous / next pages with a swipe** (`useSwipeNavigation`).
+  Swipe left for the next item, right for the previous one: image lightboxes,
+  History and table-row detail, calendar months, tour steps, the media queue. A
+  new surface with chevrons spreads the same hook on its content.
 - **Side panel widths belong to the device.** A browser keeps its own Left Bar
   and Right Bar widths in `localStorage` (`sidePanelWidth.ts`) and never reads
   or writes the desktop's `leftSidebarWidth` / `rightPanelWidth`. Widths picked
@@ -519,6 +523,7 @@ Wiring the factory into the bridge therefore requires an echo-suppression design
 | Side panel swipes     | `src/renderer/hooks/ui/useDrawerSwipes.ts` (edge openers on the shell root, a closer on each panel, in `AppShell.tsx`)                              |
 | Edge-swipe gate       | `src/renderer/hooks/utils/useEdgeSwipeHandlers.ts` (composed by `useDrawerSwipes`)                                                                  |
 | Swipe-to-dismiss      | `src/renderer/hooks/ui/useLayerSwipeDismiss.ts` (mounted in `LayerStackContext.tsx`)                                                                |
+| Swipe previous / next | `src/renderer/hooks/ui/useSwipeNavigation.ts` (start guard in `hooks/utils/swipeStartGuard.ts`)                                                     |
 | Web image route       | `src/main/web-server/routes/imageRoutes.ts`, `src/renderer/utils/sessionImageSrc.ts`, `src/shared/sessionImageRefs.ts`                              |
 | Terminal touch        | `src/renderer/components/TerminalTouchBar.tsx`, `src/renderer/utils/terminalKeys.ts`                                                                |
 | PWA assets            | `src/web/public/` (manifest.json, sw.js, icons/)                                                                                                    |

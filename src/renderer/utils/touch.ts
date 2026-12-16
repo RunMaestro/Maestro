@@ -23,6 +23,12 @@ export const GESTURE_THRESHOLDS = {
 	swipeDistance: 50,
 	/** Maximum time (ms) for swipe gesture */
 	swipeTime: 300,
+	/**
+	 * Maximum time (ms) for a deliberate swipe across a panel or a page (side
+	 * panels, previous / next). A finger crossing a tablet-sized surface is
+	 * slower than a phone flick, and 300ms dropped real swipes.
+	 */
+	deliberateSwipeTime: 500,
 	/** Distance (px) for pull-to-refresh trigger */
 	pullToRefresh: 80,
 	/** Long press duration (ms) */
