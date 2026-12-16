@@ -34,6 +34,7 @@ import {
 	type AutoUpdateRestartInput,
 } from '../../shared/autoUpdatePolicy';
 import { compareVersions } from '../../shared/pathUtils';
+import { ipcErrorMessage } from '../../shared/serializeError';
 
 const LOG_CONTEXT = '[AutoUpdate]';
 
@@ -208,6 +209,19 @@ async function discardAttemptCheckpoints(
 	}
 }
 
+/**
+ * The refusal message for an install or relaunch the main process turned down,
+ * plus a note when this attempt's checkpoints could not be removed: they were
+ * already committed, so they would resume on the next launch.
+ */
+function refusalMessage(
+	message: string,
+	discarded: { ok: true } | { ok: false; error: unknown }
+): string {
+	if (discarded.ok) return message;
+	return `${message} The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(discarded.error)}`;
+}
+
 function decisionMatchesSavedRuns(
 	decision: AutoUpdateRestartDecision,
 	savedRuns: Map<string, string>
@@ -366,14 +380,14 @@ export async function performDeferredRestart(
 		options?.onCommit?.();
 		const installResult = await window.maestro.updates.install();
 		if (installResult && installResult.accepted === false) {
-			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 			logger.warn(`${LOG_CONTEXT} Update install refused`, undefined, {
 				error: installResult.error,
 			});
 			return {
 				ok: false,
 				stage: 'install',
-				message: installResult.error ?? 'Could not install update.',
+				message: refusalMessage(installResult.error ?? 'Could not install update.', discarded),
 			};
 		}
 		return { ok: true };
@@ -386,12 +400,12 @@ export async function performDeferredRestart(
 	options?.onCommit?.();
 	const result = await window.maestro.app.relaunch();
 	if (!result.success) {
-		await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });
 		return {
 			ok: false,
 			stage: 'relaunch',
-			message: result.error ?? 'Could not relaunch Maestro.',
+			message: refusalMessage(result.error ?? 'Could not relaunch Maestro.', discarded),
 		};
 	}
 	return { ok: true };

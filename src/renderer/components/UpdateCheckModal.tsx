@@ -301,10 +301,16 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		const installResult = await window.maestro.updates.install();
 		if (installResult && installResult.accepted === false) {
 			setSavingAutoRuns(false);
+			let message = installResult.error ?? 'Could not install update.';
 			if (attemptId) {
-				await window.maestro.autorun.discardRestartResume?.(attemptId).catch(() => {});
+				try {
+					await window.maestro.autorun.discardRestartResume?.(attemptId);
+				} catch (error) {
+					// Already committed, so they would resume on the next launch.
+					message += ` The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`;
+				}
 			}
-			setDownloadError(installResult.error ?? 'Could not install update.');
+			setDownloadError(message);
 		}
 	};
 

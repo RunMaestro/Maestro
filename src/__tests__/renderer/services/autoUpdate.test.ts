@@ -581,4 +581,21 @@ describe('performDeferredRestart (relaunch)', () => {
 		});
 		expect(discardRestartResume).toHaveBeenCalledTimes(1);
 	});
+
+	it('says so when a refused install also fails to clear the committed checkpoints', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValue({ accepted: false, error: 'no_new_privs blocked sudo' });
+		discardRestartResume.mockRejectedValueOnce(new Error('disk full'));
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'install' });
+		expect(result.ok === false && result.stage === 'install' && result.message).toMatch(
+			/^no_new_privs blocked sudo The saved Auto Run progress could not be cleared either: .*disk full/
+		);
+	});
 });

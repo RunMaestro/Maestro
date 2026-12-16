@@ -93,7 +93,11 @@ export function useRestartWhenIdle(): void {
 							effectiveAllowAutoRunResume =
 								resolveUpdateDownloadKind(status.info?.version, __APP_VERSION__) === 'update';
 						}
-					} catch {
+					} catch (error) {
+						// Unknown target: treat it as a rollback and never save and resume.
+						logger.warn('[RestartWhenIdle] Could not read update status', undefined, {
+							error: String(error),
+						});
 						effectiveAllowAutoRunResume = false;
 					}
 				}
