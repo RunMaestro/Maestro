@@ -3568,6 +3568,9 @@ export function listPendingEscalationRows(
 	options: {
 		status?: CuePendingEscalationStatus;
 		unexpiredAt?: number;
+		sessionId?: string;
+		subscriptionName?: string;
+		policyId?: string;
 	} = {},
 	database: Database.Database = getDb()
 ): CuePendingEscalationRecord[] {
@@ -3580,6 +3583,16 @@ export function listPendingEscalationRows(
 	if (options.unexpiredAt !== undefined) {
 		clauses.push('expires_at > ?');
 		params.push(options.unexpiredAt);
+	}
+	for (const [column, value] of [
+		['session_id', options.sessionId],
+		['subscription_name', options.subscriptionName],
+		['policy_id', options.policyId],
+	]) {
+		if (value !== undefined) {
+			clauses.push(`${column} = ?`);
+			params.push(value);
+		}
 	}
 	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 	const rows = database

@@ -35,6 +35,7 @@ import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
+import { viewportModalSize } from '../../utils/modalSizing';
 import {
 	clearNamedHighlight,
 	collectTextMatchRanges,
@@ -335,11 +336,18 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 
 	useFocusOnMount(inputRef);
 
-	// Column widths: stored per user, then fitted to the modal's width right now.
+	// First open fills most of the window; a resize is remembered under `resizeKey`.
+	const defaultModalSize = useMemo(() => viewportModalSize({ width: 0.9, height: 0.9 }), []);
+	// Column widths: stored per user (else a share of the modal), then fitted to
+	// the modal's width right now.
 	const bodyWidth = useElementWidth(bodyRef);
 	const facetStore = usePersistedPanelWidth(RECALL_FACET_WIDTH_KEY, RECALL_FACET_BOUNDS);
 	const previewStore = usePersistedPanelWidth(RECALL_PREVIEW_WIDTH_KEY, RECALL_PREVIEW_BOUNDS);
-	const columns = layoutRecallColumns(bodyWidth, facetStore.width, previewStore.width);
+	const columns = layoutRecallColumns(
+		bodyWidth,
+		facetStore.isCustomized ? facetStore.width : null,
+		previewStore.isCustomized ? previewStore.width : null
+	);
 	// A drag starts from the width on screen, not the stored one: the stored
 	// width can be larger than the modal allows, and the pane would jump.
 	const facetResize = useResizablePanel({
@@ -512,8 +520,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			onClose={onClose}
 			onEscape={clearQuery}
 			resizeKey="recall"
-			width={1200}
-			defaultSize={{ width: 1200, height: 720 }}
+			width={defaultModalSize.width}
+			defaultSize={defaultModalSize}
 			minSize={{ width: 720, height: 420 }}
 			testId="recall-modal"
 			contentClassName="flex-1 min-h-0 flex flex-col"
