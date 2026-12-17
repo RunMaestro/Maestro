@@ -17,11 +17,6 @@ vi.mock('../../../main/utils/fetchWithTimeout', () => ({
 	fetchWithTimeout: vi.fn(async () => ({ ok: true, status: 200 })),
 }));
 
-// The stable link talks to runmaestro.ai; never let a test reach the network.
-vi.mock('../../../main/utils/fetchWithTimeout', () => ({
-	fetchWithTimeout: vi.fn(async () => ({ ok: true, status: 200 })),
-}));
-
 import {
 	createLiveModeController,
 	getLiveModeController,
@@ -163,6 +158,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 				revision: 0,
 			});
 		});
@@ -300,6 +296,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 
 			// The next success clears the error.
@@ -346,6 +343,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 
