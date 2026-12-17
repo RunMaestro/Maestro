@@ -421,7 +421,7 @@
 		"remark-frontmatter": "^5.0.0",
 		"remark-gfm": "^4.0.1",
 		"remark-math": "^6.0.0",
-		"semver": "^7.7.4",
+		"semver": "^7.8.6",
 		"shiki": "^4.0.2",
 		"ws": "^8.23.0",
 		"zustand": "^5.0.11"
@@ -496,6 +496,7 @@
 			"tar": "7.5.24"
 		},
 		"postcss-selector-parser": "^7.1.6",
+		"semver@~7.7.3": "7.8.6",
 		"tar": "8.1.1"
 	},
 	"engines": {
