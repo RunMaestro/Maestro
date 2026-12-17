@@ -253,10 +253,16 @@ export function createBrowserVoice(deps: BrowserVoiceDeps): BrowserVoice {
 			};
 			const timer = setTimeout(() => settle(onTimeout()), timeoutMs);
 			unsubscribe = target.subscribe((event) => {
-				if (event.type !== 'state') return;
-				const problem = fail(event.state);
+				// An error line is checked too: a refused microphone is only a log line,
+				// with no state change behind it, so a state-only check never saw it and
+				// the press "succeeded" at the timeout. `handleClientEvent` subscribed
+				// first (in `ensureClient`), so `errorCount` already counts this line.
+				const isError = event.type === 'log' && event.level === 'error';
+				if (event.type !== 'state' && !isError) return;
+				const snapshot = event.type === 'state' ? event.state : target.snapshot();
+				const problem = fail(snapshot);
 				if (problem) settle(new Error(problem));
-				else if (done(event.state)) settle(null);
+				else if (done(snapshot)) settle(null);
 			});
 			if (settled) unsubscribe();
 		});
