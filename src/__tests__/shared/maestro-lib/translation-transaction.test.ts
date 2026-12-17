@@ -230,6 +230,14 @@ describe('all-tabs migration journal', () => {
 	it('stages and reads back every tab before committing one mapping update', async () => {
 		const s = await scenario();
 		try {
+			s.journal.resources = ['CLAUDE.md', 'AGENTS.md'].map((name) =>
+				translationArtifact(
+					'instruction',
+					path.join(s.journal.plan.source.projectRoot, name),
+					name,
+					Buffer.from(`Rules in ${name}`)
+				)
+			);
 			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
 			expect(result.state).toBe('committed');
 			expect(result.mappings).toHaveLength(2);
@@ -245,6 +253,18 @@ describe('all-tabs migration journal', () => {
 				})
 			);
 			expect((await s.archive.checkpoint('agent'))?.lineage).toBeDefined();
+			const index = await readFile(
+				path.join(s.journal.knowledgeDirectory!, 'knowledge-index.md'),
+				'utf8'
+			);
+			for (const resource of s.journal.resources) {
+				expect(index).toContain(
+					`instruction: ${path.join(s.journal.plan.destination.projectRoot, resource.relativePath)}`
+				);
+				expect(
+					await readFile(path.join(s.journal.knowledgeDirectory!, resource.relativePath), 'utf8')
+				).toBe(Buffer.from(resource.bytesBase64, 'base64').toString());
+			}
 			expect(s.host.setMigration).toHaveBeenLastCalledWith(
 				expect.objectContaining({ state: 'committed' })
 			);
