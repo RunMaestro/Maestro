@@ -17,7 +17,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
-import { registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
+import { autoRunWatchName, registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
 import fs from 'fs/promises';
 import path from 'path';
 import Store from 'electron-store';
@@ -1583,6 +1583,54 @@ describe('autorun IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Path is not a directory');
+		});
+	});
+
+	// The renderer matches watcher names against `autorun:listDocs` entries,
+	// which always use forward slashes (#2346).
+	describe('autoRunWatchName', () => {
+		it('uses forward slashes for a nested Windows document', () => {
+			expect(
+				autoRunWatchName('C:\\docs\\playbook', 'C:\\docs\\playbook\\runs\\loop-03.md', path.win32)
+			).toBe('runs/loop-03.md');
+		});
+
+		it('leaves a nested POSIX document as it is', () => {
+			expect(autoRunWatchName('/docs/playbook', '/docs/playbook/runs/loop-03.md', path.posix)).toBe(
+				'runs/loop-03.md'
+			);
+		});
+
+		it('sends the listDocs form of a nested document to the renderer', async () => {
+			vi.useFakeTimers();
+			try {
+				vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
+				const events = new Map<string, (p: string) => void>();
+				mockChokidarWatch.mockReturnValueOnce({
+					on: vi.fn(function (this: unknown, event: string, cb: (p: string) => void) {
+						events.set(event, cb);
+						return this;
+					}),
+					close: mockWatcherClose,
+				} as any);
+
+				const folder = path.join(path.sep, 'docs', 'playbook');
+				const result = await handlers.get('autorun:watchFolder')!(
+					{ sender: { id: 1 } } as any,
+					folder
+				);
+				expect(result.success).toBe(true);
+				events.get('add')!(path.join(folder, 'runs', 'loop-03.md'));
+				await vi.advanceTimersByTimeAsync(400);
+
+				expect(mockMainWindow.webContents!.send).toHaveBeenCalledWith('autorun:fileChanged', {
+					folderPath: folder,
+					filename: 'runs/loop-03',
+					eventType: 'rename',
+				});
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 
