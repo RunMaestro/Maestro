@@ -569,7 +569,7 @@ describe('useModalHandlers', () => {
 			expect(useModalStore.getState().isOpen('leaderboard')).toBe(true);
 		});
 
-		it('handleOpenLeaderboardRegistrationFromAbout closes about and opens leaderboard', () => {
+		it('handleOpenLeaderboardRegistration stacks on top of About so Escape returns to it', () => {
 			getModalActions().setAboutModalOpen(true);
 			expect(useModalStore.getState().isOpen('about')).toBe(true);
 
@@ -577,10 +577,10 @@ describe('useModalHandlers', () => {
 				useModalHandlers(createInputRef(), createTerminalOutputRef())
 			);
 			act(() => {
-				result.current.handleOpenLeaderboardRegistrationFromAbout();
+				result.current.handleOpenLeaderboardRegistration();
 			});
 
-			expect(useModalStore.getState().isOpen('about')).toBe(false);
+			expect(useModalStore.getState().isOpen('about')).toBe(true);
 			expect(useModalStore.getState().isOpen('leaderboard')).toBe(true);
 		});
 

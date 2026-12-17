@@ -91,7 +91,6 @@ export interface ModalHandlersReturn {
 
 	// Leaderboard handlers
 	handleOpenLeaderboardRegistration: () => void;
-	handleOpenLeaderboardRegistrationFromAbout: () => void;
 	handleCloseLeaderboardRegistration: () => void;
 	handleSaveLeaderboardRegistration: (registration: LeaderboardRegistration) => void;
 	handleLeaderboardOptOut: () => void;
@@ -368,11 +367,6 @@ export function useModalHandlers(
 	// ====================================================================
 
 	const handleOpenLeaderboardRegistration = useCallback(() => {
-		getModalActions().setLeaderboardRegistrationOpen(true);
-	}, []);
-
-	const handleOpenLeaderboardRegistrationFromAbout = useCallback(() => {
-		getModalActions().setAboutModalOpen(false);
 		getModalActions().setLeaderboardRegistrationOpen(true);
 	}, []);
 
@@ -1118,7 +1112,6 @@ export function useModalHandlers(
 
 		// Leaderboard handlers
 		handleOpenLeaderboardRegistration,
-		handleOpenLeaderboardRegistrationFromAbout,
 		handleCloseLeaderboardRegistration,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
