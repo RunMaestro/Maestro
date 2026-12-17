@@ -15,10 +15,14 @@ export interface AiTabTurnState {
 	translatingFrom?: unknown;
 }
 
-/** `tab` at rest: idle, no turn timer, no translation in flight. The same object when it already is. */
+/**
+ * `tab` at rest: idle, no turn timer, no translation in flight. The same object when it already is.
+ * A tab with no `state` field is at rest: nothing reads it as busy. Writing `state: 'idle'` into it
+ * changed every touched record, and each save then shipped a tab delta to every client.
+ */
 export function withRestingTurnState<T extends AiTabTurnState>(tab: T): T {
 	if (
-		tab.state === 'idle' &&
+		(tab.state === undefined || tab.state === 'idle') &&
 		tab.thinkingStartTime === undefined &&
 		tab.translatingFrom === undefined
 	)

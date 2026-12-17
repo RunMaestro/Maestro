@@ -6595,11 +6595,16 @@ describe('persistence IPC handlers', () => {
 				thinkingStartTime: 1_797_489_415_873,
 				translatingFrom: 'codex',
 			};
-			const stored = makeSession({ aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }] });
+			// A tab with no `state` field is already at rest and must stay byte-for-byte the same,
+			// or every save ships a tab delta to every client.
+			const stored = makeSession({
+				aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }, { id: 'plain-tab' }],
+			});
 			const baseline = makeSession({
 				aiTabs: [
 					{ id: 'tab', state: 'idle' },
 					{ id: 'idle-tab', state: 'idle' },
+					{ id: 'plain-tab' },
 				],
 			});
 			mockSessionsStore.get.mockReturnValue([stored]);
@@ -6611,7 +6616,9 @@ describe('persistence IPC handlers', () => {
 			expect(saved.aiTabs).toEqual([
 				{ id: 'tab', state: 'idle', thinkingStartTime: undefined, translatingFrom: undefined },
 				{ id: 'idle-tab', state: 'idle' },
+				{ id: 'plain-tab' },
 			]);
+			expect(Object.keys(saved.aiTabs[2])).toEqual(['id']);
 
 			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
 			await invoke('sessions:setMany', [makeSession({ aiTabs: [busyTab] })], []);
