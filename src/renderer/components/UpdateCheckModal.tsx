@@ -758,6 +758,12 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							Check releases manually
 							<ExternalLink className="w-3 h-3" />
 						</button>
+						{isUpdateDownloaded && (
+							<div className="w-full space-y-2 pt-2">
+								{renderDownloadError('update')}
+								{renderRestartControls('Restart to Update')}
+							</div>
+						)}
 					</div>
 				) : result?.updateAvailable ? (
 					<>

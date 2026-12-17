@@ -941,4 +941,28 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(screen.queryByText('Maestro is busy')).not.toBeInTheDocument();
 	});
+
+	it('keeps Restart to Update visible alongside check error when offline with a downloaded package', async () => {
+		(window.maestro as any).updates.getStatus = vi.fn().mockResolvedValue({
+			status: 'downloaded',
+			info: { version: '1.1.0' },
+		});
+		(window.maestro as any).updates.check = vi.fn().mockResolvedValue({
+			currentVersion: '1.0.0',
+			latestVersion: '1.0.0',
+			updateAvailable: false,
+			assetsReady: false,
+			versionsBehind: 0,
+			releases: [],
+			releasesUrl: 'https://github.com/RunMaestro/Maestro/releases',
+			error: 'Offline: could not check GitHub releases',
+		});
+
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+
+		await waitFor(() => {
+			expect(screen.getByText('Offline: could not check GitHub releases')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+	});
 });
