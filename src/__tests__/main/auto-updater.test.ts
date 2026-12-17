@@ -370,6 +370,37 @@ describe('main/auto-updater', () => {
 			expect(onInstallFailed).toHaveBeenCalledTimes(1);
 		});
 
+		it('reports unexpected late install errors to Sentry while filtering expected ones', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-expected' })).toEqual({ accepted: true });
+			listeners.get('error')?.(new Error('ETIMEDOUT connection timed out'));
+			expect(mockCaptureException).not.toHaveBeenCalled();
+
+			expect(installHandler({}, { attemptId: 'att-unexpected' })).toEqual({ accepted: true });
+			const unexpected = new Error('Native updater failed to apply');
+			listeners.get('error')?.(unexpected);
+			expect(mockCaptureException).toHaveBeenCalledTimes(1);
+			expect(mockCaptureException).toHaveBeenCalledWith(
+				unexpected,
+				expect.objectContaining({
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+					attemptId: 'att-unexpected',
+				})
+			);
+		});
+
 		it('broadcasts updates:status to every live window including secondary windows', async () => {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

@@ -103,6 +103,19 @@ function isTransientUpdateError(error: unknown): boolean {
 }
 
 /**
+ * Expected late-install failures (transient network errors, user-cancelled
+ * elevation prompts, or OS permission denials) are surfaced to the user without
+ * paging Sentry.
+ */
+function isExpectedLateInstallError(error: unknown): boolean {
+	if (isTransientUpdateError(error)) return true;
+	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+	return /\b(cancel(l)?ed|aborted)\b|user did not grant|authentication (was )?cancel(l)?ed|(eacces|eperm|permission denied|no_new_privs)/.test(
+		message
+	);
+}
+
+/**
  * Turn a raw updater error into a concise, user-facing message. GitHub 504s
  * arrive as a wall of HTML plus response headers and cookies; surfacing that
  * verbatim is noise. Collapse transient failures to a plain "try again" line and
@@ -268,6 +281,15 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 			pendingInstallActive = false;
 			pendingInstallAttemptId = null;
 			onInstallFailed?.();
+			if (!isExpectedLateInstallError(err)) {
+				void captureException(err instanceof Error ? err : new Error(String(err)), {
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+					phase: 'late-error',
+					attemptId: failedAttemptId ?? undefined,
+					platform: process.platform,
+				});
+			}
 			if (failedAttemptId) {
 				void discardAutoRunRestartAttempt(failedAttemptId).catch((discardErr) => {
 					logger.warn(
