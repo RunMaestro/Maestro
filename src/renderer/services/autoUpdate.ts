@@ -255,6 +255,16 @@ function refusalMessage(
 	return `${message} The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(discarded.error)}`;
 }
 
+function savedRunsStillMatchLive(runs: Map<string, AutoRunResumeCursor>): boolean {
+	for (const [sessionId, savedCursor] of runs) {
+		const currentCursor = getLiveAutoRunCursor(sessionId);
+		if (!currentCursor || !autoRunCursorsMatch(savedCursor, currentCursor)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function decisionMatchesSavedRuns(
 	decision: AutoUpdateRestartDecision,
 	savedRuns: Map<string, AutoRunResumeCursor>
@@ -454,6 +464,16 @@ async function performDeferredRestartExclusive(
 			});
 			return { ok: false, stage: 'busy', decision: latestDecision };
 		}
+	} else if (!savedRunsStillMatchLive(savedRuns)) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(`${LOG_CONTEXT} Resumable Auto Run changed during forced save; aborting`);
+		return {
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		};
 	}
 
 	// Reconcile and commit this attempt's checkpoints: any run that finished during
@@ -565,6 +585,16 @@ async function performDeferredRestartExclusive(
 			);
 			return { ok: false, stage: 'busy', decision: syncDecision };
 		}
+	} else if (!savedRunsStillMatchLive(committedRuns)) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(`${LOG_CONTEXT} Committed Auto Run changed during forced commit; aborting`);
+		return {
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		};
 	}
 
 	if (mode === 'update') {
