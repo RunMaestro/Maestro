@@ -1312,7 +1312,7 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, and validator cap', () => {
 	it('falls back to host boundary preset for daily USD/token budgets when unset while honoring explicit overrides', async () => {
 		const strictPreset = getCueBoundaryPresetConfig('strict'); // $10/day, 500_000 tokens/day
-		const balancedPreset = getCueBoundaryPresetConfig('balanced'); // $25/day, 2_000_000 tokens/day
+		const balancedPreset = getCueBoundaryPresetConfig('balanced'); // no daily USD or token cap
 
 		// 1. Strict preset fallback on unset settings enforces $10 USD cap
 		const strictUsdGuards = new CueRuntimeGuards();
@@ -1341,7 +1341,7 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 			expect.stringContaining('Daily Cue spend cap reached ($10.50 / $10.00)')
 		);
 
-		// 2. Balanced preset fallback allows $10.50 and blocks at $25
+		// 2. Balanced ships no daily cap: estimated cost past the old $25 default never blocks
 		const balancedUsdGuards = new CueRuntimeGuards();
 		const balancedUsdMgr = createCueRunManager({
 			getSessions: () => [{ id: 's1', name: 'S1' }],
@@ -1360,12 +1360,13 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 		});
 		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
 		await balancedUsdMgr.whenIdle();
-		// $15 < $25 -> second run allowed; total reaches $30 >= $25 -> third blocked
+		// $30 and then $45 of estimated cost: every run still starts
 		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
 		await balancedUsdMgr.whenIdle();
-		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(false);
+		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await balancedUsdMgr.whenIdle();
 
-		// 3. Explicit max_cost_usd_per_day: 50 is NOT clamped to Balanced ($25) or Strict ($10),
+		// 3. Explicit max_cost_usd_per_day: 50 is NOT clamped to Strict ($10),
 		//    while unset max_tokens_per_day independently falls back to Strict (500,000 tokens).
 		const overrideGuards = new CueRuntimeGuards();
 		const overrideLog = vi.fn();

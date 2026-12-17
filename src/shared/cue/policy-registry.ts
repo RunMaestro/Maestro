@@ -690,7 +690,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'balanced',
 		label: 'Balanced',
 		summary:
-			'Recommended default: sensible runaway caps, standard external trigger permissions, escalation on desktop when a connected SusFactor gives no verdict (fail-closed headless).',
+			'Recommended default: sensible runaway caps (concurrency, chain, hourly rate, circuit breaker), standard external trigger permissions, escalation on desktop when a connected SusFactor gives no verdict (fail-closed headless). No daily spend cap: set settings.max_cost_usd_per_day if you pay per token.',
 		max_concurrent: 2,
 		max_concurrent_soft_warn: 4,
 		max_global_concurrent: 6,
@@ -698,8 +698,8 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		max_chain_runs: 25,
 		max_runs_per_hour: 60,
 		max_global_runs_per_hour: 180,
-		max_cost_usd_per_day: 25,
-		max_tokens_per_day: 2_000_000,
+		max_cost_usd_per_day: null,
+		max_tokens_per_day: null,
 		circuit_breaker_failures: 5,
 		external_trigger_permission_mode: 'standard',
 		susfactor_fail_mode_desktop: 'escalate',
@@ -710,7 +710,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'power-user',
 		label: 'Power User',
 		summary:
-			'Higher concurrency, chain, rate, and spend caps with fail-open SusFactor banner; external triggers remain standard unless Tier 3 waived.',
+			'Higher concurrency, chain, and rate caps with fail-open SusFactor banner and no daily spend cap; external triggers remain standard unless Tier 3 waived.',
 		max_concurrent: 4,
 		max_concurrent_soft_warn: 8,
 		max_global_concurrent: 12,
@@ -718,8 +718,8 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		max_chain_runs: 60,
 		max_runs_per_hour: 180,
 		max_global_runs_per_hour: 500,
-		max_cost_usd_per_day: 100,
-		max_tokens_per_day: 10_000_000,
+		max_cost_usd_per_day: null,
+		max_tokens_per_day: null,
 		circuit_breaker_failures: 10,
 		external_trigger_permission_mode: 'standard',
 		susfactor_fail_mode_desktop: 'open',
@@ -727,6 +727,29 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		shell_arg_mode: 'env-only',
 	}),
 });
+
+/**
+ * Whether a configured daily cap asks for more than the preset allows: null
+ * (unlimited) or a larger number against a capped preset. Against an uncapped
+ * preset every number is a tightening, so nothing raises it.
+ */
+export function cueDailyCapRaisesPreset(
+	value: number | null | undefined,
+	presetCap: number | null
+): boolean {
+	if (presetCap === null || value === undefined) return false;
+	return value === null || value > presetCap;
+}
+
+/** A preset's daily USD cap as text: `$25/day`, or `no daily spend cap`. */
+export function formatCueDailyUsdCap(cap: number | null): string {
+	return cap === null ? 'no daily spend cap' : `$${cap}/day`;
+}
+
+/** A preset's daily token cap as text: `500,000 tokens/day`, or `no daily token cap`. */
+export function formatCueDailyTokenCap(cap: number | null): string {
+	return cap === null ? 'no daily token cap' : `${cap.toLocaleString('en-US')} tokens/day`;
+}
 
 /** Type guard verifying whether a string is a registered canonical policy ID. */
 export function isCuePolicyId(value: string): value is CuePolicyId {

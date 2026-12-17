@@ -54,6 +54,7 @@ import {
 	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_TIER3_MIN_REASON_LENGTH,
 	DEFAULT_CUE_BOUNDARY_PRESET,
+	cueDailyCapRaisesPreset,
 	formatCueConfirmPhrase,
 	getCueBoundaryPresetConfig,
 	getCuePolicyRule,
@@ -1604,6 +1605,9 @@ export class CuePolicyService {
 			affectedSubscriptions: allSubNames,
 		});
 		const maxConcurrent = settingsNum('max_concurrent');
+		// Null on presets that ship no daily cap: then any configured cap tightens.
+		const presetTokenCap = presetConfig.max_tokens_per_day;
+		const presetUsdCap = presetConfig.max_cost_usd_per_day;
 
 		const settingsBoundedNumericRules: BoundedNumericRuleSpec[] = [
 			settingsRule('max_concurrent', {
@@ -1771,18 +1775,21 @@ export class CuePolicyService {
 			settingsRule('max_tokens_per_day', {
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
 				blastRadiusExtra: (v) => ({ estimatedMaxDailyTokens: v }),
-				softBranches: [
-					{
-						when: (v) => v > presetConfig.max_tokens_per_day,
-						severity: 'escalate',
-						message: (v) =>
-							`settings.max_tokens_per_day (${v}) exceeds ${presetState.preset} preset cap (${presetConfig.max_tokens_per_day}).`,
-						limitValue: presetConfig.max_tokens_per_day,
-						safeFix: settingsSafeFix('max_tokens_per_day', presetConfig.max_tokens_per_day),
-						blastRadiusSummary: (v) => `Raises rolling 24h token cap to ${v}.`,
-						remediationSummary: `Keep max_tokens_per_day <= ${presetConfig.max_tokens_per_day} or grant a Tier 2 waiver.`,
-					},
-				],
+				softBranches:
+					presetTokenCap === null
+						? []
+						: [
+								{
+									when: (v) => cueDailyCapRaisesPreset(v, presetTokenCap),
+									severity: 'escalate',
+									message: (v) =>
+										`settings.max_tokens_per_day (${v}) exceeds ${presetState.preset} preset cap (${presetTokenCap}).`,
+									limitValue: presetTokenCap,
+									safeFix: settingsSafeFix('max_tokens_per_day', presetTokenCap),
+									blastRadiusSummary: (v) => `Raises rolling 24h token cap to ${v}.`,
+									remediationSummary: `Keep max_tokens_per_day <= ${presetTokenCap} or grant a Tier 2 waiver.`,
+								},
+							],
 			}),
 			settingsRule('circuit_breaker_failures', {
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
@@ -1812,16 +1819,13 @@ export class CuePolicyService {
 		const rateOrBudgetRaised =
 			(typeof settings.max_runs_per_hour === 'number' &&
 				settings.max_runs_per_hour > presetConfig.max_runs_per_hour) ||
-			settings.max_cost_usd_per_day === null ||
-			(typeof settings.max_cost_usd_per_day === 'number' &&
-				settings.max_cost_usd_per_day > presetConfig.max_cost_usd_per_day) ||
+			cueDailyCapRaisesPreset(settings.max_cost_usd_per_day, presetUsdCap) ||
 			(typeof settings.max_tokens_per_day === 'number' &&
-				settings.max_tokens_per_day > presetConfig.max_tokens_per_day);
+				cueDailyCapRaisesPreset(settings.max_tokens_per_day, presetTokenCap));
 
 		if (
-			settings.max_cost_usd_per_day === null ||
-			(typeof settings.max_cost_usd_per_day === 'number' &&
-				settings.max_cost_usd_per_day > presetConfig.max_cost_usd_per_day)
+			presetUsdCap !== null &&
+			cueDailyCapRaisesPreset(settings.max_cost_usd_per_day, presetUsdCap)
 		) {
 			await evaluateCandidate({
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
@@ -1829,13 +1833,13 @@ export class CuePolicyService {
 				message:
 					settings.max_cost_usd_per_day === null
 						? 'settings.max_cost_usd_per_day is null (unlimited daily USD spend).'
-						: `settings.max_cost_usd_per_day ($${settings.max_cost_usd_per_day}) exceeds ${presetState.preset} preset cap ($${presetConfig.max_cost_usd_per_day}).`,
+						: `settings.max_cost_usd_per_day ($${settings.max_cost_usd_per_day}) exceeds ${presetState.preset} preset cap ($${presetUsdCap}).`,
 				currentValue: settings.max_cost_usd_per_day,
-				limitValue: presetConfig.max_cost_usd_per_day,
+				limitValue: presetUsdCap,
 				line: lineIndex.settingsLines.get('max_cost_usd_per_day'),
 				safeFix: {
-					label: `Set max_cost_usd_per_day to $${presetConfig.max_cost_usd_per_day}`,
-					patch: { settings: { max_cost_usd_per_day: presetConfig.max_cost_usd_per_day } },
+					label: `Set max_cost_usd_per_day to $${presetUsdCap}`,
+					patch: { settings: { max_cost_usd_per_day: presetUsdCap } },
 				},
 				blastRadius: {
 					summary:
@@ -1848,7 +1852,7 @@ export class CuePolicyService {
 						? { estimatedMaxDailyUsd: settings.max_cost_usd_per_day }
 						: {}),
 				},
-				remediationSummary: `Keep max_cost_usd_per_day <= $${presetConfig.max_cost_usd_per_day} or grant a Tier 2 waiver.`,
+				remediationSummary: `Keep max_cost_usd_per_day <= $${presetUsdCap} or grant a Tier 2 waiver.`,
 			});
 		}
 

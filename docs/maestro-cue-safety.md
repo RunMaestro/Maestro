@@ -42,12 +42,14 @@ A preset sets the limits Cue keeps to without asking. It applies to the whole co
 | Chain depth (`max_chain_depth`)                               | 5          | 10                 | 12         |
 | Runs per chain (`max_chain_runs`)                             | 10         | 25                 | 60         |
 | Runs per hour, per subscription (`max_runs_per_hour`)         | 20         | 60                 | 180        |
-| Spend per day (`max_cost_usd_per_day`)                        | $10        | $25                | $100       |
-| Tokens per day (`max_tokens_per_day`)                         | 500,000    | 2,000,000          | 10,000,000 |
+| Spend per day (`max_cost_usd_per_day`)                        | $10        | none               | none       |
+| Tokens per day (`max_tokens_per_day`)                         | 500,000    | none               | none       |
 | Failures in a row before a pause (`circuit_breaker_failures`) | 3          | 5                  | 10         |
 | Permission for external events                                | `readonly` | `standard`         | `standard` |
 | SusFactor with no verdict, desktop                            | `closed`   | `escalate`         | `open`     |
 | SusFactor with no verdict, headless server                    | `closed`   | `closed`           | `open`     |
+
+Only Strict sets a daily spend or token cap. The cost Cue counts is an estimate at API list prices, and a subscription plan (Claude Max, ChatGPT) does not bill that amount, so a default cap would stop your automation for money you never spent. If you pay per token, set `settings.max_cost_usd_per_day`. On Balanced and Power User, any value you set lowers the limit, so Cue does not ask you to approve it.
 
 **Custom** uses the limits of the highest preset you may use (Power User, unless an organization policy sets a lower maximum). Set each limit yourself in `cue.yaml`.
 
@@ -109,10 +111,10 @@ These limits apply to each run. Where `cue.yaml` sets no value, the preset's val
 | Runs per hour, per subscription | Preset (60)                      | `settings.max_runs_per_hour`, or `max_runs_per_hour` on one subscription |
 | Runs at once, all agents        | Preset (6)                       | `settings.max_global_concurrent`                                         |
 | Runs at once, per agent         | 1                                | `settings.max_concurrent`                                                |
-| Spend per day (rolling 24 h)    | Preset ($25)                     | `settings.max_cost_usd_per_day`                                          |
-| Tokens per day (rolling 24 h)   | Preset (2,000,000)               | `settings.max_tokens_per_day`                                            |
+| Spend per day (rolling 24 h)    | Preset (none)                    | `settings.max_cost_usd_per_day`                                          |
+| Tokens per day (rolling 24 h)   | Preset (none)                    | `settings.max_tokens_per_day`                                            |
 
-The preset's token cap counts only runs whose provider reports no cost, since the spend cap already covers the rest. A `max_tokens_per_day` you set counts every token.
+On Strict, the preset's token cap counts only runs whose provider reports no cost, since the spend cap already covers the rest. A `max_tokens_per_day` you set counts every token.
 
 When more than one `cue.yaml` sets `max_global_concurrent`, `max_cost_usd_per_day`, or `max_tokens_per_day`, the lowest value applies to all of Cue.
 

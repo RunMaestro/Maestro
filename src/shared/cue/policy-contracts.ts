@@ -186,8 +186,14 @@ export interface CueBoundaryPresetConfig {
 	readonly max_chain_runs: number;
 	readonly max_runs_per_hour: number;
 	readonly max_global_runs_per_hour: number;
-	readonly max_cost_usd_per_day: number;
-	readonly max_tokens_per_day: number;
+	/**
+	 * Rolling 24h USD cap, or null for none. The cost Cue sees is an API
+	 * list-price estimate (src/shared/modelPricing.ts), which a subscription plan
+	 * never bills, so only presets meant for per-token billing ship one.
+	 */
+	readonly max_cost_usd_per_day: number | null;
+	/** Rolling 24h token cap (cache reads included), or null for none. */
+	readonly max_tokens_per_day: number | null;
 	readonly circuit_breaker_failures: number;
 	readonly external_trigger_permission_mode: CuePermissionMode;
 	readonly susfactor_fail_mode_desktop: CueSusFactorFailMode;

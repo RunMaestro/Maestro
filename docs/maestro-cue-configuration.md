@@ -95,8 +95,8 @@ settings:
   max_runs_per_hour: number # Default: the preset's (60 on Balanced). Runs per hour, per subscription (1-10000)
   circuit_breaker_failures: number # Default: 5. Failures in a row before a subscription pauses (1-100)
   circuit_breaker_cooldown_minutes: number # Default: 15. How long that pause lasts (1-1440)
-  max_cost_usd_per_day: number # Default: the preset's ($25 on Balanced). Spend cap over a rolling 24 hours, in USD
-  max_tokens_per_day: number # Default: the preset's (2000000 on Balanced). Token cap over a rolling 24 hours (1000 or more)
+  max_cost_usd_per_day: number # Default: the preset's (none on Balanced, $10 on Strict). Cap on estimated API cost over a rolling 24 hours, in USD
+  max_tokens_per_day: number # Default: the preset's (none on Balanced, 500000 on Strict). Token cap over a rolling 24 hours (1000 or more)
   susfactor_enabled: boolean # Default: true. Screen GitHub and webhook text for prompt injection
   susfactor_threshold: number # Default: 0.95. Score that blocks an item (above 0, at most 1)
   susfactor_fail_mode: string # Optional. 'closed', 'escalate', or 'open' when SusFactor gives no score

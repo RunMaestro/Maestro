@@ -35,6 +35,7 @@ import {
 	CUE_MAX_CONCURRENT_BOUNDS,
 	CUE_QUEUE_SIZE_BOUNDS,
 	CUE_TIMEOUT_MINUTES_BOUNDS,
+	formatCueDailyUsdCap,
 } from '../../../../../../shared/cue';
 
 const BOUNDARY_CHAIN_LIMIT_ERROR_ID = 'cue-boundary-chain-limit-error';
@@ -150,15 +151,21 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			key: 'max_cost_usd_per_day',
 			id: 'cue-max-cost-usd-per-day',
 			label: 'Daily spend cap (USD)',
-			placeholder: String(presetConfig.max_cost_usd_per_day),
+			placeholder:
+				presetConfig.max_cost_usd_per_day === null
+					? 'No cap'
+					: String(presetConfig.max_cost_usd_per_day),
 			step: 1,
-			hint: 'Rolling 24-hour cost cap across Cue runs.',
+			hint: 'Rolling 24-hour cap on estimated API cost across Cue runs. Set it if you pay per token; a subscription plan is not billed this amount.',
 		},
 		{
 			key: 'max_tokens_per_day',
 			id: 'cue-max-tokens-per-day',
 			label: 'Daily token cap',
-			placeholder: String(presetConfig.max_tokens_per_day),
+			placeholder:
+				presetConfig.max_tokens_per_day === null
+					? 'No cap'
+					: String(presetConfig.max_tokens_per_day),
 			step: 10000,
 			hint: 'Fallback 24-hour cap when providers omit cost.',
 		},
@@ -212,7 +219,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 						<p className="text-xs opacity-70 mt-0.5 mb-2">
 							{presetConfig.label}: up to {presetConfig.max_concurrent} per agent /{' '}
 							{presetConfig.max_global_concurrent} total runs, {presetConfig.max_chain_runs} runs
-							per chain, ${presetConfig.max_cost_usd_per_day}/day cap, and{' '}
+							per chain, {formatCueDailyUsdCap(presetConfig.max_cost_usd_per_day)}, and{' '}
 							{failModeLabel(presetConfig.susfactor_fail_mode_desktop)} when SusFactor is offline.
 						</p>
 

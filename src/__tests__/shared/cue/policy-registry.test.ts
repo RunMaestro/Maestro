@@ -17,6 +17,7 @@ import {
 	canonicalConfigHashPayload,
 	canonicalContentHashPayload,
 	canonicalSubscriptionHashPayload,
+	cueDailyCapRaisesPreset,
 	formatCueConfirmPhrase,
 	getCueBoundaryPresetConfig,
 	getCuePolicyRule,
@@ -221,8 +222,8 @@ describe('Canonical boundary presets (Post #14 Canonical Contract)', () => {
 			max_chain_runs: 25,
 			max_runs_per_hour: 60,
 			max_global_runs_per_hour: 180,
-			max_cost_usd_per_day: 25,
-			max_tokens_per_day: 2_000_000,
+			max_cost_usd_per_day: null,
+			max_tokens_per_day: null,
 			circuit_breaker_failures: 5,
 			external_trigger_permission_mode: 'standard',
 			susfactor_fail_mode_desktop: 'escalate',
@@ -239,14 +240,28 @@ describe('Canonical boundary presets (Post #14 Canonical Contract)', () => {
 			max_chain_runs: 60,
 			max_runs_per_hour: 180,
 			max_global_runs_per_hour: 500,
-			max_cost_usd_per_day: 100,
-			max_tokens_per_day: 10_000_000,
+			max_cost_usd_per_day: null,
+			max_tokens_per_day: null,
 			circuit_breaker_failures: 10,
 			external_trigger_permission_mode: 'standard',
 			susfactor_fail_mode_desktop: 'open',
 			susfactor_fail_mode_headless: 'open',
 			shell_arg_mode: 'env-only',
 		});
+	});
+});
+
+describe('cueDailyCapRaisesPreset', () => {
+	it('treats any configured cap as a tightening when the preset ships none', () => {
+		expect(cueDailyCapRaisesPreset(5_000, null)).toBe(false);
+		expect(cueDailyCapRaisesPreset(null, null)).toBe(false);
+	});
+
+	it('flags a larger cap or an unlimited one against a capped preset', () => {
+		expect(cueDailyCapRaisesPreset(11, 10)).toBe(true);
+		expect(cueDailyCapRaisesPreset(null, 10)).toBe(true);
+		expect(cueDailyCapRaisesPreset(10, 10)).toBe(false);
+		expect(cueDailyCapRaisesPreset(undefined, 10)).toBe(false);
 	});
 });
 
