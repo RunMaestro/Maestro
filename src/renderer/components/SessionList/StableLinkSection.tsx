@@ -3,6 +3,7 @@ import { Copy } from 'lucide-react';
 import type { Theme } from '../../types';
 import {
 	describeStableLinkBlocker,
+	STABLE_LINK_ADDRESS_PENDING_TEXT,
 	type StableLinkAction,
 	type StableLinkSummary,
 } from '../../../shared/stableLink';
@@ -23,6 +24,7 @@ function describePublish(stableLink: StableLinkSummary): {
 	text: string;
 	tone: 'ok' | 'dim' | 'error';
 } {
+	if (stableLink.addressPending) return { text: STABLE_LINK_ADDRESS_PENDING_TEXT, tone: 'dim' };
 	const last = stableLink.lastPublish;
 	if (!last) return { text: 'runmaestro.ai is updated when Remote Control connects.', tone: 'dim' };
 	if (!last.ok)

@@ -50,6 +50,7 @@ import {
 	createStableLink,
 	deleteStableLinkFromRelay,
 	getLastStableLinkPublish,
+	isStableLinkAddressPending,
 	publishStableLink,
 	readStableLink,
 	setStableLinkChangeListener,
@@ -1008,6 +1009,7 @@ export function getStableLinkSummary(
 		slug: config.slug,
 		blocker,
 		lastPublish: getLastStableLinkPublish(config.slug),
+		addressPending: isStableLinkAddressPending(),
 	};
 }
 

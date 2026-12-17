@@ -63,6 +63,11 @@ import {
 	type LiveModeDependencies,
 	type TunnelManagerLike,
 } from '../../../main/web-server/live-mode';
+// A new tunnel address works at once here; the wait has its own test.
+vi.mock('../../../main/web-server/tunnel-address', () => ({
+	waitForTunnelAddress: vi.fn(async () => {}),
+}));
+
 import { tunnelManager } from '../../../main/tunnel-manager';
 import { fetchWithTimeout } from '../../../main/utils/fetchWithTimeout';
 import {
@@ -841,6 +846,7 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 			slug: SLUG,
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		});
 		expect(JSON.stringify(summary)).not.toContain(KEY);
 	});

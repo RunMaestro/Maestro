@@ -18,6 +18,7 @@ import type { LiveModeState, NamedTunnelSummary } from '../../shared/liveMode';
 import {
 	describeStableLinkBlocker,
 	isStableLinkAction,
+	STABLE_LINK_ADDRESS_PENDING_TEXT,
 	type StableLinkSummary,
 } from '../../shared/stableLink';
 
@@ -363,7 +364,9 @@ function printStableLink(result: StableLinkResult, options: LiveOptions, headlin
 	const blocker = describeStableLinkBlocker(summary.blocker);
 	if (blocker) console.log(`  ${blocker}`);
 	const last = summary.lastPublish;
-	if (last) {
+	if (summary.addressPending) {
+		console.log(`  ${STABLE_LINK_ADDRESS_PENDING_TEXT}`);
+	} else if (last) {
 		const where = last.origin ?? 'offline';
 		console.log(
 			last.ok

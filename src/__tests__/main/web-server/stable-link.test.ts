@@ -14,13 +14,22 @@ vi.mock('../../../main/utils/fetchWithTimeout', () => ({
 	fetchWithTimeout: vi.fn(),
 }));
 
+vi.mock('../../../main/web-server/tunnel-address', () => ({
+	waitForTunnelAddress: vi.fn(async () => {}),
+}));
+
 import { fetchWithTimeout } from '../../../main/utils/fetchWithTimeout';
+import {
+	waitForTunnelAddress,
+	type WaitForTunnelAddressOptions,
+} from '../../../main/web-server/tunnel-address';
 import {
 	REMOTE_CONTROL_STABLE_LINK_KEY,
 	cancelStableLinkPublish,
 	createStableLink,
 	deleteStableLinkFromRelay,
 	getLastStableLinkPublish,
+	isStableLinkAddressPending,
 	publishStableLink,
 	readStableLink,
 	resetStableLinkForTests,
@@ -30,6 +39,19 @@ import {
 import { generateStableLinkConfig } from '../../../shared/stableLink';
 
 const fetchMock = vi.mocked(fetchWithTimeout);
+const waitMock = vi.mocked(waitForTunnelAddress);
+
+/** Make the next wait report "not in DNS yet" and hold until released. */
+function holdAddress() {
+	const held = {} as { options: WaitForTunnelAddressOptions; release: () => void };
+	waitMock.mockImplementationOnce(async (_origin, options) => {
+		held.options = options;
+		const released = new Promise<void>((resolve) => (held.release = resolve));
+		await options.onPending();
+		await released;
+	});
+	return held;
+}
 
 function makeStore(initial: Record<string, unknown> = {}): StableLinkStore {
 	const data: Record<string, unknown> = { ...initial };
@@ -117,6 +139,56 @@ describe('stable link relay client', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(sentBody(1).origin).toBeNull();
 		expect(getLastStableLinkPublish(config.slug)?.origin).toBeNull();
+	});
+
+	it('shows offline until a new tunnel address works, then publishes it', async () => {
+		fetchMock.mockResolvedValue(respond(200));
+		const held = holdAddress();
+
+		const pending = publishStableLink(store, 'https://a.trycloudflare.com');
+		await vi.waitFor(() => expect(getLastStableLinkPublish(config.slug)?.ok).toBe(true));
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(sentBody(0).origin).toBeNull();
+		expect(isStableLinkAddressPending()).toBe(true);
+
+		held.release();
+		await pending;
+
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(sentBody(1).origin).toBe('https://a.trycloudflare.com');
+		expect(isStableLinkAddressPending()).toBe(false);
+	});
+
+	it('replaces the old address with offline while a reconnect waits for the new one', async () => {
+		fetchMock.mockResolvedValue(respond(200));
+		await publishStableLink(store, 'https://old.trycloudflare.com');
+		const held = holdAddress();
+
+		const pending = publishStableLink(store, 'https://new.trycloudflare.com');
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		expect(sentBody(1).origin).toBeNull();
+
+		await vi.waitFor(() => expect(held.release).toBeDefined());
+		held.release();
+		await pending;
+		expect(sentBody(2).origin).toBe('https://new.trycloudflare.com');
+	});
+
+	it('never publishes an address whose tunnel stopped during the wait', async () => {
+		fetchMock.mockResolvedValue(respond(200));
+		const held = holdAddress();
+		const first = publishStableLink(store, 'https://a.trycloudflare.com');
+		await vi.waitFor(() => expect(getLastStableLinkPublish(config.slug)?.ok).toBe(true));
+
+		const second = publishStableLink(store, null);
+		expect(held.options.isCancelled()).toBe(true);
+		expect(isStableLinkAddressPending()).toBe(false);
+		held.release();
+		await Promise.all([first, second]);
+
+		const origins = fetchMock.mock.calls.map((_, i) => sentBody(i).origin);
+		expect(origins.every((origin) => origin === null)).toBe(true);
 	});
 
 	it('retries a network failure, then succeeds', async () => {

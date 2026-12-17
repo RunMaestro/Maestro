@@ -242,6 +242,7 @@ describe('useLiveOverlay', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		};
 		let emit: ((state: any) => void) | null = null;
 		const getStableLink = vi.fn();

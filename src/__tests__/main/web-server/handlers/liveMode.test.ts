@@ -303,6 +303,7 @@ describe('live_* WebSocket handlers', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		};
 
 		it('get reports the stable link through the registered deps', () => {

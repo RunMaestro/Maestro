@@ -424,6 +424,7 @@ describe('LiveOverlayPanel', () => {
 							slug: 'slug',
 							blocker: 'named-tunnel',
 							lastPublish: null,
+							addressPending: false,
 						},
 					})}
 				/>
@@ -743,7 +744,13 @@ describe('LiveOverlayPanel', () => {
 						tunnelUrl: 'https://abc.trycloudflare.com/tok',
 						tunnelStatus: 'connected',
 						setCopyFlash,
-						stableLink: { url, slug: 'slug', blocker: null, lastPublish: null },
+						stableLink: {
+							url,
+							slug: 'slug',
+							blocker: null,
+							lastPublish: null,
+							addressPending: false,
+						},
 					})}
 				/>
 			);

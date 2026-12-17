@@ -285,6 +285,7 @@ describe('live commands', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: { ok: true, origin: 'https://abc.trycloudflare.com', at: 1, error: null },
+			addressPending: false,
 		};
 
 		it('reads the stable link with no action', async () => {
@@ -308,6 +309,25 @@ describe('live commands', () => {
 			expect(out).toContain('https://runmaestro.ai/r/slug#tok');
 			expect(out).toContain('forwards to: https://abc.trycloudflare.com');
 			expect(out).toMatch(/like a password/);
+		});
+
+		it('says the new address is still starting', async () => {
+			route({
+				live_stable_link_get: [
+					{
+						success: true,
+						stableLink: {
+							...SUMMARY,
+							addressPending: true,
+							lastPublish: { ok: true, origin: null, at: 1, error: null },
+						},
+					},
+				],
+			});
+			await liveStableLink(undefined, {});
+			const out = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			expect(out).toMatch(/few minutes to make the new address work/);
+			expect(out).not.toContain('forwards to');
 		});
 
 		it('refuses an unknown action before connecting', async () => {
