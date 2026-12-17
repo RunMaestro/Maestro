@@ -516,6 +516,108 @@ describe('main/auto-updater', () => {
 			expect(installHandler({}, { attemptId: 'att-after' })).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
 		});
+
+		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
+			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			let rejectCheck!: (err: Error) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						rejectCheck = reject;
+					})
+			);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const downloadPromise = downloadRelease('v1.2.0');
+
+			expect(installHandler({}, { attemptId: 'att-dl-pending' })).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			rejectCheck(new Error('Non-transient download check failure'));
+			await expect(downloadPromise).resolves.toEqual({
+				success: false,
+				error: 'Non-transient download check failure',
+			});
+
+			expect(installHandler({}, { attemptId: 'att-dl-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses updates:install while connectionUpdateAction("check") is pending and accepts again after', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			let resolveCheck!: (val: unknown) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveCheck = resolve;
+					})
+			);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const connPromise = connectionUpdateAction('check');
+
+			expect(installHandler({}, { attemptId: 'att-conn-pending' })).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			resolveCheck({ updateInfo: { version: '1.0.4' } });
+			await connPromise;
+
+			expect(installHandler({}, { attemptId: 'att-conn-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('accepts updates:install again after getAutoUpdater() throws inside downloadRelease()', async () => {
+			const Module = await import('node:module');
+			const modAny = Module.default as unknown as {
+				_load: (request: string, parent: unknown, isMain: boolean) => unknown;
+			};
+			const origLoad = modAny._load;
+			modAny._load = function (request: string, parent: unknown, isMain: boolean) {
+				if (request === 'electron-updater') {
+					throw new Error('electron-updater failed to load');
+				}
+				return origLoad.call(this, request, parent, isMain);
+			};
+
+			try {
+				const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
+					await import('../../main/auto-updater');
+				initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+				await downloadRelease('v1.2.0').catch(() => undefined);
+
+				__setAutoUpdaterForTesting(
+					mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+				);
+				const installHandler = ipcHandlers.get('updates:install')!;
+				expect(installHandler({}, { attemptId: 'att-after-throw' })).toEqual({
+					accepted: true,
+				});
+				expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+			} finally {
+				modAny._load = origLoad;
+			}
+		});
 	});
 
 	describe('updates:install on a Linux AppImage (#2223)', () => {

@@ -565,7 +565,9 @@ async function performDeferredRestartExclusive(
 			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 			if (installResult.busy) {
 				if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-				logger.info(`${LOG_CONTEXT} Update install deferred: active Cue run in main`);
+				logger.info(
+					`${LOG_CONTEXT} Update install deferred: ${installResult.error ?? 'main busy'}`
+				);
 				return {
 					ok: false,
 					stage: 'busy',

@@ -441,8 +441,8 @@ function setupIpcHandlers(): void {
 		if (pendingInstallActive) {
 			return { success: false, error: INSTALL_PENDING_ERROR };
 		}
-		inFlightUpdaterOps++;
 		try {
+			inFlightUpdaterOps++;
 			const autoUpdater = getAutoUpdater();
 			logger.info(
 				`Checking for updates via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
@@ -673,28 +673,30 @@ export async function downloadRelease(
 	if (pendingInstallActive) {
 		return { success: false, error: INSTALL_PENDING_ERROR };
 	}
-	inFlightUpdaterOps++;
-	const autoUpdater = getAutoUpdater();
 	const allowDowngrade = options.allowDowngrade === true;
+	let autoUpdater: AppUpdater | undefined;
 	try {
+		inFlightUpdaterOps++;
+		const updater = getAutoUpdater();
+		autoUpdater = updater;
 		if (targetTag) {
 			const feedUrl = getReleaseDownloadFeedUrl(targetTag);
-			autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+			updater.setFeedURL({ provider: 'generic', url: feedUrl });
 			logger.info(
 				`Pointing electron-updater at CDN release assets for ${targetTag} (bypasses releases.atom): ${feedUrl}`,
 				'AutoUpdater'
 			);
 		} else {
 			logger.info(
-				`Pre-download check via default GitHub provider (allowPrerelease: ${autoUpdater.allowPrerelease}) - no target tag supplied`,
+				`Pre-download check via default GitHub provider (allowPrerelease: ${updater.allowPrerelease}) - no target tag supplied`,
 				'AutoUpdater'
 			);
 		}
-		autoUpdater.allowDowngrade = allowDowngrade;
+		updater.allowDowngrade = allowDowngrade;
 		// electron-updater only downloads what its own check reported, so the
 		// check runs first even though the UI already knows the version.
 		const checkResult = await withUpdateRetry('pre-download check', () =>
-			autoUpdater.checkForUpdates()
+			updater.checkForUpdates()
 		);
 
 		// A check that found the running version (or, without allowDowngrade, an
@@ -706,7 +708,7 @@ export async function downloadRelease(
 			logger.error(
 				`No update found during pre-download check - electron-updater found nothing to download`,
 				'AutoUpdater',
-				{ allowPrerelease: autoUpdater.allowPrerelease, allowDowngrade, targetTag }
+				{ allowPrerelease: updater.allowPrerelease, allowDowngrade, targetTag }
 			);
 			currentStatus = { status: 'error', error };
 			sendStatusToRenderer();
@@ -728,7 +730,7 @@ export async function downloadRelease(
 			progress: { percent: 0, bytesPerSecond: 0, total: 0, transferred: 0, delta: 0 },
 		};
 		sendStatusToRenderer();
-		await withUpdateRetry('download', () => autoUpdater.downloadUpdate());
+		await withUpdateRetry('download', () => updater.downloadUpdate());
 		logger.info(`Download of v${version} completed successfully`, 'AutoUpdater');
 		return { success: true, version };
 	} catch (error) {
@@ -740,7 +742,9 @@ export async function downloadRelease(
 		sendStatusToRenderer();
 		return { success: false, error: errorMessage };
 	} finally {
-		autoUpdater.allowDowngrade = false;
+		if (autoUpdater) {
+			autoUpdater.allowDowngrade = false;
+		}
 		inFlightUpdaterOps--;
 	}
 }
@@ -801,8 +805,8 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 	if (connectionUpdateBusy) return { ...connectionUpdate };
 	connectionUpdateBusy = true;
 	const tracksInFlight = action === 'check' || action === 'download';
-	if (tracksInFlight) inFlightUpdaterOps++;
 	try {
+		if (tracksInFlight) inFlightUpdaterOps++;
 		const updater = getAutoUpdater();
 		if (action === 'check') {
 			connectionUpdate = { status: 'checking', message: 'Checking official Maestro releases…' };
