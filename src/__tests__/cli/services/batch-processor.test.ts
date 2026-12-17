@@ -962,11 +962,63 @@ describe('batch-processor', () => {
 			expect(loopCompleteEvents.length).toBe(0);
 		});
 
-		// NOTE: Testing maxLoops limit is skipped because the async generator
-		// requires careful mock coordination to simulate proper task completion
-		// patterns across multiple loop iterations without causing memory issues.
-		it.skip('should respect maxLoops limit', async () => {
-			// Test skipped - requires complex mock state management
+		// A loop whose agent keeps adding work never runs out of tasks, so only
+		// maxLoops ends it. The documents live in a small in-memory folder: the
+		// agent checks off the first open task of the document it was given, and
+		// each pass over the reset document adds a follow-up task to the backlog.
+		it('should stop after maxLoops iterations when the agent keeps adding work', async () => {
+			const docs: Record<string, string> = {
+				backlog: '- [ ] Seed task\n',
+				loop: '- [ ] Plan the next step\n',
+			};
+			let current = '';
+			let followUps = 0;
+			vi.mocked(readDocAndCountTasks).mockImplementation((_folder, name) => {
+				current = name;
+				const content = docs[name];
+				return { content, taskCount: (content.match(/- \[ \]/g) ?? []).length };
+			});
+			vi.mocked(writeDoc).mockImplementation((_folder, file, content) => {
+				docs[file.replace(/\.md$/, '')] = content;
+			});
+			const done = {
+				success: true,
+				response: 'Task completed',
+				agentSessionId: 'claude-session-123',
+			};
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, resumeSessionId) => {
+				// The synopsis turn resumes the task's session and does no work.
+				if (resumeSessionId) return done;
+				docs[current] = docs[current].replace('- [ ]', '- [x]');
+				// Bounded, so a runner that ignores maxLoops still ends.
+				if (current === 'loop' && followUps < 10) {
+					followUps++;
+					docs.backlog += `- [ ] Follow-up ${followUps}\n`;
+				}
+				return done;
+			});
+
+			const playbook = mockPlaybook({
+				loopEnabled: true,
+				maxLoops: 2,
+				documents: [
+					{ filename: 'backlog', resetOnCompletion: false },
+					{ filename: 'loop', resetOnCompletion: true },
+				],
+			});
+
+			const events = await collectEvents(runPlaybook(mockSession(), playbook, '/playbooks'));
+
+			// One loop_complete per pass that goes on to another: pass 1 only.
+			expect(events.filter((e) => e.type === 'loop_complete')).toHaveLength(1);
+			expect(followUps).toBe(2);
+			expect(docs.backlog).toContain('- [ ] Follow-up 2');
+			expect(addHistoryEntry).toHaveBeenCalledWith(
+				expect.objectContaining({
+					summary: expect.stringContaining('Loop 2 (final) completed'),
+					fullResponse: expect.stringContaining('**Exit Reason:** Reached max loop limit (2)'),
+				})
+			);
 		});
 
 		it('should exit when all non-reset documents have no tasks', async () => {
