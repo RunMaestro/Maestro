@@ -489,6 +489,16 @@ function setupIpcHandlers(): void {
 	ipcMain.handle(
 		'updates:install',
 		(_event, options?: InstallUpdateOptions): InstallUpdateResult => {
+			if (pendingInstallActive) {
+				logger.info(
+					'Refusing updates:install: an update installation is already in progress',
+					'AutoUpdater'
+				);
+				return {
+					accepted: false,
+					error: INSTALL_PENDING_ERROR,
+				};
+			}
 			if (inFlightUpdaterOps > 0) {
 				logger.info(
 					'Refusing updates:install: an updater check or download is already in progress',

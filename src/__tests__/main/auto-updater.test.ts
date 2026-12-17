@@ -64,6 +64,11 @@ vi.mock('../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
+const mockDiscardAutoRunRestartAttempt = vi.fn().mockResolvedValue(undefined);
+vi.mock('../../main/autorun-restart-resume', () => ({
+	discardAutoRunRestartAttempt: (...args: unknown[]) => mockDiscardAutoRunRestartAttempt(...args),
+}));
+
 // The rollback guard looks the target release up on GitHub; tests decide the
 // verdict instead of hitting the network.
 const mockRollbackTargetRefusal =
@@ -515,6 +520,37 @@ describe('main/auto-updater', () => {
 			// Once the in-flight operation settles, install is accepted.
 			expect(installHandler({}, { attemptId: 'att-after' })).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses a second updates:install while one is pending and preserves the first attemptId', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-first' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+
+			// Second install while first is pending must be refused without touching the updater or attemptId.
+			expect(installHandler({})).toEqual({
+				accepted: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+
+			// A late updater error must still discard the first attempt's checkpoints.
+			listeners.get('error')?.(new Error('Native updater failed to apply'));
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockDiscardAutoRunRestartAttempt).toHaveBeenCalledTimes(1);
+			expect(mockDiscardAutoRunRestartAttempt).toHaveBeenCalledWith('att-first');
 		});
 
 		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
