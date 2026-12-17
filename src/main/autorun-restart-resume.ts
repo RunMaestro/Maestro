@@ -13,6 +13,7 @@
 import { ipcMain } from 'electron';
 import fs from 'fs/promises';
 import path from 'path';
+import { INSTALL_PENDING_ERROR, isUpdateInstallPending } from './auto-updater';
 import { atomicWriteJson, createKeyedWriteQueue } from './utils/atomic-json-store';
 import { logger } from './utils/logger';
 import {
@@ -52,6 +53,7 @@ export interface AutoRunRestartResumeStore {
 export interface AutoRunRestartResumeStoreFsOps {
 	writeJson?: (filePath: string, data: unknown) => Promise<void>;
 	remove?: (filePath: string) => Promise<void>;
+	isInstallPending?: () => boolean;
 }
 
 let activeStore: AutoRunRestartResumeStore | null = null;
@@ -76,6 +78,7 @@ export function createAutoRunRestartResumeStore(
 	const committedByThisProcess = new Set<string>();
 	const writeJson = fsOps?.writeJson ?? atomicWriteJson;
 	const removeFile = fsOps?.remove ?? ((targetPath: string) => fs.rm(targetPath, { force: true }));
+	const isInstallPending = fsOps?.isInstallPending ?? isUpdateInstallPending;
 
 	async function read(targetPath: string): Promise<AutoRunRestartEntry[]> {
 		let text: string;
@@ -112,6 +115,9 @@ export function createAutoRunRestartResumeStore(
 				const valid = parseRestartEntries(incoming);
 				const committedIncoming = valid.filter(isRestartEntryCommitted);
 				const stagedIncoming = valid.filter((entry) => !isRestartEntryCommitted(entry));
+				if (committedIncoming.length > 0 && isInstallPending()) {
+					throw new Error(INSTALL_PENDING_ERROR);
+				}
 				if (committedIncoming.length > 0) {
 					const merged = mergeRestartEntries(await read(resumeFilePath), committedIncoming);
 					await writeJson(resumeFilePath, merged);
@@ -158,6 +164,9 @@ export function createAutoRunRestartResumeStore(
 			}),
 		commitAttempt: (attemptId, activeRunIds) =>
 			queue.enqueue(QUEUE_KEY, async () => {
+				if (isInstallPending()) {
+					throw new Error(INSTALL_PENDING_ERROR);
+				}
 				const staged = await read(stagingFilePath);
 				const existingResume = await read(resumeFilePath);
 				const activeSet = activeRunIds ? new Set(activeRunIds) : null;

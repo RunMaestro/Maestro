@@ -194,6 +194,39 @@ describe('createAutoRunRestartResumeStore', () => {
 		expect(taken.map((e) => e.sessionId)).toEqual(['a']);
 		expect(fs.existsSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE))).toBe(false);
 	});
+
+	it('refuses committed saves and commits while an install is pending and preserves the pending attempt checkpoint', async () => {
+		let installPending = false;
+		const store = createAutoRunRestartResumeStore(dir, {
+			isInstallPending: () => installPending,
+		});
+
+		await store.save([{ ...entry('a', 1), attemptId: 'att-A', runId: 'run-a', committed: true }]);
+		installPending = true;
+
+		// Immediate Restart Now path: committed save is refused before overwriting att-A.
+		await expect(
+			store.save([{ ...entry('a', 5), attemptId: 'att-B', runId: 'run-b', committed: true }])
+		).rejects.toThrow('An update installation is already in progress.');
+
+		// Deferred path: staged save cannot touch resumeFilePath, and commitAttempt is refused.
+		await store.save([{ ...entry('a', 6), attemptId: 'att-C', runId: 'run-c', committed: false }]);
+		await expect(store.commitAttempt('att-C', ['run-c'])).rejects.toThrow(
+			'An update installation is already in progress.'
+		);
+		await store.discardAttempt('att-C');
+
+		// att-A's checkpoint is still intact in the resume file.
+		const onDisk = JSON.parse(
+			fs.readFileSync(path.join(dir, AUTO_RUN_RESTART_RESUME_FILE), 'utf8')
+		) as Array<{ sessionId: string; attemptId?: string; resumeFrom: { documentIndex: number } }>;
+		expect(onDisk).toHaveLength(1);
+		expect(onDisk[0]).toMatchObject({
+			sessionId: 'a',
+			attemptId: 'att-A',
+			resumeFrom: { documentIndex: 1 },
+		});
+	});
 });
 
 describe('registerAutoRunRestartResumeHandlers', () => {

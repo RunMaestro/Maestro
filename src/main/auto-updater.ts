@@ -49,7 +49,7 @@ let getActiveWorkReason: (() => string | null) | null = null;
 let pendingInstallActive = false;
 let pendingInstallAttemptId: string | null = null;
 let inFlightUpdaterOps = 0;
-const INSTALL_PENDING_ERROR = 'An update installation is already in progress.';
+export const INSTALL_PENDING_ERROR = 'An update installation is already in progress.';
 const UPDATER_OP_IN_FLIGHT_ERROR =
 	'An update check or download is already in progress. Please wait for it to finish before restarting.';
 
