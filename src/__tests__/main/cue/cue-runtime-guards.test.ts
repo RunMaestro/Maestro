@@ -577,6 +577,79 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 		expect(started).toEqual(['first', 'second']);
 	});
 
+	describe('engine waiver lookups for queued holds', () => {
+		type HoldEngine = {
+			enabled: boolean;
+			runManager: { drainAllQueues: () => void; stopAll: () => void };
+			liftQueuedGuardHold: (hit: unknown) => void;
+			stopAll: () => void;
+		};
+		const hit = {
+			guardKind: 'cost_cap',
+			reason: 'cap',
+			sessionId: 's1',
+			subscriptionName: 'poll',
+			event: createCueEvent('time.heartbeat', 'poll', {}),
+			prompt: 'go',
+		};
+		function makeEngine(findGuardWaiver: () => Promise<unknown>) {
+			const engine = new CueEngine(
+				createMockDeps({
+					getSessions: () => [createMockSession({ id: 's1' })],
+					escalationGate: { findGuardWaiver } as never,
+				})
+			) as unknown as HoldEngine;
+			engine.enabled = true;
+			const drains = vi.spyOn(engine.runManager, 'drainAllQueues').mockImplementation(() => {});
+			vi.spyOn(engine.runManager, 'stopAll').mockImplementation(() => {});
+			return { engine, drains };
+		}
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('drains again when a "no waiver" answer expires, so a later grant admits held work', async () => {
+			vi.useFakeTimers();
+			const findGuardWaiver = vi.fn(async () => null);
+			const { engine, drains } = makeEngine(findGuardWaiver);
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(1);
+			expect(drains).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(drains).toHaveBeenCalledTimes(1);
+			// The drain reports the hold again, and the expired answer lets it look again.
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+		});
+
+		it('Stop All during a lookup does not block later lookups for that subscription', async () => {
+			let answer!: (value: null) => void;
+			const findGuardWaiver = vi
+				.fn<() => Promise<unknown>>()
+				.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							answer = resolve;
+						})
+				)
+				.mockResolvedValue(null);
+			const { engine } = makeEngine(findGuardWaiver);
+			engine.liftQueuedGuardHold(hit);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(1);
+			engine.stopAll();
+			answer(null);
+			await Promise.resolve();
+			await Promise.resolve();
+
+			engine.liftQueuedGuardHold(hit);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+		});
+	});
+
 	it('a lift ends at its expiry', () => {
 		const guards = new CueRuntimeGuards();
 		const now = 1_000_000;

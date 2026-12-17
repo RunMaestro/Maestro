@@ -401,6 +401,11 @@ export class CueEngine {
 	/** Queued guard holds with a waiver lookup in flight or recently answered "none". */
 	private readonly queuedGuardLookups = new Map<string, number>();
 	/**
+	 * Drains the queues again once a "none" waiver answer expires, so a waiver
+	 * granted while an entry is held admits it without waiting for other work.
+	 */
+	private queuedGuardRetryTimer: NodeJS.Timeout | null = null;
+	/**
 	 * Whether `acquire()` actually succeeded. False while running fail-open after
 	 * a lease-file I/O error, which is not the same as holding it.
 	 */
@@ -1561,7 +1566,7 @@ export class CueEngine {
 
 		this.startGeneration++;
 		this.guardReplayEpoch++;
-		this.queuedGuardLookups.clear();
+		this.clearQueuedGuardLookups();
 		this.pendingPluginRestoreIds = new Set();
 		this.deferredPluginRestoreOwners.clear();
 		this.confirmedRemovedCueOwners.clear();
@@ -2238,6 +2243,7 @@ export class CueEngine {
 				if (epoch !== this.guardReplayEpoch) return;
 				if (!lifted) {
 					this.queuedGuardLookups.set(key, Date.now() + QUEUED_GUARD_LOOKUP_RETRY_MS);
+					this.scheduleQueuedGuardRetry();
 					return;
 				}
 				this.queuedGuardLookups.delete(key);
@@ -2246,9 +2252,31 @@ export class CueEngine {
 		);
 	}
 
+	/**
+	 * After a "none" answer, drain again when it expires: the drain reports any
+	 * entry still held, which looks for a waiver once more. One timer covers
+	 * every held subscription, and it stops once nothing is held.
+	 */
+	private scheduleQueuedGuardRetry(): void {
+		if (this.queuedGuardRetryTimer) return;
+		this.queuedGuardRetryTimer = setTimeout(() => {
+			this.queuedGuardRetryTimer = null;
+			if (this.enabled && !this.drainInProgress) this.runManager.drainAllQueues();
+		}, QUEUED_GUARD_LOOKUP_RETRY_MS);
+		this.queuedGuardRetryTimer.unref?.();
+	}
+
+	private clearQueuedGuardLookups(): void {
+		this.queuedGuardLookups.clear();
+		if (!this.queuedGuardRetryTimer) return;
+		clearTimeout(this.queuedGuardRetryTimer);
+		this.queuedGuardRetryTimer = null;
+	}
+
 	/** Stops all running executions and clears all queues */
 	stopAll(): void {
 		this.guardReplayEpoch++;
+		this.clearQueuedGuardLookups();
 		this.runManager.stopAll();
 	}
 
