@@ -139,7 +139,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	// never promises it (and never saves runs it cannot honor).
 	const resumableCount = activeDownloadKind === 'rollback' ? 0 : resumableAutoRunIds.length;
 	const onlyResumableWork =
-		resumableCount > 0 && !otherAgentsBusy && runningBatchIds.length === resumableCount;
+		resumableCount > 0 &&
+		!otherAgentsBusy &&
+		!hasActiveShellCommands() &&
+		runningBatchIds.length === resumableCount;
 	const autoRunNoun = resumableCount === 1 ? 'Auto Run' : 'Auto Runs';
 	const [savingAutoRuns, setSavingAutoRuns] = useState(false);
 	// Check for updates on mount

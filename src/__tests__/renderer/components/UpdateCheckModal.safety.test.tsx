@@ -1095,4 +1095,20 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
+
+	it('shows shell-command busy warning instead of Restart and Resume when a shell command is active alongside an Auto Run', async () => {
+		startResumableRun();
+		mockHasActiveShellCommands = true;
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(
+			screen.getByText(/Auto Runs are in progress and shell commands are running\./)
+		).toBeInTheDocument();
+		expect(screen.queryByText('Restart and Resume Auto Run')).not.toBeInTheDocument();
+	});
 });
