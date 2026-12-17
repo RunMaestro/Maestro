@@ -538,13 +538,66 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 		expect(hits).toEqual(['cost_cap:other', 'cost_cap:lifted']);
 	});
 
+	it('a queued entry held on the cap reports the hold, and a lift admits it on the next drain', async () => {
+		const guards = new CueRuntimeGuards();
+		const holds: string[] = [];
+		const started: string[] = [];
+		let finishFirst!: () => void;
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			onQueuedGuardHold: (hit) => holds.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.prompt);
+				if (req.prompt === 'first') {
+					await new Promise<void>((resolve) => {
+						finishFirst = resolve;
+					});
+				}
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+		manager.execute('s1', 'first', ev(), 'poll');
+		manager.execute('s1', 'second', ev(), 'poll');
+		expect(started).toEqual(['first']);
+
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		finishFirst();
+		await vi.waitFor(() => expect(holds).toEqual(['cost_cap:poll']), { interval: 5 });
+		expect(started).toEqual(['first']);
+
+		guards.liftGuard('cost_cap', 's1\u0000poll', { waiverId: 'w', expiresAt: Date.now() + 60_000 });
+		manager.drainAllQueues();
+		await manager.whenIdle();
+		expect(started).toEqual(['first', 'second']);
+	});
+
 	it('a lift ends at its expiry', () => {
 		const guards = new CueRuntimeGuards();
 		const now = 1_000_000;
 		guards.liftGuard('rate_limit', 'k', { waiverId: 'w', expiresAt: now + 1000 }, now);
-		expect(guards.isGuardLifted('rate_limit', 'k', now + 999)).toBe(true);
-		expect(guards.isGuardLifted('cost_cap', 'k', now + 999)).toBe(false);
-		expect(guards.isGuardLifted('rate_limit', 'k', now + 1000)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 'k', undefined, now + 999)).toBe(true);
+		expect(guards.isGuardLifted('cost_cap', 'k', undefined, now + 999)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 'k', undefined, now + 1000)).toBe(false);
+	});
+
+	it('a lift stays in the pipeline its waiver matched', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		guards.liftGuard(
+			'cost_cap',
+			'k',
+			{ waiverId: 'w', expiresAt: now + 1000, pipelineName: 'p' },
+			now
+		);
+		expect(guards.isGuardLifted('cost_cap', 'k', 'p', now)).toBe(true);
+		expect(guards.isGuardLifted('cost_cap', 'k', 'q', now)).toBe(false);
+		expect(guards.isGuardLifted('cost_cap', 'k', undefined, now)).toBe(false);
 	});
 });
 

@@ -186,6 +186,12 @@ const MAX_CHAIN_DEPTH = 10;
  * quits is soon enough, and the probe is one small file read.
  */
 const CUE_LEASE_RETRY_INTERVAL_MS = 30_000;
+/**
+ * After a queued guard hold finds no waiver, wait this long before asking the
+ * policy service again for the same subscription. A waiver granted in between
+ * admits the entry within this window instead of at the end of the cap.
+ */
+const QUEUED_GUARD_LOOKUP_RETRY_MS = 30_000;
 
 class CueSettingsValidationError extends Error {
 	constructor(message: string) {
@@ -387,6 +393,13 @@ export class CueEngine {
 	/** `forceStop()` arrived with no drain running: the drain it starts is forced from the outset. */
 	private forceNextDrain = false;
 	private startGeneration = 0;
+	/**
+	 * Advanced by Stop All and every engine stop, so a waiver lookup that was in
+	 * flight then does not replay its trigger afterwards (issue #2381).
+	 */
+	private guardReplayEpoch = 0;
+	/** Queued guard holds with a waiver lookup in flight or recently answered "none". */
+	private readonly queuedGuardLookups = new Map<string, number>();
 	/**
 	 * Whether `acquire()` actually succeeded. False while running fail-open after
 	 * a lease-file I/O error, which is not the same as holding it.
@@ -592,42 +605,15 @@ export class CueEngine {
 							violation,
 							guardKind: hit.guardKind,
 						});
-					const liftableGuard =
-						hit.guardKind === 'cost_cap' || hit.guardKind === 'rate_limit'
-							? hit.guardKind
-							: undefined;
-					const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+					const replayEpoch = this.guardReplayEpoch;
 					// A waiver the user already granted for this policy lifts the guard
 					// for its TTL; re-run the trigger instead of parking an escalation.
 					const liftThenRun = async (): Promise<boolean> => {
-						if (!liftableGuard) return false;
-						let waiver: { waiverId: string; expiresAt: number } | null = null;
-						try {
-							waiver = await gate.findGuardWaiver({
-								policyId,
-								sessionId: policySessionId,
-								subscriptionName: hit.subscriptionName,
-								pipelineName: hit.pipelineName,
-								projectRoot: effectiveProjectRoot,
-							});
-						} catch (err) {
-							meteredOnLog(
-								'warn',
-								`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; parking an escalation instead: ${errorText(err)}`
-							);
-							return false;
+						if (!(await this.liftGuardByWaiver(hit, policyId, effectiveProjectRoot))) return false;
+						// Stop All or an engine stop/start since the hit: drop the replay.
+						if (!this.enabled || this.drainInProgress || replayEpoch !== this.guardReplayEpoch) {
+							return true;
 						}
-						if (!waiver) return false;
-						this.runtimeGuards.liftGuard(
-							liftableGuard,
-							`${policySessionId}\u0000${hit.subscriptionName}`,
-							waiver
-						);
-						meteredOnLog(
-							'info',
-							`[CUE] "${hit.subscriptionName}" ${liftableGuard} lifted by waiver ${waiver.waiverId} until ${new Date(waiver.expiresAt).toISOString()}`
-						);
-						if (!this.enabled || this.drainInProgress) return true;
 						this.runManager.execute(
 							hit.sessionId,
 							hit.prompt,
@@ -819,6 +805,7 @@ export class CueEngine {
 				? {
 						onRuntimeGuardHit: parkRuntimeGuardHit,
 						parkQueuedGuardHit: parkRuntimeGuardHit,
+						onQueuedGuardHold: (hit: CueRuntimeGuardHit) => this.liftQueuedGuardHold(hit),
 					}
 				: {}),
 		});
@@ -1573,6 +1560,8 @@ export class CueEngine {
 		if (!this.enabled) return;
 
 		this.startGeneration++;
+		this.guardReplayEpoch++;
+		this.queuedGuardLookups.clear();
 		this.pendingPluginRestoreIds = new Set();
 		this.deferredPluginRestoreOwners.clear();
 		this.confirmedRemovedCueOwners.clear();
@@ -2185,8 +2174,81 @@ export class CueEngine {
 		return result;
 	}
 
+	/**
+	 * Look for a granted timed waiver that covers a `cost_cap` or `rate_limit`
+	 * hit and, when one matches, lift that guard for the subscription in its
+	 * pipeline until the waiver expires. Returns whether a lift was installed.
+	 */
+	private async liftGuardByWaiver(
+		hit: CueRuntimeGuardHit,
+		policyId: string,
+		projectRoot: string | undefined
+	): Promise<boolean> {
+		const gate = this.deps.escalationGate;
+		if (!gate || (hit.guardKind !== 'cost_cap' && hit.guardKind !== 'rate_limit')) return false;
+		const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+		let waiver: { waiverId: string; expiresAt: number } | null = null;
+		try {
+			waiver = await gate.findGuardWaiver({
+				policyId,
+				sessionId: policySessionId,
+				subscriptionName: hit.subscriptionName,
+				pipelineName: hit.pipelineName,
+				projectRoot,
+			});
+		} catch (err) {
+			this.meteredOnLog(
+				'warn',
+				`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; parking an escalation instead: ${errorText(err)}`
+			);
+			return false;
+		}
+		if (!waiver) return false;
+		this.runtimeGuards.liftGuard(hit.guardKind, `${policySessionId}\u0000${hit.subscriptionName}`, {
+			...waiver,
+			pipelineName: hit.pipelineName,
+		});
+		this.meteredOnLog(
+			'info',
+			`[CUE] "${hit.subscriptionName}" ${hit.guardKind} lifted by waiver ${waiver.waiverId} until ${new Date(waiver.expiresAt).toISOString()}`
+		);
+		return true;
+	}
+
+	/**
+	 * A queued entry is held on a timed `cost_cap` or `rate_limit` guard. A
+	 * waiver granted after it queued should admit it now, not when the window
+	 * ends: look one up and drain the queues again when it lifts the guard.
+	 * One lookup per subscription at a time, and a "none" answer holds for
+	 * `QUEUED_GUARD_LOOKUP_RETRY_MS` so a busy drain does not repeat it.
+	 */
+	private liftQueuedGuardHold(hit: CueRuntimeGuardHit): void {
+		if (!this.deps.escalationGate) return;
+		const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+		const key = `${hit.guardKind}\u0000${policySessionId}\u0000${hit.subscriptionName}\u0000${hit.pipelineName ?? ''}`;
+		const now = Date.now();
+		const holdUntil = this.queuedGuardLookups.get(key);
+		if (holdUntil !== undefined && holdUntil > now) return;
+		this.queuedGuardLookups.set(key, Number.POSITIVE_INFINITY);
+		const epoch = this.guardReplayEpoch;
+		const session = this.deps.getSessions().find((s) => s.id === hit.sessionId);
+		const projectRoot = hit.dispatchPolicy?.sourceProjectRoot ?? session?.projectRoot;
+		void this.liftGuardByWaiver(hit, 'cue.risk.cost-or-rate-cap-bypass', projectRoot).then(
+			(lifted) => {
+				if (epoch !== this.guardReplayEpoch) return;
+				if (!lifted) {
+					this.queuedGuardLookups.set(key, Date.now() + QUEUED_GUARD_LOOKUP_RETRY_MS);
+					return;
+				}
+				this.queuedGuardLookups.delete(key);
+				if (this.enabled && !this.drainInProgress) this.runManager.drainAllQueues();
+			}
+		);
+	}
+
 	/** Stops all running executions and clears all queues */
 	stopAll(): void {
+		this.guardReplayEpoch++;
 		this.runManager.stopAll();
 	}
 

@@ -90,12 +90,8 @@ export type CueEscalationGuardKind =
 	| 'unattended_full_access'
 	| 'policy';
 
-/**
- * Runtime guards that stay shut across triggers. A repeat hit while one of these
- * is already pending for the subscription joins that escalation (issue #2381).
- * `max_chain_runs` is per chain root, so each chain still gets its own.
- */
-const COALESCED_GUARD_KINDS: ReadonlySet<CueEscalationGuardKind> = new Set([
+/** Runtime guards whose repeat heartbeat hits join the approval already pending. */
+const COALESCED_HEARTBEAT_GUARD_KINDS: ReadonlySet<CueEscalationGuardKind> = new Set([
 	'cost_cap',
 	'rate_limit',
 	'circuit_breaker',
@@ -738,22 +734,6 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 	): Promise<{ outcome: 'escalated'; escalation: CuePendingEscalationSummary }> {
 		const db = this.requireDb();
 		const now = this.now();
-		// A runtime guard stays shut until it is approved or its window passes, so
-		// every later trigger of the same subscription hits it again. Fold those into
-		// the escalation already pending instead of opening (and toasting) one per
-		// tick. Synchronous lookup before the synchronous insert: no race.
-		const repeatGuardKind = input.guardKind ?? input.dispatchContext.guardKind;
-		if (repeatGuardKind && COALESCED_GUARD_KINDS.has(repeatGuardKind)) {
-			const existing = this.findPendingGuardEscalation(db, input, repeatGuardKind, now);
-			if (existing) {
-				const summary = recordToSummary(existing);
-				this.onLog?.(
-					'debug',
-					`[CUE] "${input.subscriptionName}" still blocked by ${input.policyId} (${repeatGuardKind}); folded into pending escalation ${existing.escalationId}`
-				);
-				return { outcome: 'escalated', escalation: summary };
-			}
-		}
 		const ttlMs =
 			typeof input.ttlMs === 'number' && Number.isFinite(input.ttlMs) && input.ttlMs > 0
 				? Math.floor(input.ttlMs)
@@ -799,7 +779,13 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		// A capped polling subscription waits on one approval, rather than opening
 		// another audit record and alert on every heartbeat. Keep the original TTL
 		// and dispatch: changed work or policy bindings must get their own approval.
-		if (guardKind === 'cost_cap' && input.event.type === 'time.heartbeat') {
+		// Cost cap, rate limit and circuit breaker all stay shut across ticks
+		// (issue #2381); `max_chain_runs` is per chain root and never coalesces.
+		if (
+			guardKind &&
+			COALESCED_HEARTBEAT_GUARD_KINDS.has(guardKind) &&
+			input.event.type === 'time.heartbeat'
+		) {
 			const { queuedAt: _queuedAt, eventRowId: _eventRowId, ...work } = dispatchContext;
 			const pending = listPendingEscalationRows(
 				{
@@ -894,27 +880,6 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		}
 
 		return { outcome: 'escalated', escalation: summary };
-	}
-
-	/** The live pending escalation for this exact guard on this subscription, if any. */
-	private findPendingGuardEscalation(
-		db: Database.Database,
-		input: CueEscalationParkInput,
-		guardKind: CueEscalationGuardKind,
-		now: number
-	): CuePendingEscalationRecord | null {
-		const rows = listPendingEscalationRows({ status: 'pending', unexpiredAt: now }, db);
-		for (const row of rows) {
-			if (
-				row.policyId !== input.policyId ||
-				row.sessionId !== input.sessionId ||
-				row.subscriptionName !== input.subscriptionName
-			) {
-				continue;
-			}
-			if (parseDispatchContext(row.dispatchContextJson).guardKind === guardKind) return row;
-		}
-		return null;
 	}
 
 	/**
@@ -1383,7 +1348,9 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 	 * Find a granted waiver that already covers a runtime cost-cap or rate-limit
 	 * hit, so the engine can lift the guard instead of parking an escalation
 	 * (issue #2381). Only timed waivers count: a `once` waiver belongs to an
-	 * approval, and an untimed scope cannot back a lift that must end.
+	 * approval, and an untimed scope cannot back a lift that must end. The
+	 * evaluation skips both kinds before it picks a match, so an untimed waiver
+	 * listed first cannot hide a timed one.
 	 */
 	async findGuardWaiver(input: {
 		policyId: string;
@@ -1401,7 +1368,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		const decision = await service.evaluateAction({
 			policyId: input.policyId,
 			chokePoint: 'execute',
-			excludeOnceWaivers: true,
+			timedWaiversOnly: true,
 			sessionId: input.sessionId,
 			subscriptionName: input.subscriptionName,
 			...(input.pipelineName ? { pipelineName: input.pipelineName } : {}),

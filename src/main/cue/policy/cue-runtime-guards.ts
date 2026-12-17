@@ -113,6 +113,14 @@ interface TimedGrant {
 	waiverId?: string;
 }
 
+function guardLiftKey(
+	guardKind: CueLiftableGuardKind,
+	subKey: string,
+	pipelineName: string | undefined
+): string {
+	return `${guardKind}\u0000${subKey}\u0000${pipelineName ?? ''}`;
+}
+
 function normalizeWaiverId(waiverId?: string): string | undefined {
 	return typeof waiverId === 'string' && waiverId.length > 0 ? waiverId : undefined;
 }
@@ -639,16 +647,18 @@ export class CueRuntimeGuards {
 	 * Lift a guard (`cost_cap` or `rate_limit`) for one subscription until
 	 * `expiresAt`, backed by a granted `cue.risk.cost-or-rate-cap-bypass` waiver.
 	 * Revoking the waiver ends the lift at once (checked through `isWaiverActive`).
+	 * The lift is bound to the pipeline the waiver was matched in: the same
+	 * subscription in another pipeline is not lifted.
 	 */
 	liftGuard(
 		guardKind: CueLiftableGuardKind,
 		subKey: string,
-		lift: { expiresAt: number; waiverId: string },
+		lift: { expiresAt: number; waiverId: string; pipelineName?: string },
 		now: number = Date.now()
 	): void {
 		const waiverId = normalizeWaiverId(lift.waiverId);
 		if (!subKey || !waiverId || !Number.isFinite(lift.expiresAt) || lift.expiresAt <= now) return;
-		const key = `${guardKind}\u0000${subKey}`;
+		const key = guardLiftKey(guardKind, subKey, lift.pipelineName);
 		if (!this.guardLifts.has(key) && this.guardLifts.size >= MAX_RATE_LIMIT_BONUS_KEYS) {
 			for (const [k, grants] of this.guardLifts) {
 				pruneAndSumTimedGrants(grants, now);
@@ -660,13 +670,14 @@ export class CueRuntimeGuards {
 		this.guardLifts.set(key, grants);
 	}
 
-	/** Whether a waiver-backed lift of `guardKind` is live for this subscription. */
+	/** Whether a waiver-backed lift of `guardKind` is live for this subscription in this pipeline. */
 	isGuardLifted(
 		guardKind: CueLiftableGuardKind,
 		subKey: string,
+		pipelineName: string | undefined,
 		now: number = Date.now()
 	): boolean {
-		const key = `${guardKind}\u0000${subKey}`;
+		const key = guardLiftKey(guardKind, subKey, pipelineName);
 		const grants = this.guardLifts.get(key);
 		if (!grants) return false;
 		const live = pruneAndSumTimedGrants(grants, now, this.isWaiverActive) > 0;

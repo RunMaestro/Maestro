@@ -414,6 +414,12 @@ export interface CueRunManagerDeps {
 	 * spliced out of the queue and tracked by the escalation gate instead of stranding.
 	 */
 	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
+	/**
+	 * Fired when `drainQueue` holds a queued entry on a timed `cost_cap` or
+	 * `rate_limit` guard. The engine looks for a timed waiver that lifts the
+	 * guard and drains the queues again when it finds one. Non-blocking.
+	 */
+	onQueuedGuardHold?: (hit: CueRuntimeGuardHit) => void;
 }
 
 export interface CueRunManager {
@@ -831,7 +837,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		settings?: CueSettings,
 		dispatchPolicy?: CueDispatchPolicyContext,
 		action?: CueSubscription['action'],
-		command?: CueCommand
+		command?: CueCommand,
+		pipelineName?: string
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
@@ -881,7 +888,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		if (
 			budgetLimits &&
 			approvedGuard !== 'cost_cap' &&
-			!guards.isGuardLifted('cost_cap', rateSubKey)
+			!guards.isGuardLifted('cost_cap', rateSubKey, pipelineName)
 		) {
 			const budgetDecision = guards.checkDailyBudget(budgetLimits);
 			if (!budgetDecision.allowed) {
@@ -902,7 +909,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					asPositiveFinite(dispatchPolicy?.maxRunsPerHour) ??
 					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
 					DEFAULT_MAX_RUNS_PER_HOUR);
-		if (approvedGuard !== 'rate_limit' && !guards.isGuardLifted('rate_limit', rateSubKey)) {
+		if (
+			approvedGuard !== 'rate_limit' &&
+			!guards.isGuardLifted('rate_limit', rateSubKey, pipelineName)
+		) {
 			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
 				return denyGuard(
@@ -1090,7 +1100,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				settings,
 				entry.dispatchPolicy,
 				entry.action,
-				entry.command
+				entry.command,
+				entry.pipelineName
 			);
 			if (guardHit) {
 				if (
@@ -1100,6 +1111,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				) {
 					if (earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs) {
 						earliestRetryAfterMs = guardHit.retryAfterMs;
+					}
+					// A waiver granted after this entry queued can lift the guard; let
+					// the engine look for one instead of holding until the window ends.
+					if (guardHit.guardKind === 'cost_cap' || guardHit.guardKind === 'rate_limit') {
+						deps.onQueuedGuardHold?.(
+							toGuardHit(sessionId, entry, guardHit.guardKind, guardHit.reason)
+						);
 					}
 					i++;
 					continue;
@@ -2171,7 +2189,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					settings,
 					dispatchPolicy,
 					action,
-					command
+					command,
+					pipelineName
 				);
 				if (guardHit) {
 					const hasTimedRetry =
