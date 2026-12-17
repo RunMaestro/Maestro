@@ -400,8 +400,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 
 			const files = listResult.files || [];
 			const previouslyListed = new Set(useBatchStore.getState().documentList);
-			setAutoRunDocumentList(files);
-			setAutoRunDocumentTree(listResult.tree || []);
+			applyAutoRunListing(listResult);
 
 			const present = new Set(files);
 			setAutoRunDocumentTaskCounts((prev) => {
