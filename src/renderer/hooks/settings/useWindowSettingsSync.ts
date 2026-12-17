@@ -14,6 +14,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { shallow } from 'zustand/shallow';
 import { loadAllSettings, useSettingsStore, type SettingsStore } from '../../stores/settingsStore';
 import { applyHeadingTypographyVars, applyTypographyVars } from '../../utils/applyTypographyVars';
+import { isOtherClientViewSetting } from '../../utils/clientViewSettings';
 import { logger } from '../../utils/logger';
 
 const selectTypography = (s: SettingsStore) => ({
@@ -170,6 +171,8 @@ export function useReloadSettingsOnExternalChange(): void {
 			}
 		});
 		const cleanup = window.maestro.settings.onExternalChange((change) => {
+			// The desktop's panel widths and modal sizes are not this browser's.
+			if (change && isOtherClientViewSetting(change.key)) return;
 			if (!useSettingsStore.getState().settingsLoaded) {
 				pendingChanges.push(change);
 				return;

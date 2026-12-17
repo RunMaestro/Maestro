@@ -43,6 +43,11 @@ import type {
 	PeerReconnectResult,
 	TranscriptReadOptions,
 } from '../federation/peer-mirror-service';
+import type { AgentCreateInput, ProviderInfo } from '../../shared/maestro-lib/client/types';
+import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import type { DiscoveryPairingState } from '../../shared/lite-discovery';
+import type { LinkedStationRecord } from '../federation/stations-store';
+import type { PairedStationConfig } from '../federation/paired-stations-store';
 
 /** Creates the Federation API object for contextBridge exposure. */
 export function createFederationApi() {
@@ -212,6 +217,72 @@ export function createFederationApi() {
 		/** Fires when the feature turns off: drop everything mirrored. */
 		onReset: (handler: () => void): (() => void) =>
 			subscribeIpc('federation:reset', () => handler()),
+		/** Linked Federation stations persisted in the main process. */
+		stations: (): Promise<LinkedStationRecord[]> => ipcRenderer.invoke('federation:stations'),
+		/** Link a remote station to the Left Bar and return the updated list. */
+		linkStation: (input: {
+			remoteId: string;
+			name: string;
+			peerId?: string;
+		}): Promise<LinkedStationRecord[]> => ipcRenderer.invoke('federation:linkStation', input),
+		/** Unlink a remote station from the Left Bar and return the updated list. */
+		unlinkStation: (remoteId: string): Promise<LinkedStationRecord[]> =>
+			ipcRenderer.invoke('federation:unlinkStation', remoteId),
+		/** Idempotent one-time migration of renderer localStorage station links. */
+		migrateStations: (records: LinkedStationRecord[]): Promise<LinkedStationRecord[]> =>
+			ipcRenderer.invoke('federation:migrateStations', records),
+		/** Fires whenever the persisted linked stations list changes. */
+		onStationsChanged: (handler: (links: LinkedStationRecord[]) => void): (() => void) =>
+			subscribeIpc('federation:stationsChanged', handler),
+		/** Create a new agent on a connected mirrored peer host. */
+		createAgent: (
+			peerId: MirroredPeerAddress,
+			input: AgentCreateInput
+		): Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:createAgent', peerId, input),
+		/** List providers reported by a connected mirrored peer host. */
+		listProviders: (
+			peerId: MirroredPeerAddress
+		): Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:listProviders', peerId),
+		/** List models for a provider on a connected mirrored peer host. */
+		listModels: (
+			peerId: MirroredPeerAddress,
+			providerId: string,
+			refresh?: boolean
+		): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:listModels', peerId, providerId, refresh),
+		/** Desktop-only: list all paired (zero-SSH) Federation stations. */
+		listPairedStations: (): Promise<PairedStationConfig[]> =>
+			ipcRenderer.invoke('federation:listPairedStations'),
+		/** Desktop-only: remove a paired Federation station and unlink it if linked. */
+		removePairedStation: (stationId: string): Promise<boolean> =>
+			ipcRenderer.invoke('federation:removePairedStation', stationId),
+		/** Desktop-only: read the current Federation discovery and pairing snapshot. */
+		pairStatus: (): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairStatus'),
+		/** Desktop-only: start discovering pairable Maestro hosts over LAN / Tailscale. */
+		pairStart: (config: { tailscale?: boolean; lan?: boolean }): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairStart', config),
+		/** Desktop-only: stop active Federation host discovery. */
+		pairStop: (): Promise<void> => ipcRenderer.invoke('federation:pairStop'),
+		/** Desktop-only: import a host pairing invitation URL or JSON payload. */
+		pairImport: (invitation: string): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairImport', invitation),
+		/** Desktop-only: request pairing with a discovered host candidate. */
+		pairRequest: (payload: {
+			key: string;
+			generation: number;
+			name: string;
+			silent?: boolean;
+		}): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairRequest', payload),
+		/** Desktop-only: submit the pairing PIN displayed on the remote host. */
+		pairSubmit: (pin: string): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairSubmit', pin),
+		/** Desktop-only: cancel an in-progress Federation pairing request. */
+		pairCancel: (): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairCancel'),
+		/** Desktop-only: fires whenever Federation discovery/pairing state updates. */
+		onPairState: (handler: (state: DiscoveryPairingState) => void): (() => void) =>
+			subscribeIpc('federation:pairState', handler),
 	};
 }
 

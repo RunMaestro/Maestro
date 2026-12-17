@@ -19,6 +19,10 @@ import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { captureException } from '../utils/sentry';
 import { getBasename } from '../../shared/formatters';
+import {
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../utils/sessionHelpers';
 import { spawnWorktreeAgentAndDispatch } from '../utils/worktreeSpawn';
 
 export type AutoRunDispatchTarget =
@@ -58,6 +62,21 @@ export async function resolveAutoRunDispatchTarget(
 ): Promise<AutoRunDispatchTarget> {
 	const target = config.worktreeTarget;
 	if (!target) return { ok: true, sessionId: launchingSession.id };
+
+	if (isPairedStationSession(launchingSession)) {
+		notifyToast({
+			color: 'orange',
+			title: 'Unavailable for paired station',
+			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			project: launchingSession.name,
+			sessionId: launchingSession.id,
+		});
+		return {
+			ok: false,
+			reason: 'spawn-failed',
+			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+		};
+	}
 
 	if (target.mode === 'existing-open') {
 		const targetSession = target.sessionId

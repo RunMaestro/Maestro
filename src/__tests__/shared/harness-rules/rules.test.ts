@@ -5,6 +5,8 @@
  * built-ins, the loose heading form, and the built-in rules themselves.
  */
 
+import fs from 'fs';
+import path from 'path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -429,16 +431,20 @@ describe('built-in rules', () => {
 		}
 	});
 
-	it('are workspace-trust, add-dir and account-switch, in that order', () => {
+	it('are in the order the driver tries them', () => {
 		expect(BUILT_IN_HARNESS_RULE_WIRES.map((w) => w.id)).toEqual([
 			'workspace-trust',
 			'add-dir',
 			'account-switch',
+			'account-switch-copy',
+			'lsp-recommendation',
 		]);
 		expect(BUILT_IN_HARNESS_RULES.map((r) => r.id)).toEqual([
 			'workspace-trust',
 			'add-dir',
 			'account-switch',
+			'account-switch-copy',
+			'lsp-recommendation',
 		]);
 	});
 
@@ -476,6 +482,39 @@ describe('built-in rules', () => {
 		expect(rule.shape.target.test(' ❯ 3. Copy to work@example.com and continue')).toBe(true);
 		expect(rule.shape.option.test('   1. Exit Claude Code')).toBe(true);
 		expect(rule.shape.target.test('   1. Exit Claude Code')).toBe(false);
+	});
+
+	it('the account-switch-copy target continues, never goes back', () => {
+		const rule = builtInHarnessRule('account-switch-copy');
+		expect(rule.shape.heading.test('  Copy this session to work@example.com?')).toBe(true);
+		expect(rule.shape.target.test('    Continue')).toBe(true);
+		expect(rule.shape.option.test('  ❯ Go Back')).toBe(true);
+		expect(rule.shape.target.test('  ❯ Go Back')).toBe(false);
+	});
+
+	it('the lsp-recommendation target installs and disables nothing', () => {
+		const rule = builtInHarnessRule('lsp-recommendation');
+		expect(rule.shape.heading.test('  LSP plugin recommendation')).toBe(true);
+		expect(rule.shape.target.test('  ❯ 1. Not now')).toBe(true);
+		for (const other of [
+			'    2. Yes, install',
+			'    3. Never for this plugin',
+			'    4. Disable all LSP recommendations',
+		]) {
+			expect(rule.shape.option.test(other)).toBe(true);
+			expect(rule.shape.target.test(other)).toBe(false);
+		}
+	});
+
+	it('share no id with the published pack rules, which the publisher would refuse', () => {
+		const source = JSON.parse(
+			fs.readFileSync(
+				path.join(__dirname, '../../../../scripts/harness-rules/rules.source.json'),
+				'utf8'
+			)
+		) as { rules: Array<{ id: string }> };
+		const builtIn = BUILT_IN_HARNESS_RULES.map((r) => r.id);
+		expect(source.rules.map((r) => r.id).filter((id) => builtIn.includes(id))).toEqual([]);
 	});
 
 	it('the add-dir target is the option that adds the directory', () => {

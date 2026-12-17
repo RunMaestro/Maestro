@@ -936,6 +936,7 @@ All PRs must pass these checks before review:
 - [ ] Linting passes (`npm run lint && npm run lint:eslint`)
 - [ ] Tests pass (`npm test`)
 - [ ] Manually tested affected features
+- [ ] Screenshots attached in the PR description showing every new or modified UI / UX component and key steps of the user flow (required for all UI / UX changes)
 - [ ] No new console warnings or errors
 - [ ] Documentation updated if needed (code comments, README, or `docs/`)
 - [ ] Commit messages follow [conventional format](#commit-messages)

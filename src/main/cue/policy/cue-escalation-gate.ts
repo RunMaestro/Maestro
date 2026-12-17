@@ -796,6 +796,46 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			resolvedAt: null,
 		};
 
+		// A capped polling subscription waits on one approval, rather than opening
+		// another audit record and alert on every heartbeat. Keep the original TTL
+		// and dispatch: changed work or policy bindings must get their own approval.
+		if (guardKind === 'cost_cap' && input.event.type === 'time.heartbeat') {
+			const { queuedAt: _queuedAt, eventRowId: _eventRowId, ...work } = dispatchContext;
+			const pending = listPendingEscalationRows(
+				{
+					status: 'pending',
+					unexpiredAt: now,
+					sessionId: input.sessionId,
+					subscriptionName: input.subscriptionName,
+					policyId: input.policyId,
+				},
+				db
+			).find((row) => {
+				if (
+					row.tier !== record.tier ||
+					row.chokePoint !== record.chokePoint ||
+					row.pipelineName !== record.pipelineName ||
+					row.configHash !== record.configHash ||
+					row.subscriptionHash !== record.subscriptionHash ||
+					row.contentHash !== record.contentHash
+				)
+					return false;
+				const event = JSON.parse(row.eventJson) as CueEvent;
+				const {
+					queuedAt: _oldQueuedAt,
+					eventRowId: _oldEventRowId,
+					...oldWork
+				} = parseDispatchContext(row.dispatchContextJson);
+				return (
+					event.type === input.event.type &&
+					event.triggerName === input.event.triggerName &&
+					canonicalJson(event.payload) === canonicalJson(input.event.payload) &&
+					canonicalJson(oldWork) === canonicalJson(work)
+				);
+			});
+			if (pending) return { outcome: 'escalated', escalation: recordToSummary(pending) };
+		}
+
 		insertPendingEscalation(record, db);
 
 		const policySessionId = resolvePolicySessionId(input.sessionId, dispatchContext);

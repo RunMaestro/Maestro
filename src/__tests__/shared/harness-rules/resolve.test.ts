@@ -100,6 +100,8 @@ describe('resolveHarnessRules', () => {
 			'workspace-trust',
 			'add-dir-v2',
 			'account-switch',
+			'account-switch-copy',
+			'lsp-recommendation',
 			'pick-color',
 		]);
 		expect(resolved.rules.find((r) => r.id === 'pick-color')?.origin).toBe('pack');

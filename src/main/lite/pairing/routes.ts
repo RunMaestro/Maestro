@@ -99,6 +99,7 @@ export function registerPairingRoutes(
 								scope: text('scope'),
 								epoch: text('epoch'),
 								...(p.supportsIssuedAt === true ? { supportsIssuedAt: true } : {}),
+								...(p.purpose === 'federation' ? { purpose: 'federation' as const } : {}),
 							},
 							route
 						);

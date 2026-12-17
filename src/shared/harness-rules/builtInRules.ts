@@ -6,6 +6,7 @@
 // - workspace-trust: src/maestro-p/workspace-trust-prompt.ts
 // - add-dir:         src/maestro-p/add-dir-prompt.ts
 // - account-switch:  src/maestro-p/account-switch-prompt.ts
+// The rest have no module of their own; their `note` says why they exist.
 
 import type { HarnessRuleWire } from './contract';
 import { parseHarnessRule, type HarnessDialogRule } from './rules';
@@ -37,6 +38,27 @@ export const BUILT_IN_HARNESS_RULE_WIRES: readonly HarnessRuleWire[] = [
 		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Copy\s+to\s+.+\s+and\s+continue[\s│]*$`,
 		flags: 'i',
 		note: 'A resumed conversation follows the account Maestro switched the agent to.',
+	},
+	{
+		// The published pack carries this dialog as `account-switch-copy-confirm` for
+		// builds that shipped without it. The ids must differ: the publisher refuses
+		// a pack rule that reuses a built-in id.
+		id: 'account-switch-copy',
+		kind: 'select-dialog',
+		heading: String.raw`^[\s│]*Copy\s+this\s+session\s+to\s+\S.*\?`,
+		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Continue|Go\s+Back)[\s│]*$`,
+		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Continue[\s│]*$`,
+		flags: 'i',
+		note: 'Confirms the account-switch copy (claude 2.1.341+). The selector starts on Go Back.',
+	},
+	{
+		id: 'lsp-recommendation',
+		kind: 'select-dialog',
+		heading: String.raw`^[\s│]*LSP\s+plugin\s+recommendation`,
+		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Not\s+now|Yes,?\s*install|Never\s+for\s+this\s+plugin|Disable\s+all\s+LSP\s+recommendations)[\s│]*$`,
+		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Not\s+now[\s│]*$`,
+		flags: 'i',
+		note: "A plugin offer drawn over the input editor of a resumed conversation. Installing or disabling plugins is the user's choice, so it is only put off.",
 	},
 ];
 

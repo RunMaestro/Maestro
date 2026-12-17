@@ -143,6 +143,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// See src/main/ipc/handlers/federation.ts.
 	const { registerFederationHandlers } =
 		require('../handlers/federation') as typeof import('../handlers/federation');
+	const { getOrCreateHostInstanceId } =
+		require('../../web-server/host-identity') as typeof import('../../web-server/host-identity');
 	registerFederationHandlers({
 		readSessions: () => deps.sessionsStore.get('sessions', []),
 		readSshRemotes: () => deps.settingsStore.get('sshRemotes', []),
@@ -163,6 +165,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueHistoryEntries,
 		getCueHistoryGroups,
 		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
+		getSelfInstanceId: () => getOrCreateHostInstanceId(deps.bootstrapStore),
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its

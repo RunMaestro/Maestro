@@ -922,6 +922,34 @@ describe('update-agent command', () => {
 		expect(parsed).toMatchObject({ success: false, error: 'Connection lost' });
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
+
+	// A deferred plan never reads a transcript mid-turn: "0 records" read as "carries nothing".
+	it('says a deferred plan reads its transcript once the turn finishes, never zero records', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'full-session-id',
+			toolType: 'claude-code',
+		} as never);
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: true,
+			plan: {
+				source: { provider: 'codex' },
+				destination: { provider: 'claude-code' },
+				status: 'deferred',
+				verification: 'unverified',
+				tabs: [{ tabId: 'busy-tab', records: 0 }],
+				counts: { records: 0, artifacts: 3 },
+				limitations: [],
+			},
+		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+		await updateAgent('agent-1', { provider: 'claude-code', dryRun: true });
+		const lines = consoleSpy.mock.calls.map(([line]) => line);
+		expect(lines).toContain(
+			'  1 conversations; records read once the source turn finishes; 3 artifacts'
+		);
+		expect(lines.join('\n')).not.toContain('0 records');
+	});
 	it('uses the same provider route for dry-run and status without forcing acceptance', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		vi.mocked(getSessionById).mockReturnValue({

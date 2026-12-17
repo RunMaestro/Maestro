@@ -1428,7 +1428,6 @@ function MaestroConsoleInner() {
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleOpenLeaderboardRegistrationFromAbout,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
 		handleShowAgentErrorModal,
@@ -3507,7 +3506,7 @@ function MaestroConsoleInner() {
 						autoRunStats={autoRunStats}
 						usageStats={usageStats}
 						handsOnTimeMs={totalActiveTimeMs}
-						onOpenLeaderboardRegistration={handleOpenLeaderboardRegistrationFromAbout}
+						onOpenLeaderboardRegistration={modalOpener('leaderboard')}
 						onSwitchToSession={setActiveSessionId}
 						isLeaderboardRegistered={isLeaderboardRegistered}
 						onCloseUpdateCheckModal={modalCloser('updateCheck')}

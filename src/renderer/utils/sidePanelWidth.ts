@@ -10,16 +10,16 @@
  *
  * A web-desktop client therefore keeps its widths in its own `localStorage`
  * and never reads or writes the shared pair. Each browser (the iPad, the
- * phone, the laptop) gets its own layout, and the desktop keeps its own. A
- * first visit starts from the built-in defaults rather than from the desktop's
- * numbers, for the same reason.
- *
- * Same split as `activeSessionPersistence.ts` (which agent a client is looking
- * at): per-client view state stays with the client.
+ * phone, the laptop) gets its own layout, and the desktop keeps its own. The
+ * storage itself is `clientViewSettings.ts`, shared with modal sizes and the
+ * other per-screen layout settings; this module adds the numeric parsing.
  */
 
-import { isWebDesktop } from './runtimeContext';
-import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
+import {
+	persistClientViewSetting,
+	readClientViewSetting,
+	webClientViewSettingStorageKey,
+} from './clientViewSettings';
 
 /** The two side panel widths, named by their shared settings keys. */
 export type SidePanelWidthKey = 'leftSidebarWidth' | 'rightPanelWidth';
@@ -36,7 +36,7 @@ export const SIDE_PANEL_WIDTH_CSS_VAR = '--maestro-side-panel-width';
 
 /** localStorage key holding a web-desktop client's own width for a panel. */
 export function webSidePanelWidthStorageKey(key: SidePanelWidthKey): string {
-	return `maestro:web-desktop:${key}`;
+	return webClientViewSettingStorageKey(key);
 }
 
 /**
@@ -46,11 +46,7 @@ export function webSidePanelWidthStorageKey(key: SidePanelWidthKey): string {
  * remembered width, never the panel.
  */
 export function persistSidePanelWidth(key: SidePanelWidthKey, width: number): void {
-	if (isWebDesktop()) {
-		safeStorageSet(webSidePanelWidthStorageKey(key), String(width));
-		return;
-	}
-	void window.maestro?.settings?.set(key, width);
+	persistClientViewSetting(key, width);
 }
 
 /**
@@ -64,11 +60,6 @@ export function readPersistedSidePanelWidth(
 	key: SidePanelWidthKey,
 	sharedValue: unknown
 ): number | undefined {
-	if (isWebDesktop()) {
-		const raw = safeStorageGet(webSidePanelWidthStorageKey(key));
-		if (raw === null) return undefined;
-		const parsed = Number.parseFloat(raw);
-		return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-	}
-	return typeof sharedValue === 'number' && Number.isFinite(sharedValue) ? sharedValue : undefined;
+	const value = readClientViewSetting(key, sharedValue);
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }

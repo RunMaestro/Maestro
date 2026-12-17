@@ -20,7 +20,12 @@ import {
 	switchSessionProviderInline,
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
-import { isSessionRemote } from '../../utils/sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	isSessionRemote,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../utils/sessionHelpers';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
@@ -122,7 +127,8 @@ function errorMessage(error: unknown): string {
 }
 
 function getSshRemoteId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	if (isPairedStationSession(session)) return undefined;
+	return getSessionSshRemoteId(session);
 }
 
 async function persistSessionBestEffort(
@@ -435,7 +441,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 	) => {
 		try {
 			const session = findSession(detail.sessionId);
-			if (!session?.autoRunFolderPath) {
+			if (!session?.autoRunFolderPath || isPairedStationSession(session)) {
 				sendResponse(detail.responseChannel, fallback);
 				return;
 			}
@@ -505,6 +511,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const store = useMediaPlaybackStore.getState();
 				if (mediaMode === 'queue') store.enqueueMedia([request]);
 				else store.openMedia(request);
+				return;
+			}
+			if (isPairedStationSession(session)) {
+				logger.warn('[Remote] Refusing openFileTab for paired station session:', undefined, {
+					sessionId,
+					filePath,
+				});
 				return;
 			}
 			const sshRemoteId = getSshRemoteId(session);
@@ -853,6 +866,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(`Session ${sessionId} not found`);
 					return;
 				}
+				if (isPairedStationSession(session)) {
+					reply.fail(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+					return;
+				}
 				const sshRemoteId = getSshRemoteId(session);
 				let listResult: {
 					success: boolean;
@@ -922,6 +939,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const session = findSession(sessionId);
 				if (!session) {
 					reply.fail(`Session ${sessionId} not found`);
+					return;
+				}
+				if (
+					isPairedStationSession(session) &&
+					(config.saveAsPlaybook || config.worktreeTarget || config.worktree?.enabled)
+				) {
+					reply.fail(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
 					return;
 				}
 

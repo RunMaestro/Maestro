@@ -18,6 +18,8 @@ const controller = {
 	stopRemoteControl: vi.fn(),
 	getNamedTunnel: vi.fn(),
 	setNamedTunnel: vi.fn(),
+	getStableLink: vi.fn(),
+	setStableLink: vi.fn(),
 };
 let activeController: typeof controller | null = controller;
 
@@ -259,6 +261,83 @@ describe('live_command handler', () => {
 
 			expect(reply(send)).toMatchObject({ success: false });
 			expect(controller.startRemoteControl).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('stable link', () => {
+		const SUMMARY = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+		};
+
+		it('stable-link-get answers with the link and the status', () => {
+			controller.getStableLink.mockReturnValue(SUMMARY);
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-get',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({
+				type: 'live_command_result',
+				success: true,
+				stableLink: SUMMARY,
+				status: OFF,
+				requestId: 'r1',
+			});
+		});
+
+		it('stable-link-set passes the action through and relays a refusal', async () => {
+			controller.setStableLink.mockResolvedValue({
+				success: false,
+				error: 'Could not reach runmaestro.ai',
+				stableLink: SUMMARY,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'rotate',
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setStableLink).toHaveBeenCalledWith('rotate');
+			expect(reply(send)).toMatchObject({
+				success: false,
+				error: 'Could not reach runmaestro.ai',
+				stableLink: SUMMARY,
+			});
+		});
+
+		it('stable-link-set answers a thrown error instead of dropping the request', async () => {
+			controller.setStableLink.mockRejectedValue(new Error('boom'));
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'on',
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(reply(send)).toMatchObject({ success: false, error: 'boom' });
+		});
+
+		it('refuses the stable link from a client that is not the CLI', () => {
+			const { client, send } = createMockClient(false);
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'on',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({ success: false });
+			expect(controller.setStableLink).not.toHaveBeenCalled();
 		});
 	});
 

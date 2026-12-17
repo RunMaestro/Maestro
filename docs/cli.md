@@ -1143,6 +1143,12 @@ maestro-cli live on --tunnel
 maestro-cli live tunnel on
 maestro-cli live tunnel off
 
+# Keep one remote URL for free, with no account: the stable link through runmaestro.ai
+maestro-cli live stable-link                                     # show it, and where it forwards
+maestro-cli live stable-link on
+maestro-cli live stable-link rotate                              # new link; the old one stops working
+maestro-cli live stable-link off
+
 # Keep one remote URL: run your own Cloudflare tunnel instead of a quick tunnel
 maestro-cli live tunnel-config                                   # show the saved tunnel
 maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
@@ -1154,7 +1160,9 @@ maestro-cli live tunnel-config --clear                           # back to quick
 
 Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The LIVE panel's Remote Control row follows whatever the CLI does.
 
-A quick tunnel gets a new `*.trycloudflare.com` address each start. `live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead, the same setting as **Use your own domain** in the LIVE panel (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). Pass `--hostname` with exactly one of `--token`, `--token-file`, or `--name`; prefer `--token-file`, since a token on the command line lands in shell history. The setting stays on this machine and never syncs. A running tunnel moves onto the new setting at once. With no options the verb prints the saved tunnel; `live status` shows it too. The token is never printed: the JSON payload is `{ success, namedTunnel: { hostname, kind, name, service } | null, tunnel? }`, where `service` is the local address the hostname must point at in Cloudflare (null while Live is off) and `tunnel` is the restarted tunnel's result.
+A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai, the same setting as **Stable Link** in the LIVE panel (see [A Stable Link](./remote-control#a-stable-link-free-no-account)). `off` and `rotate` first make runmaestro.ai forget the old link, and fail if it cannot be reached. The JSON payload is `{ success, stableLink: { url, slug, blocker, lastPublish } | null }`; `live status --json` carries `stableLink` too.
+
+`live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead, the same setting as **Use your own domain** in the LIVE panel (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). Pass `--hostname` with exactly one of `--token`, `--token-file`, or `--name`; prefer `--token-file`, since a token on the command line lands in shell history. The setting stays on this machine and never syncs. A running tunnel moves onto the new setting at once. With no options the verb prints the saved tunnel; `live status` shows it too. The token is never printed: the JSON payload is `{ success, namedTunnel: { hostname, kind, name, service } | null, tunnel? }`, where `service` is the local address the hostname must point at in Cloudflare (null while Live is off) and `tunnel` is the restarted tunnel's result.
 
 Switching Live replaces the server the CLI talks to, so the desktop answers first and then switches. The CLI reconnects and polls `live status` until the switch finishes (up to 20 seconds), then prints the result. A failed switch exits 1 with the desktop's error, which `live status` also shows as `Last error` until the next success. The JSON payload is `{ success, changed, live, url, remoteControl, remoteControlUrl, remoteControlError?, revision, lastError? }`; `live status --json` has the same fields without `changed`.
 

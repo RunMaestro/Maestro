@@ -61,6 +61,7 @@ beforeEach(() => {
 		.mockImplementation(
 			async ({ customEnvVars }) => customEnvVars?.CLAUDE_CONFIG_DIR ?? `${HOME}/.claude`
 		);
+	vi.mocked(window.maestro.sessions.setMany).mockReset().mockResolvedValue(true);
 	useSettingsStore.setState({ shellEnvVars: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });
 });
@@ -117,6 +118,50 @@ describe('switchAgentAccount', () => {
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-a`);
 		expect(result).toEqual({ ok: true, unchanged: true, missingConversations: 0 });
 		expect(window.maestro.agents.carryProviderSession).not.toHaveBeenCalled();
+	});
+
+	it('saves the live record when already on that account, so a stale stored pin cannot outlive it', async () => {
+		// The renderer ran on the target while the stored agent still named the old
+		// dir: "already on that account" used to return without writing anything.
+		seed({ customEnvVarsDisabled: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-z`, OTHER: 'x' } });
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-a`);
+		expect(result).toEqual({ ok: true, unchanged: true, missingConversations: 0 });
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+		const [[saved], removed] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
+		expect(saved).toMatchObject({
+			id: 's1',
+			customEnvVars: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-a`, KEEP: '1' },
+			customEnvVarsDisabled: { OTHER: 'x' },
+		});
+		expect(removed).toEqual([]);
+	});
+
+	it('does not pin an agent that inherits the account it is already on', async () => {
+		seed({ customEnvVars: undefined });
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockResolvedValue(`${HOME}/.claude-b`);
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toMatchObject({ ok: true, unchanged: true });
+		expect(current().customEnvVars).toBeUndefined();
+	});
+
+	it('has the new account on disk before it reports the switch done', async () => {
+		seed();
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		const [[saved]] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
+		expect(saved).toMatchObject({
+			id: 's1',
+			customEnvVars: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-b`, KEEP: '1' },
+		});
+	});
+
+	it.each([
+		['refuses', () => Promise.resolve(false)],
+		['throws', () => Promise.reject(new Error('EIO'))],
+	])('reports a switch the store %s to save', async (_how, save) => {
+		seed();
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(save);
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({ ok: false, error: expect.stringMatching(/could not be saved/) });
 	});
 
 	it('refuses an agent that bills an API key', async () => {

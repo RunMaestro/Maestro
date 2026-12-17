@@ -204,6 +204,7 @@ interface FrameDeliveryTarget {
 	subscribedSessionId?: string;
 	cli?: boolean;
 	cliAuthenticated?: boolean;
+	federationPeer?: boolean;
 	readsQueueChanges?: boolean;
 	bridgeClient?: boolean;
 }
@@ -222,6 +223,7 @@ function evaluateFrameDelivery(
 	target: FrameDeliveryTarget,
 	frame: FrameDeliveryMeta
 ): FrameDeliveryDecision {
+	const isPeerOrCli = target.cliAuthenticated === true || target.federationPeer === true;
 	if (target.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
 		return 'skip';
 	}
@@ -229,14 +231,13 @@ function evaluateFrameDelivery(
 		!frameReaches(
 			frame.scope,
 			target.subscribedSessionId,
-			target.cliAuthenticated === true,
+			isPeerOrCli,
 			target.readsQueueChanges === true
 		)
 	) {
 		return 'skip';
 	}
-	const isLegacyClient =
-		target.bridgeClient !== true && target.cli !== true && target.cliAuthenticated !== true;
+	const isLegacyClient = target.bridgeClient !== true && target.cli !== true && !isPeerOrCli;
 	if (isLegacyClient) {
 		// Legacy pre-bridge clients do not consume Electron IPC `bridge.event` frames.
 		if (frame.isBridgeEvent) {
@@ -788,12 +789,17 @@ export class BroadcastService {
 		);
 	}
 
-	/** How many open clients the CLI secret admitted are in each audience. */
+	/** How many open clients the CLI secret or Federation peer grant admitted are in each audience. */
 	getCliClientCounts(): Record<CliAudience, number> {
 		const counts: Record<CliAudience, number> = { 'queue-changes': 0, 'whole-queue': 0 };
 		if (!this.getWebClients) return counts;
 		for (const client of this.getWebClients().values()) {
-			if (client.socket.readyState !== WebSocket.OPEN || client.cliAuthenticated !== true) continue;
+			if (
+				client.socket.readyState !== WebSocket.OPEN ||
+				(client.cliAuthenticated !== true && client.federationPeer !== true)
+			) {
+				continue;
+			}
 			counts[cliAudienceOf(client.readsQueueChanges === true)] += 1;
 		}
 		return counts;

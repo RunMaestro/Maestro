@@ -33,13 +33,18 @@
 import * as os from 'os';
 
 import { generateUUID } from '../../shared/uuid';
+import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import { withOwnHostAsLocal } from '../../shared/history';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import type { ExplicitHostEndpoint } from '../../shared/maestro-lib/client/discovery';
 import {
 	PeerConnectError,
-	connectPeerClient,
+	connectTransportPeerClient,
 	federationPeersOf,
 	type PeerClient,
+	type PeerTransportLease,
+	type PeerTransportLeaseState,
 } from '../../shared/maestro-lib/client/peer-connection';
 import {
 	applyPeerEvent,
@@ -68,22 +73,24 @@ import {
 	type PeerAgentAction,
 	type PeerAgentActionResult,
 } from '../../shared/maestro-lib/client/peer-actions';
+import type { SshForwardLease } from '../../shared/maestro-lib/client/ssh-forward';
 import type {
-	ForwardedHostEndpoint,
-	SshForwardLease,
-} from '../../shared/maestro-lib/client/ssh-forward';
-import type {
+	AgentCreateInput,
 	AgentPatchField,
 	ClientErrorCode,
 	HistoryEntryUpdates,
 	MaestroClient,
+	ProviderInfo,
 	TurnEvent,
 } from '../../shared/maestro-lib/client/types';
+import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import type { HistoryEntry } from '../../shared/types';
 import type { SshRemoteConfig } from '../../shared/types';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../shared/projectTokenUsage';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../shared/streamFlushInterval';
+import type { PairedStationConfig } from './paired-stations-store';
+import { formatPairedConnectError } from './paired-transport';
 
 /**
  * Per-tab turn pushes are batched this long, so a fast stream is not one IPC per chunk: the cadence
@@ -125,8 +132,14 @@ export interface PeerMirrorServiceDeps {
 	readRemotes(): SshRemoteConfig[];
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes?(onChange: () => void): () => void;
+	/** Optional paired (zero-SSH) Federation stations. Read on every reconcile when provided. */
+	readPairedStations?(): PairedStationConfig[];
+	/** Call `onChange` when the stored paired stations change. Returns the unsubscribe. */
+	watchPairedStations?(onChange: () => void): () => void;
 	acquireForward(remote: SshRemoteConfig): SshForwardLease;
-	createClient(endpoint: () => Promise<ForwardedHostEndpoint>): MaestroClient;
+	/** Acquire a transport lease for a paired Federation station. */
+	acquirePairedTransport?(station: PairedStationConfig): PeerTransportLease;
+	createClient(endpoint: () => Promise<ExplicitHostEndpoint>): MaestroClient;
 	/** Send one change to every window. */
 	push(payload: MirrorPush): void;
 	/** Tell every window to drop everything (the feature turned off). */
@@ -150,9 +163,11 @@ export interface PeerMirrorServiceDeps {
 	hostsAgents?(peerId: string, remoteId: string): boolean;
 }
 
-/** What `snapshot()` answers: every peer with its agents and live turns. */
+/** What `snapshot()` answers: every peer with its agents, live turns, and monotonic watermarks. */
 export interface PeerMirrorSnapshot {
 	peers: MirroredPeer[];
+	revision?: number;
+	generation?: number;
 }
 
 export interface PeerReconnectResult {
@@ -186,9 +201,15 @@ export interface TranscriptReadOptions {
 	tail?: number;
 }
 
-/** One mirrored remote: its state and, while attached, its client. */
+type PeerEntrySource =
+	| { kind: 'ssh'; remote: SshRemoteConfig }
+	| { kind: 'paired'; station: PairedStationConfig };
+
+/** One mirrored remote or paired station: its state and, while attached, its client. */
 interface PeerEntry {
-	remote: SshRemoteConfig;
+	/** Remote ID (SSH) or stationId (paired). */
+	id: string;
+	source: PeerEntrySource;
 	state: MirroredPeer;
 	connection?: PeerClient;
 	/** Unsubscribes for the client's events and the lease's state. */
@@ -212,6 +233,9 @@ interface PeerEntry {
 	 * timer: more History writes meanwhile join that one push.
 	 */
 	historyPushes?: Map<string, { timer: unknown }>;
+	/** Short bounded retry timer for transient initial paired-station dial failures. */
+	pairedRetryTimer?: ReturnType<typeof setTimeout>;
+	pairedRetryAttempts?: number;
 }
 
 interface PeerHistoryClient {
@@ -219,15 +243,35 @@ interface PeerHistoryClient {
 	client: MaestroClient;
 }
 
+/** Timeout for remote `create_session` calls so desktop creation never times out at 10s. */
+const MIRROR_CREATE_AGENT_TIMEOUT_MS = 60_000;
+/** Budget for optional post-create roster hydration before falling back to the acknowledged ID. */
+const MIRROR_CREATE_AGENT_ROSTER_BUDGET_MS = 2_500;
+/** Initial delay and max attempts for transient initial paired dial retries. */
+const MIRROR_PAIRED_INITIAL_RETRY_BASE_MS = 2_000;
+const MIRROR_PAIRED_INITIAL_RETRY_MAX_ATTEMPTS = 5;
+/** Bounded concurrent paired-station dials (independent of serialized SSH queue). */
+const MAX_CONCURRENT_PAIRED_DIALS = 4;
+/** Monotonic generation counter unique per PeerMirrorService instance. */
+let nextServiceGeneration = 1;
+
 export class PeerMirrorService {
 	private readonly deps: PeerMirrorServiceDeps;
 	private readonly ctx: MirrorContext;
-	/** By remote id, in stored order. */
+	private readonly generation = nextServiceGeneration++;
+	private revision = 0;
+	/** By remote id / station id, in stored order. */
 	private readonly entries = new Map<string, PeerEntry>();
-	/** The one queue every dial runs through. */
+	/** The one queue every SSH dial runs through (decision D8). */
 	private queue: Promise<void> = Promise.resolve();
-	/** Queued (not yet started) tasks by remote id, so a task is never queued twice. */
+	/** Queued (not yet started) SSH tasks by remote id, so a task is never queued twice. */
 	private readonly pending = new Map<string, Promise<void>>();
+	/** Per-station task chains for paired stations (never blocking SSH dials). */
+	private readonly pairedChains = new Map<string, Promise<void>>();
+	/** Queued (not yet started) paired station tasks by station id. */
+	private readonly pairedPending = new Map<PeerEntry, Promise<void>>();
+	private activePairedDials = 0;
+	private readonly pairedDialWaiters: Array<() => void> = [];
 	private readonly turnBuffer = new Map<
 		string,
 		{ peerId: string; agentId: string; tabId: string; events: TurnEvent[] }
@@ -253,49 +297,102 @@ export class PeerMirrorService {
 		{ read: Promise<HistoryEntry[]>; readAt: number }
 	>();
 	private unwatchRemotes: (() => void) | null = null;
+	private unwatchPairedStations: (() => void) | null = null;
 	private reprobeTimer: ReturnType<typeof setTimeout> | null = null;
 	private started = false;
 	private stopped = false;
 	/**
-	 * Forwards a `connect()` holds while it is still in flight (discovery, the first attach). The
-	 * connection is not saved on its entry until the connect returns, so `stop()` releases these
-	 * itself: a stop mid-discovery ends the forward before it can dial.
+	 * Transport leases a `connect()` holds while it is still in flight (discovery, the first attach).
+	 * The connection is not saved on its entry until the connect returns, so `stop()` releases these
+	 * itself: a stop mid-discovery ends the lease before it can dial.
 	 */
-	private readonly connectingLeases = new Set<SshForwardLease>();
+	private readonly connectingLeases = new Set<PeerTransportLease>();
 
 	constructor(deps: PeerMirrorServiceDeps) {
 		this.deps = deps;
 		this.ctx = { now: deps.now ?? (() => Date.now()), newId: deps.newId ?? generateUUID };
 	}
 
-	/** Start mirroring every opted-in remote, and follow the stored remotes from now on. */
+	/** Start mirroring every opted-in remote and paired station, and watch for changes. */
 	start(): void {
 		if (this.started || this.stopped) return;
 		this.started = true;
 		this.unwatchRemotes = this.deps.watchRemotes?.(() => this.reconcile()) ?? null;
+		this.unwatchPairedStations = this.deps.watchPairedStations?.(() => this.reconcile()) ?? null;
 		this.reconcile();
 		this.scheduleReprobe();
 	}
 
 	/**
-	 * Settle the mirrored set against the stored remotes: a newly opted-in remote is queued for
-	 * connect, one that was deleted, disabled, or opted out is dropped. A remote whose peer id
-	 * changed (another remote now shares its name) is dropped and mirrored again under the new id.
+	 * Settle the mirrored set against the stored SSH remotes and paired stations: a newly opted-in
+	 * remote or enabled paired station is queued for connect; one that was deleted, disabled, or
+	 * opted out is dropped. A peer whose peer id or paired transport changed is dropped and mirrored
+	 * again cleanly.
 	 */
 	reconcile(): void {
 		if (!this.started || this.stopped) return;
-		const wanted = federationPeersOf(this.deps.readRemotes());
-		const wantedIds = new Set(wanted.map(({ remote }) => remote.id));
-		for (const [remoteId, entry] of [...this.entries]) {
-			const match = wanted.find(({ remote }) => remote.id === remoteId);
-			if (!wantedIds.has(remoteId) || (match && match.peer !== entry.state.peerId)) {
-				this.drop(remoteId);
+		const wantedSsh = federationPeersOf(this.deps.readRemotes());
+		const enabledPaired = (this.deps.readPairedStations?.() ?? []).filter(
+			(station) => station.enabled !== false
+		);
+
+		const reservedLower = new Set<string>();
+		for (const { peer, remote } of wantedSsh) {
+			reservedLower.add(peer.toLowerCase());
+			reservedLower.add(remote.name.toLowerCase());
+		}
+		const pairedStationIdsLower = new Set(
+			enabledPaired.map((station) => station.stationId.toLowerCase())
+		);
+		const pairedNameCounts = new Map<string, number>();
+		for (const station of enabledPaired) {
+			const lower = (station.displayName.trim() || station.stationId).toLowerCase();
+			pairedNameCounts.set(lower, (pairedNameCounts.get(lower) ?? 0) + 1);
+		}
+		const wantedPaired = enabledPaired.map((station) => {
+			const candidate = station.displayName.trim() || station.stationId;
+			const lower = candidate.toLowerCase();
+			const ownIdLower = station.stationId.toLowerCase();
+			const shadowsAnotherStationId =
+				(pairedStationIdsLower.has(lower) || isPairedStationRemoteId(candidate)) &&
+				lower !== ownIdLower;
+			const collides =
+				reservedLower.has(lower) ||
+				(pairedNameCounts.get(lower) ?? 0) > 1 ||
+				shadowsAnotherStationId;
+			const peer = collides ? station.stationId : candidate;
+			reservedLower.add(peer.toLowerCase());
+			return {
+				peer,
+				station,
+			};
+		});
+
+		const wantedSshById = new Map(wantedSsh.map((item) => [item.remote.id, item]));
+		const wantedPairedById = new Map(wantedPaired.map((item) => [item.station.stationId, item]));
+
+		for (const [entryId, entry] of [...this.entries]) {
+			if (entry.source.kind === 'ssh') {
+				const match = wantedSshById.get(entryId);
+				if (!match || match.peer !== entry.state.peerId) {
+					this.drop(entryId);
+				}
+			} else {
+				const match = wantedPairedById.get(entryId);
+				if (
+					!match ||
+					match.peer !== entry.state.peerId ||
+					!samePairedStationTransport(entry.source.station, match.station)
+				) {
+					this.drop(entryId);
+				}
 			}
 		}
-		for (const { peer, remote } of wanted) {
+
+		for (const { peer, remote } of wantedSsh) {
 			const entry = this.entries.get(remote.id);
-			if (entry) {
-				entry.remote = remote;
+			if (entry && entry.source.kind === 'ssh') {
+				entry.source = { kind: 'ssh', remote };
 				if (entry.state.name !== remote.name) {
 					this.commit(entry, { peer: { ...entry.state, name: remote.name }, push: [] });
 					this.emit(entry, { type: 'peer.state', peer: summarizePeer(entry.state) });
@@ -303,8 +400,15 @@ export class PeerMirrorService {
 				continue;
 			}
 			const created: PeerEntry = {
-				remote,
-				state: createMirroredPeer({ peerId: peer, remoteId: remote.id, name: remote.name }),
+				id: remote.id,
+				source: { kind: 'ssh', remote },
+				state: createMirroredPeer({
+					peerId: peer,
+					remoteId: remote.id,
+					name: remote.name,
+					transport: 'ssh',
+					transportKind: 'ssh',
+				}),
 				unsubscribes: [],
 				dropped: false,
 				queueVersions: new Map(),
@@ -314,6 +418,50 @@ export class PeerMirrorService {
 			this.emit(created, { type: 'peer.state', peer: summarizePeer(created.state) });
 			void this.enqueue(remote.id, () => this.connect(created));
 		}
+
+		for (const { peer, station } of wantedPaired) {
+			const entry = this.entries.get(station.stationId);
+			if (entry && entry.source.kind === 'paired') {
+				entry.source = { kind: 'paired', station };
+				if (entry.state.name !== station.displayName) {
+					this.commit(entry, { peer: { ...entry.state, name: station.displayName }, push: [] });
+					this.emit(entry, { type: 'peer.state', peer: summarizePeer(entry.state) });
+				}
+				continue;
+			}
+			const created: PeerEntry = {
+				id: station.stationId,
+				source: { kind: 'paired', station },
+				state: createMirroredPeer({
+					peerId: peer,
+					remoteId: station.stationId,
+					name: station.displayName,
+					transport: 'paired',
+					transportKind: station.transport.kind,
+					instanceId: station.instanceId,
+					...(station.transport.kind === 'cloudflare' ? { temporary: true } : {}),
+				}),
+				unsubscribes: [],
+				dropped: false,
+				queueVersions: new Map(),
+				linkWaiters: new Set(),
+			};
+			this.entries.set(station.stationId, created);
+			this.emit(created, { type: 'peer.state', peer: summarizePeer(created.state) });
+			void this.enqueuePaired(created, () => this.connect(created));
+		}
+	}
+
+	/**
+	 * Force a paired station to tear down and rebuild its transport lease (for example after
+	 * re-pairing a host whose previous credential was revoked at the same address).
+	 */
+	reconnectPairedStation(stationId: string): void {
+		const existing = this.entries.get(stationId);
+		if (existing?.source.kind === 'paired') {
+			this.drop(stationId);
+		}
+		this.reconcile();
 	}
 
 	/**
@@ -360,9 +508,17 @@ export class PeerMirrorService {
 		return [...this.entries.values()].map((entry) => summarizePeer(entry.state));
 	}
 
-	/** Every peer with its agents and live turns, for a window that just loaded. */
+	/** Every peer with its agents, live turns, and monotonic watermarks, for a window that just loaded. */
 	snapshot(): PeerMirrorSnapshot {
-		return { peers: [...this.entries.values()].map((entry) => entry.state) };
+		// Flush buffered turn pushes before capturing the watermark so snapshot().revision
+		// covers every chunk already folded into entry.state and no delayed flush can
+		// re-emit that chunk later with a newer revision.
+		this.flushTurns();
+		return {
+			peers: [...this.entries.values()].map((entry) => entry.state),
+			revision: this.revision,
+			generation: this.generation,
+		};
 	}
 
 	/**
@@ -588,6 +744,16 @@ export class PeerMirrorService {
 		if (!agent) {
 			return { ok: false, error: `Peer "${peerId}" has no agent ${agentId}.` };
 		}
+		// Defense-in-depth anti-loop guard (P0.5): never forward actions to an agent that is
+		// itself a remote pointer on the peer host.
+		if (readLiftedTo(agent.liftedTo)) {
+			return {
+				ok: false,
+				code: 'rejected',
+				notSent: true,
+				error: `Agent "${agent.name || agentId}" on peer "${peerId}" is a remote pointer and cannot be driven across another Federation hop.`,
+			};
+		}
 		const result = await runPeerAgentAction(client, agent, action, {
 			originHost: this.deps.originHost ?? os.hostname(),
 		});
@@ -601,6 +767,144 @@ export class PeerMirrorService {
 			};
 		}
 		return { ok: true, result: result.value };
+	}
+
+	/**
+	 * Create a new agent on a connected peer host, using the 60s desktop create timeout and
+	 * reconciling the new record against the peer's mirrored roster.
+	 */
+	async createAgent(
+		peer: MirroredPeerAddress,
+		input: AgentCreateInput
+	): Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }> {
+		const resolved = await this.resolveConnectedPeer(peer, 'Agent was not created.');
+		if (!resolved.ok) return resolved;
+		const { entry, client } = resolved;
+		const created = await client.agents.create(input, {
+			timeoutMs: MIRROR_CREATE_AGENT_TIMEOUT_MS,
+		});
+		if (!created.ok) {
+			return { ok: false, error: created.error.message };
+		}
+		const { agentId } = created.value;
+		const existing = entry.state.agents.find((candidate) => candidate.id === agentId);
+		if (existing) return { ok: true, agent: existing };
+
+		// Bound optional roster hydration so the acknowledged agentId is returned well before
+		// the 65s CLI deadline even when creation itself took close to 60s.
+		const rosterDeadline = Date.now() + MIRROR_CREATE_AGENT_ROSTER_BUDGET_MS;
+		const awaitWithBudget = async <T>(promise: Promise<T>): Promise<T | undefined> => {
+			const remaining = rosterDeadline - Date.now();
+			if (remaining <= 0) return undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				return await Promise.race([
+					promise.catch(() => undefined),
+					new Promise<undefined>((resolve) => {
+						timer = setTimeout(() => resolve(undefined), remaining);
+						timer.unref?.();
+					}),
+				]);
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
+			}
+		};
+
+		if (typeof client.agents.get === 'function') {
+			const fetched = await awaitWithBudget(client.agents.get(agentId));
+			if (fetched?.ok && fetched.value) {
+				if (!entry.dropped && !this.stopped) {
+					this.commit(
+						entry,
+						applyPeerEvent(entry.state, { type: 'agent.updated', agent: fetched.value }, this.ctx)
+					);
+				}
+				return { ok: true, agent: fetched.value };
+			}
+		}
+
+		if (typeof client.agents.list === 'function') {
+			const listed = await awaitWithBudget(client.agents.list());
+			if (listed?.ok) {
+				const found = listed.value.find((candidate) => candidate.id === agentId);
+				if (found) {
+					if (!entry.dropped && !this.stopped) {
+						this.commit(
+							entry,
+							applyPeerEvent(entry.state, { type: 'agent.updated', agent: found }, this.ctx)
+						);
+					}
+					return { ok: true, agent: found };
+				}
+			}
+		}
+
+		const fallback: AgentRecord = {
+			id: agentId,
+			name: input.name.trim(),
+			toolType: input.provider,
+			cwd: input.cwd,
+			aiTabs: [],
+		};
+		return { ok: true, agent: fallback };
+	}
+
+	/** List providers reported by a connected peer host. */
+	async listProviders(
+		peer: MirroredPeerAddress
+	): Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }> {
+		const resolved = await this.resolveConnectedPeer(peer, 'Could not list providers.');
+		if (!resolved.ok) return resolved;
+		const { client } = resolved;
+		if (!client.providers || typeof client.providers.list !== 'function') {
+			return { ok: false, error: 'The peer client does not support provider listing.' };
+		}
+		const listed = await client.providers.list();
+		return listed.ok
+			? { ok: true, providers: listed.value }
+			: { ok: false, error: listed.error.message };
+	}
+
+	/** List models for a provider on a connected peer host. */
+	async listModels(
+		peer: MirroredPeerAddress,
+		providerId: string,
+		refresh?: boolean
+	): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> {
+		const resolved = await this.resolveConnectedPeer(peer, 'Could not list models.');
+		if (!resolved.ok) return resolved;
+		const { client } = resolved;
+		if (!client.providers || typeof client.providers.models !== 'function') {
+			return { ok: false, error: 'The peer client does not support model listing.' };
+		}
+		const listed = await client.providers.models(
+			providerId,
+			refresh !== undefined ? { refresh } : undefined
+		);
+		return listed.ok
+			? { ok: true, models: listed.value }
+			: { ok: false, error: listed.error.message };
+	}
+
+	private async resolveConnectedPeer(
+		peer: MirroredPeerAddress,
+		outcome: string
+	): Promise<{ ok: true; entry: PeerEntry; client: MaestroClient } | { ok: false; error: string }> {
+		let entry: PeerEntry;
+		try {
+			entry = this.entryForPeer(peer);
+		} catch (error) {
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+		if (this.redialNow(entry)) {
+			this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
+		}
+		const failure = await this.awaitReconnect(entry);
+		const client = entry.connection?.client;
+		if (entry.dropped || !client || entry.state.connection !== 'connected') {
+			return { ok: false, error: notConnectedMessage(entry.state, outcome, failure) };
+		}
+		return { ok: true, entry, client };
 	}
 
 	/**
@@ -623,8 +927,9 @@ export class PeerMirrorService {
 	}
 
 	/**
-	 * Force a reload of one peer: restart the forward when it is down, reconnect the client when it
-	 * is not attached, then read the whole agent list again. Runs in the one queue.
+	 * Force a reload of one peer: restart the transport when it is down, reconnect the client when it
+	 * is not attached, then read the whole agent list again. SSH peers run in the one SSH queue;
+	 * paired stations run independently without blocking SSH dials.
 	 */
 	async reconnect(peerId: string): Promise<PeerReconnectResult> {
 		let entry: PeerEntry;
@@ -634,7 +939,7 @@ export class PeerMirrorService {
 			return { ok: false, error: error instanceof Error ? error.message : String(error) };
 		}
 		this.redialNow(entry);
-		await this.enqueue(entry.remote.id, () => this.reload(entry));
+		await this.enqueueForEntry(entry, () => this.reload(entry));
 		const summary = summarizePeer(entry.state);
 		return summary.connection === 'connected'
 			? { ok: true, peer: summary }
@@ -646,14 +951,15 @@ export class PeerMirrorService {
 	}
 
 	/**
-	 * After a wake: every peer, in order, reconnects when it is not attached and reloads its whole
+	 * After a wake: every peer reconnects when it is not attached and reloads its whole
 	 * agent list; every tab is marked stale. Idempotent against the several `resume` events one
 	 * wake raises: a reload already queued for a peer is not queued again.
 	 */
 	reloadAfterWake(): void {
 		if (!this.started || this.stopped) return;
 		for (const entry of this.entries.values()) {
-			void this.enqueue(entry.remote.id, () => this.reload(entry));
+			if (entry.state.connection === 'pairing-revoked') continue;
+			void this.enqueueForEntry(entry, () => this.reload(entry));
 		}
 	}
 
@@ -693,6 +999,8 @@ export class PeerMirrorService {
 		}
 		this.unwatchRemotes?.();
 		this.unwatchRemotes = null;
+		this.unwatchPairedStations?.();
+		this.unwatchPairedStations = null;
 		if (this.turnTimer !== null) {
 			(this.deps.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout)))(
 				this.turnTimer
@@ -704,8 +1012,12 @@ export class PeerMirrorService {
 		this.transcriptDroppedAt.clear();
 		this.historyCache.clear();
 		const entries = [...this.entries.values()];
+		for (const entry of entries) this.clearPairedRetry(entry);
 		this.entries.clear();
 		this.pending.clear();
+		this.pairedPending.clear();
+		this.pairedChains.clear();
+		for (const wake of this.pairedDialWaiters.splice(0)) wake();
 		const connecting = [...this.connectingLeases];
 		this.connectingLeases.clear();
 		await Promise.all([
@@ -717,14 +1029,20 @@ export class PeerMirrorService {
 
 	// -------------------------------------------------------------------------
 
-	/** Probe again, in the one queue, every remote that answered with no host or was unreachable. */
+	/** Probe again every remote or paired station that answered with no host or was unreachable. */
 	private reprobeIdle(): void {
 		if (!this.started || this.stopped) return;
 		for (const entry of this.entries.values()) {
 			const { connection } = entry.state;
 			if (entry.connection) continue;
-			if (connection === 'connecting' || connection === 'connected') continue;
-			void this.enqueue(entry.remote.id, () => this.reload(entry));
+			if (
+				connection === 'connecting' ||
+				connection === 'connected' ||
+				connection === 'pairing-revoked'
+			) {
+				continue;
+			}
+			void this.enqueueForEntry(entry, () => this.reload(entry));
 		}
 	}
 
@@ -791,7 +1109,13 @@ export class PeerMirrorService {
 		throw new Error(`Not a mirrored peer: ${peer}`);
 	}
 
-	/** Run `task` for `remoteId` in the one queue, unless one is already waiting for it. */
+	private enqueueForEntry(entry: PeerEntry, task: () => Promise<void>): Promise<void> {
+		return entry.source.kind === 'ssh'
+			? this.enqueue(entry.id, task)
+			: this.enqueuePaired(entry, task);
+	}
+
+	/** Run `task` for `remoteId` in the one SSH queue, unless one is already waiting for it. */
 	private enqueue(remoteId: string, task: () => Promise<void>): Promise<void> {
 		const waiting = this.pending.get(remoteId);
 		if (waiting) return waiting;
@@ -809,17 +1133,101 @@ export class PeerMirrorService {
 		return run;
 	}
 
-	/** Open the forward and attach a client. A failure is the peer's state, not a throw. */
+	/**
+	 * Run `task` for a paired station without blocking the serialized SSH queue, serialized per
+	 * `stationId` and bounded across stations by `MAX_CONCURRENT_PAIRED_DIALS`.
+	 */
+	private enqueuePaired(entry: PeerEntry, task: () => Promise<void>): Promise<void> {
+		const waiting = this.pairedPending.get(entry);
+		if (waiting) return waiting;
+		const stationId = entry.id;
+		const prev = this.pairedChains.get(stationId) ?? Promise.resolve();
+		const run = prev.then(async () => {
+			this.pairedPending.delete(entry);
+			if (this.stopped || entry.dropped) return;
+			await this.acquirePairedDialSlot();
+			if (this.stopped || entry.dropped) {
+				this.releasePairedDialSlot();
+				return;
+			}
+			try {
+				await task();
+			} catch (error) {
+				this.deps.onError?.(error, 'federation:paired-queue');
+			} finally {
+				this.releasePairedDialSlot();
+			}
+		});
+		this.pairedPending.set(entry, run);
+		this.pairedChains.set(stationId, run);
+		return run;
+	}
+
+	private async acquirePairedDialSlot(): Promise<void> {
+		if (this.activePairedDials < MAX_CONCURRENT_PAIRED_DIALS) {
+			this.activePairedDials++;
+			return;
+		}
+		await new Promise<void>((resolve) => {
+			this.pairedDialWaiters.push(resolve);
+		});
+		this.activePairedDials++;
+	}
+
+	private releasePairedDialSlot(): void {
+		this.activePairedDials = Math.max(0, this.activePairedDials - 1);
+		const next = this.pairedDialWaiters.shift();
+		next?.();
+	}
+
+	private clearPairedRetry(entry: PeerEntry): void {
+		if (entry.pairedRetryTimer !== undefined) {
+			clearTimeout(entry.pairedRetryTimer);
+			entry.pairedRetryTimer = undefined;
+		}
+	}
+
+	private schedulePairedInitialRetry(entry: PeerEntry): void {
+		if (entry.dropped || this.stopped || entry.source.kind !== 'paired') return;
+		if ((this.deps.reprobeIntervalMs ?? MIRROR_REPROBE_INTERVAL_MS) <= 0) return;
+		const nextAttempt = (entry.pairedRetryAttempts ?? 0) + 1;
+		if (nextAttempt > MIRROR_PAIRED_INITIAL_RETRY_MAX_ATTEMPTS) return;
+		this.clearPairedRetry(entry);
+		entry.pairedRetryAttempts = nextAttempt;
+		const delayMs = MIRROR_PAIRED_INITIAL_RETRY_BASE_MS * 2 ** (nextAttempt - 1);
+		entry.pairedRetryTimer = setTimeout(() => {
+			entry.pairedRetryTimer = undefined;
+			if (entry.dropped || this.stopped || entry.connection) return;
+			void this.enqueuePaired(entry, () => this.connect(entry));
+		}, delayMs);
+		entry.pairedRetryTimer.unref?.();
+	}
+
+	/** Open the transport lease and attach a client. A failure is the peer's state, not a throw. */
 	private async connect(entry: PeerEntry): Promise<void> {
 		if (entry.dropped || this.stopped) return;
+		this.clearPairedRetry(entry);
 		this.commit(entry, setPeerConnection(entry.state, 'connecting'));
 		const unsubscribes: Array<() => void> = [];
-		let connectingLease: SshForwardLease | undefined;
+		let connectingLease: PeerTransportLease | undefined;
 		let opened: PeerClient;
+		const isPaired = entry.source.kind === 'paired';
 		try {
-			opened = await connectPeerClient(entry.state.peerId, entry.remote, {
-				acquireForward: (remote) => {
-					const lease = this.deps.acquireForward(remote);
+			opened = await connectTransportPeerClient(entry.state.peerId, {
+				acquireLease: () => {
+					let lease: PeerTransportLease;
+					if (entry.source.kind === 'ssh') {
+						lease = this.deps.acquireForward(entry.source.remote);
+					} else {
+						if (!this.deps.acquirePairedTransport) {
+							throw new PeerConnectError(
+								'connect-failed',
+								'Paired Federation transport is not configured.',
+								entry.state.peerId
+							);
+						}
+						lease = this.deps.acquirePairedTransport(entry.source.station);
+					}
 					connectingLease = lease;
 					this.connectingLeases.add(lease);
 					unsubscribes.push(lease.onChange((state) => this.onLeaseState(entry, state)));
@@ -831,11 +1239,20 @@ export class PeerMirrorService {
 					unsubscribes.push(client.events.subscribe((event) => this.onEvent(entry, event)));
 					return client;
 				},
+				isPaired,
 			});
 		} catch (error) {
 			if (connectingLease) this.connectingLeases.delete(connectingLease);
 			for (const unsubscribe of unsubscribes) unsubscribe();
 			if (entry.dropped || this.stopped) return;
+			if (entry.source.kind === 'paired') {
+				const formatted = formatPairedConnectError(entry.source.station, entry.state.peerId, error);
+				this.commit(entry, setPeerConnection(entry.state, formatted.code, formatted.message));
+				if (formatted.code !== 'pairing-revoked') {
+					this.schedulePairedInitialRetry(entry);
+				}
+				return;
+			}
 			if (error instanceof PeerConnectError) {
 				this.commit(entry, setPeerConnection(entry.state, error.code, error.message));
 				return;
@@ -852,6 +1269,7 @@ export class PeerMirrorService {
 			return;
 		}
 		entry.connection = opened;
+		entry.pairedRetryAttempts = 0;
 		entry.unsubscribes = unsubscribes;
 		this.applyRedialPace(entry);
 		// The client reports `host.connected` from inside `connect()`; make sure the state says so.
@@ -863,6 +1281,10 @@ export class PeerMirrorService {
 	/** Reconnect when needed, then replace the whole agent list and mark every tab stale. */
 	private async reload(entry: PeerEntry): Promise<void> {
 		if (entry.dropped || this.stopped) return;
+		if (entry.connection && entry.state.connection === 'pairing-revoked') {
+			await this.releaseEntryConnection(entry);
+			if (entry.dropped || this.stopped) return;
+		}
 		if (!entry.connection) {
 			await this.connect(entry);
 			if (!entry.connection) return;
@@ -872,7 +1294,23 @@ export class PeerMirrorService {
 			const attached = await client.connection.reconnect();
 			if (entry.dropped || this.stopped) return;
 			if (!attached.ok) {
-				this.commit(entry, setPeerConnection(entry.state, 'lost', attached.error.message));
+				if (attached.error.code === 'pairing-revoked') {
+					const message =
+						entry.source.kind === 'paired'
+							? formatPairedConnectError(
+									entry.source.station,
+									entry.state.peerId,
+									new PeerConnectError(
+										'pairing-revoked',
+										attached.error.message,
+										entry.state.peerId
+									)
+								).message
+							: attached.error.message;
+					this.commit(entry, setPeerConnection(entry.state, 'pairing-revoked', message));
+				} else {
+					this.commit(entry, setPeerConnection(entry.state, 'lost', attached.error.message));
+				}
 				return;
 			}
 		}
@@ -986,12 +1424,25 @@ export class PeerMirrorService {
 		}
 	}
 
-	private onLeaseState(entry: PeerEntry, state: ReturnType<SshForwardLease['state']>): void {
+	private onLeaseState(entry: PeerEntry, state: PeerTransportLeaseState): void {
 		if (entry.dropped || this.stopped) return;
 		if (state.status === 'down') {
+			if (state.error instanceof PeerConnectError && state.error.code === 'pairing-revoked') {
+				this.commit(entry, setPeerConnection(entry.state, 'pairing-revoked', state.error.message));
+				return;
+			}
 			this.commit(entry, setPeerConnection(entry.state, 'lost', state.error.message));
 		} else if (state.status === 'stopped') {
-			this.commit(entry, setPeerConnection(entry.state, 'lost', 'The SSH forward stopped.'));
+			this.commit(
+				entry,
+				setPeerConnection(
+					entry.state,
+					'lost',
+					entry.source.kind === 'paired'
+						? 'The paired transport stopped.'
+						: 'The SSH forward stopped.'
+				)
+			);
 		}
 	}
 
@@ -1048,7 +1499,16 @@ export class PeerMirrorService {
 		}
 		// Anything else goes out after the turn events before it, so a window sees them in order.
 		this.flushTurns();
-		this.deps.push({ peerId, event });
+		this.pushEvent(peerId, event);
+	}
+
+	private pushEvent(peerId: string, event: MirrorEvent): void {
+		this.deps.push({
+			peerId,
+			event,
+			revision: ++this.revision,
+			generation: this.generation,
+		});
 	}
 
 	/**
@@ -1098,7 +1558,7 @@ export class PeerMirrorService {
 		this.turnBuffer.clear();
 		for (const { peerId, agentId, tabId, events } of batches) {
 			for (const event of coalesceTurnEvents(events)) {
-				this.deps.push({ peerId, event: { type: 'turn', agentId, tabId, event } });
+				this.pushEvent(peerId, { type: 'turn', agentId, tabId, event });
 			}
 		}
 	}
@@ -1139,6 +1599,7 @@ export class PeerMirrorService {
 	private drop(remoteId: string): void {
 		const entry = this.entries.get(remoteId);
 		if (!entry) return;
+		this.clearPairedRetry(entry);
 		this.entries.delete(remoteId);
 		this.forgetTranscripts(entry);
 		this.forgetHistory(entry);
@@ -1149,10 +1610,7 @@ export class PeerMirrorService {
 		void this.detach(entry);
 	}
 
-	private async detach(entry: PeerEntry): Promise<void> {
-		entry.dropped = true;
-		this.cancelHistoryPushes(entry);
-		for (const waiter of [...entry.linkWaiters]) waiter();
+	private async releaseEntryConnection(entry: PeerEntry): Promise<void> {
 		for (const unsubscribe of entry.unsubscribes) unsubscribe();
 		entry.unsubscribes = [];
 		const connection = entry.connection;
@@ -1163,6 +1621,22 @@ export class PeerMirrorService {
 			this.deps.onError?.(error, 'federation:release');
 		}
 	}
+
+	private async detach(entry: PeerEntry): Promise<void> {
+		entry.dropped = true;
+		this.cancelHistoryPushes(entry);
+		for (const waiter of [...entry.linkWaiters]) waiter();
+		await this.releaseEntryConnection(entry);
+	}
+}
+
+function samePairedStationTransport(a: PairedStationConfig, b: PairedStationConfig): boolean {
+	return (
+		a.instanceId === b.instanceId &&
+		a.transport.kind === b.transport.kind &&
+		a.transport.origin === b.transport.origin &&
+		a.transport.tailscaleNodeId === b.transport.tailscaleNodeId
+	);
 }
 
 /** A connect or a reconnect is under way: an action waits for it rather than failing. */

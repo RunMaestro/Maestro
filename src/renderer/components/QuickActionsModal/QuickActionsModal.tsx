@@ -749,8 +749,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			openSettingsConflicts: () => useHostedAgentSettingsStore.getState().setConflictsOpen(true),
 			addableHostedAgentCount,
 			openAddHostedAgent: () => openModal('addHostedAgent'),
-			openLinkStation:
-				hostedAgentsOn && !isWebDesktop() ? () => openModal('linkStation') : undefined,
+			openLinkStation: hostedAgentsOn ? () => openModal('linkStation') : undefined,
 			linkStationShortcut: shortcuts.linkFederationStation,
 			linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
 			requestUnlinkStation,

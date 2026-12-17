@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { MarkdownEditorHandle } from '../../components/FilePreview/markdownEditor';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { isPairedStationRemoteId } from '../../../shared/executionTarget';
 
 /**
  * Cache for loaded images to avoid repeated IPC calls.
@@ -30,6 +31,8 @@ export interface UseAutoRunImageHandlingDeps {
 	lastUndoSnapshotRef: React.MutableRefObject<string>;
 	/** SSH remote ID for remote file operations */
 	sshRemoteId?: string;
+	/** Paired Zero-SSH station sessions cannot read or write hub-local Auto Run images. */
+	isPairedStation?: boolean;
 }
 
 /**
@@ -139,7 +142,9 @@ export function useAutoRunImageHandling({
 	pushUndoState,
 	lastUndoSnapshotRef,
 	sshRemoteId,
+	isPairedStation = false,
 }: UseAutoRunImageHandlingDeps): UseAutoRunImageHandlingReturn {
+	const pairedBlocked = isPairedStation || isPairedStationRemoteId(sshRemoteId);
 	// Attachment state
 	const [attachmentsList, setAttachmentsList] = useState<string[]>([]);
 	const [attachmentPreviews, setAttachmentPreviews] = useState<Map<string, string>>(new Map());
@@ -154,7 +159,7 @@ export function useAutoRunImageHandling({
 
 	// Load existing images for the current document from the Auto Run folder
 	useEffect(() => {
-		if (folderPath && selectedFile) {
+		if (folderPath && selectedFile && !pairedBlocked) {
 			let isStale = false;
 
 			setAttachmentsList([]);
@@ -210,7 +215,7 @@ export function useAutoRunImageHandling({
 			setAttachmentsList([]);
 			setAttachmentPreviews(new Map());
 		}
-	}, [folderPath, selectedFile, sshRemoteId]);
+	}, [folderPath, selectedFile, sshRemoteId, pairedBlocked]);
 
 	// Handle paste (images and text with whitespace trimming)
 	const handlePaste = useCallback(
@@ -247,8 +252,8 @@ export function useAutoRunImageHandling({
 				return false;
 			}
 
-			// Image paste requires folder and file context
-			if (!folderPath || !selectedFile) {
+			// Image paste requires folder and file context (and is unavailable for paired station sessions)
+			if (!folderPath || !selectedFile || pairedBlocked) {
 				return false;
 			}
 
@@ -344,6 +349,7 @@ export function useAutoRunImageHandling({
 			editorRef,
 			lastUndoSnapshotRef,
 			sshRemoteId,
+			pairedBlocked,
 		]
 	);
 
@@ -351,7 +357,7 @@ export function useAutoRunImageHandling({
 	const handleFileSelect = useCallback(
 		async (e: React.ChangeEvent<HTMLInputElement>) => {
 			const file = e.target.files?.[0];
-			if (!file || !folderPath || !selectedFile) return;
+			if (!file || !folderPath || !selectedFile || pairedBlocked) return;
 
 			const reader = new FileReader();
 			reader.onload = async (event) => {
@@ -403,13 +409,14 @@ export function useAutoRunImageHandling({
 			setLocalContent,
 			lastUndoSnapshotRef,
 			sshRemoteId,
+			pairedBlocked,
 		]
 	);
 
 	// Handle removing an attachment (relativePath is like "images/{docName}-{timestamp}.{ext}")
 	const handleRemoveAttachment = useCallback(
 		async (relativePath: string) => {
-			if (!folderPath) return;
+			if (!folderPath || pairedBlocked) return;
 
 			// Delete the image file
 			await window.maestro.autorun.deleteImage(folderPath, relativePath, sshRemoteId);
@@ -432,7 +439,15 @@ export function useAutoRunImageHandling({
 			// Clear from cache
 			imageCache.delete(`${folderPath}:${relativePath}`);
 		},
-		[localContent, folderPath, pushUndoState, setLocalContent, lastUndoSnapshotRef, sshRemoteId]
+		[
+			localContent,
+			folderPath,
+			pushUndoState,
+			setLocalContent,
+			lastUndoSnapshotRef,
+			sshRemoteId,
+			pairedBlocked,
+		]
 	);
 
 	// Overwrite an existing attachment's bytes with a new data URL.
@@ -440,7 +455,7 @@ export function useAutoRunImageHandling({
 	// references stay valid; only the on-disk content (and the in-memory preview) changes.
 	const replaceAttachment = useCallback(
 		async (relativePath: string, newDataUrl: string) => {
-			if (!folderPath) return;
+			if (!folderPath || pairedBlocked) return;
 
 			const base64Content = newDataUrl.replace(/^data:image\/\w+;base64,/, '');
 
@@ -457,7 +472,7 @@ export function useAutoRunImageHandling({
 			setAttachmentPreviews((prev) => new Map(prev).set(relativePath, newDataUrl));
 			imageCache.set(`${folderPath}:${relativePath}`, newDataUrl);
 		},
-		[folderPath, sshRemoteId]
+		[folderPath, sshRemoteId, pairedBlocked]
 	);
 
 	// Lightbox helpers - handles both attachment filenames and external URLs
@@ -491,7 +506,7 @@ export function useAutoRunImageHandling({
 	// Handle lightbox delete - removes attachment and cleans up content
 	const handleLightboxDelete = useCallback(
 		async (relativePath: string) => {
-			if (!folderPath) return;
+			if (!folderPath || pairedBlocked) return;
 
 			// Delete the image file using autorun API
 			await window.maestro.autorun.deleteImage(folderPath, relativePath, sshRemoteId);
@@ -514,7 +529,15 @@ export function useAutoRunImageHandling({
 			// Clear from cache
 			imageCache.delete(`${folderPath}:${relativePath}`);
 		},
-		[folderPath, localContent, pushUndoState, setLocalContent, lastUndoSnapshotRef, sshRemoteId]
+		[
+			folderPath,
+			localContent,
+			pushUndoState,
+			setLocalContent,
+			lastUndoSnapshotRef,
+			sshRemoteId,
+			pairedBlocked,
+		]
 	);
 
 	return {

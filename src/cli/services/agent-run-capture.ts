@@ -14,6 +14,7 @@
 import {
 	resolveAgentRunProvider,
 	assertTransition,
+	redactPrompt,
 	type AgentRun,
 	type AgentRunStatus,
 } from '../../shared/agent-run';
@@ -79,7 +80,11 @@ export interface CaptureCliRunInput {
 	toolType: string;
 	/** Working directory the agent runs in. */
 	cwd: string;
-	/** Prompt delivered to the agent (stored verbatim on the run). */
+	/**
+	 * Prompt delivered to the agent. Stored redacted and capped, the same as a
+	 * desktop run's, never verbatim: an Auto Run document or a synopsis prompt
+	 * is large, and the ledger is rewritten whole on every write.
+	 */
 	prompt?: string;
 	/** Origin classification, e.g. `cli:send`, `cli:autorun`, `cli:goal`. */
 	source: string;
@@ -124,7 +129,7 @@ function buildRun(
 		source: input.source,
 		...(input.agentId ? { agentId: input.agentId } : {}),
 		...(input.sessionId ? { sessionId: input.sessionId } : {}),
-		...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+		...(input.prompt ? { prompt: redactPrompt(input.prompt) } : {}),
 		...(metadata ? { metadata } : {}),
 		...(usage ? { usage } : {}),
 	};

@@ -12,6 +12,11 @@ vi.mock('../../../shared/cli-server-discovery', () => ({
 	deleteCliServerInfo: vi.fn(),
 }));
 
+// The stable link talks to runmaestro.ai; never let a test reach the network.
+vi.mock('../../../main/utils/fetchWithTimeout', () => ({
+	fetchWithTimeout: vi.fn(async () => ({ ok: true, status: 200 })),
+}));
+
 import {
 	createLiveModeController,
 	getLiveModeController,
@@ -24,6 +29,11 @@ import {
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
 import { deleteCliServerInfo } from '../../../shared/cli-server-discovery';
+import { fetchWithTimeout } from '../../../main/utils/fetchWithTimeout';
+import {
+	REMOTE_CONTROL_STABLE_LINK_KEY,
+	resetStableLinkForTests,
+} from '../../../main/web-server/stable-link';
 import type { WebServer } from '../../../main/web-server/WebServer';
 
 interface FakeServer {
@@ -148,6 +158,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 				revision: 0,
 			});
 		});
@@ -217,6 +228,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 
@@ -284,6 +296,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 
 			// The next success clears the error.
@@ -330,6 +343,7 @@ describe('createLiveModeController', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 
@@ -937,5 +951,184 @@ describe('Live mode controller registry', () => {
 		expect(getLiveModeController()).toBe(controller);
 		setLiveModeController(null);
 		expect(getLiveModeController()).toBeNull();
+	});
+});
+
+describe('stable link (one fixed address through runmaestro.ai)', () => {
+	const SLUG = '3f2a9c1e-7b4d-4e8f-9a6b-1c2d3e4f5a6b-AbCdEfGhIjKlMnOpQrStUvWx';
+	const KEY = 'k'.repeat(43);
+	const fetchMock = vi.mocked(fetchWithTimeout);
+	const saved = () => ({ [REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY } });
+	const persistent = { persistentWebLink: true };
+
+	function bodies() {
+		return fetchMock.mock.calls.map(([url, init]) => ({
+			url,
+			method: init?.method,
+			body: JSON.parse(String(init?.body)),
+		}));
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		resetStableLinkForTests();
+		fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+	});
+
+	it('reports nothing while the stable link is off', () => {
+		const { controller } = harness(fakeServer(true, true), persistent);
+		expect(controller.getStableLink()).toBeNull();
+		expect(controller.getStatus().stableLink).toBeNull();
+	});
+
+	it('builds the link with the access token in the fragment, and no write key', () => {
+		const server = fakeServer(true, true);
+		const { controller } = harness(server, persistent, saved());
+
+		expect(controller.getStableLink()).toEqual({
+			url: `https://runmaestro.ai/r/${SLUG}#${server.token}`,
+			slug: SLUG,
+			blocker: null,
+			lastPublish: null,
+		});
+		expect(JSON.stringify(controller.getStatus())).not.toContain(KEY);
+	});
+
+	it('uses the saved token while Live is off, and warns when the link will not survive a restart', () => {
+		const token = '7d7f7162-614c-43e2-bb8a-8a8123c2f56a';
+		expect(
+			harness(null, { ...persistent, webAuthToken: token }, saved()).controller.getStableLink()?.url
+		).toBe(`https://runmaestro.ai/r/${SLUG}#${token}`);
+		expect(
+			harness(null, { persistentWebLink: false }, saved()).controller.getStableLink()
+		).toMatchObject({ url: null, blocker: 'persistent-link-off' });
+	});
+
+	it('flags a named tunnel, which already has a fixed address', () => {
+		const { controller } = harness(fakeServer(true, true), persistent, {
+			...saved(),
+			[REMOTE_CONTROL_NAMED_TUNNEL_KEY]: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+		});
+		expect(controller.getStableLink()?.blocker).toBe('named-tunnel');
+	});
+
+	it('turns on: saves a new identity on this machine and publishes the running tunnel', async () => {
+		const server = fakeServer(true, true);
+		const { controller, deps, machine } = harness(server, persistent);
+		deps.tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://brave-fox.trycloudflare.com',
+			error: null,
+		});
+
+		const result = await controller.setStableLink('on');
+
+		const identity = machine[REMOTE_CONTROL_STABLE_LINK_KEY] as { slug: string; key: string };
+		expect(identity.slug).toMatch(/^[0-9a-f-]{36}-[A-Za-z0-9]{24}$/);
+		expect(result).toMatchObject({
+			success: true,
+			stableLink: { url: `https://runmaestro.ai/r/${identity.slug}#${server.token}` },
+		});
+		expect(bodies()).toEqual([
+			{
+				url: `https://runmaestro.ai/api/relay/${identity.slug}`,
+				method: 'PUT',
+				body: { key: identity.key, origin: 'https://brave-fox.trycloudflare.com' },
+			},
+		]);
+		// The publish settles later; every window hears that too.
+		await vi.waitFor(
+			() =>
+				expect(deps.onStateChanged).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						stableLink: expect.objectContaining({
+							lastPublish: expect.objectContaining({ ok: true }),
+						}),
+					})
+				),
+			{ interval: 5 }
+		);
+	});
+
+	it('turning on again keeps the same link', async () => {
+		const { controller, deps } = harness(fakeServer(true, true), persistent, saved());
+
+		expect((await controller.setStableLink('on')).stableLink?.slug).toBe(SLUG);
+		expect(deps.machineLocalStore.set).not.toHaveBeenCalled();
+	});
+
+	it('turns off: runmaestro.ai forgets the link before this machine does', async () => {
+		const { controller, machine } = harness(fakeServer(true, true), persistent, saved());
+
+		const result = await controller.setStableLink('off');
+
+		expect(bodies()).toEqual([
+			{ url: `https://runmaestro.ai/api/relay/${SLUG}`, method: 'DELETE', body: { key: KEY } },
+		]);
+		expect(machine[REMOTE_CONTROL_STABLE_LINK_KEY]).toBeNull();
+		expect(result).toEqual({ success: true, stableLink: null });
+	});
+
+	it('keeps the link and says so when runmaestro.ai cannot be reached to remove it', async () => {
+		fetchMock.mockRejectedValueOnce(new Error('offline'));
+		const { controller, deps } = harness(fakeServer(true, true), persistent, saved());
+
+		const result = await controller.setStableLink('off');
+
+		expect(result.success).toBe(false);
+		expect(result.error).toMatch(/still works/);
+		expect(result.stableLink?.slug).toBe(SLUG);
+		expect(deps.machineLocalStore.set).not.toHaveBeenCalled();
+	});
+
+	it('rotates: removes the old link and makes a new one', async () => {
+		const { controller } = harness(fakeServer(true, true), persistent, saved());
+
+		const result = await controller.setStableLink('rotate');
+
+		expect(bodies()[0]).toMatchObject({ method: 'DELETE', body: { key: KEY } });
+		expect(result.success).toBe(true);
+		expect(result.stableLink?.slug).not.toBe(SLUG);
+	});
+
+	it('refuses an unknown action', async () => {
+		const { controller } = harness(fakeServer(true, true), persistent);
+		expect(await controller.setStableLink('delete' as never)).toMatchObject({
+			success: false,
+			error: expect.stringMatching(/Unknown/),
+		});
+	});
+
+	it('a Live switch does not wait for a relay that is slow to answer', async () => {
+		let answer!: (response: Response) => void;
+		fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+		const { controller } = harness(fakeServer(true, true), persistent, saved());
+
+		const removing = controller.setStableLink('off');
+		expect((await controller.set(false)).success).toBe(true);
+
+		answer({ ok: true, status: 200 } as Response);
+		expect((await removing).success).toBe(true);
+	});
+
+	it.each([
+		['Remote Control stops', 'stopRemoteControl'],
+		['Live goes off', 'disableAll'],
+	] as const)('tells the relay this Maestro is offline when %s', async (_when, verb) => {
+		const { controller } = harness(fakeServer(true, true), persistent, saved());
+
+		await controller[verb]();
+
+		expect(bodies()).toEqual([
+			expect.objectContaining({ method: 'PUT', body: { key: KEY, origin: null } }),
+		]);
+	});
+
+	it('publishes each new quick-tunnel origin, reconnects included', () => {
+		const { established } = harness(fakeServer(true, true), persistent, saved());
+
+		established('https://second-try.trycloudflare.com');
+
+		expect(bodies()[0].body).toEqual({ key: KEY, origin: 'https://second-try.trycloudflare.com' });
 	});
 });

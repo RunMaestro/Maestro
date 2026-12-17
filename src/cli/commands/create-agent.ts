@@ -17,10 +17,17 @@ import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '..
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
+	diskFallbackPeer,
 	exitIfMaestroNotRunning,
 	failCommand,
 	sendSimpleCommand,
 } from '../services/session-command';
+import {
+	FEDERATION_COMMAND,
+	FEDERATION_COMMAND_RESULT,
+	type FederationCommandResult,
+} from '../../shared/federationCommands';
+import type { AgentCreateInput } from '../../shared/maestro-lib/client/types';
 import { resolveSshRemoteId } from '../services/storage';
 import { errorText } from '../../shared/serializeError';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
@@ -54,12 +61,16 @@ interface CreateAgentOptions {
 	controlMode?: string;
 	sshRemote?: string;
 	sshCwd?: string;
+	station?: string;
 	syncHistoryToRemote?: string;
 	autoRunFolder?: string;
 	background?: boolean;
 	focus?: boolean;
 	json?: boolean;
 }
+
+const STATION_HEADLESS_MESSAGE =
+	'The Federation peer mirror lives in the desktop app; the headless host (`maestro-cli host`) mirrors no peers. Run this while the desktop app is open.';
 
 /**
  * Send a `create_session` message and wait for its reply. The one create path
@@ -180,6 +191,115 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		} catch (error) {
 			return failCommand(errorText(error), options.json);
 		}
+	}
+
+	// Federated station creation: routes through the desktop PeerMirrorService
+	// (`federation_command` `create-agent`), never creating a local SSH agent.
+	if (options.station !== undefined) {
+		const station = options.station.trim();
+		if (!station) {
+			return failCommand('--station requires a peer or station ID', options.json);
+		}
+		if (options.sshRemote || options.sshCwd || syncHistory !== undefined) {
+			return failCommand(
+				'--station cannot be combined with --ssh-remote, --ssh-cwd, or --sync-history-to-remote',
+				options.json
+			);
+		}
+		if (options.cyberAccessProgram || options.codexTransport || options.providerPath) {
+			return failCommand(
+				'--station does not support --cyber-access-program, --codex-transport, or --provider-path',
+				options.json
+			);
+		}
+		if (options.focus) {
+			return failCommand(
+				'--station does not support --focus (station agents are created in the background)',
+				options.json
+			);
+		}
+		const stationCwd = options.cwd.trim();
+		if (!stationCwd) {
+			return failCommand('--cwd is required', options.json);
+		}
+		const isStationAbsolutePath =
+			path.posix.isAbsolute(stationCwd) ||
+			path.win32.isAbsolute(stationCwd) ||
+			stationCwd === '~' ||
+			stationCwd.startsWith('~/') ||
+			stationCwd.startsWith('~\\');
+		if (!isStationAbsolutePath) {
+			return failCommand(
+				'--cwd must be an absolute path on the station (for example /path/to/repo or ~/repo)',
+				options.json
+			);
+		}
+		const createInput: AgentCreateInput = {
+			name,
+			provider: options.type,
+			cwd: stationCwd,
+			...(options.group ? { groupId: options.group } : {}),
+			...(options.model ? { model: options.model } : {}),
+			...(options.effort ? { effort: options.effort } : {}),
+			...(customContextWindow !== undefined ? { contextWindow: customContextWindow } : {}),
+			...(options.customPath ? { customPath: options.customPath } : {}),
+			...(options.customArgs ? { customArgs: options.customArgs } : {}),
+			...(customEnvVars ? { env: customEnvVars } : {}),
+			...(options.autoRunFolder ? { autoRunFolderPath: options.autoRunFolder.trim() } : {}),
+			...(options.nudge ? { nudgeMessage: options.nudge } : {}),
+			...(options.newSessionMessage ? { newSessionMessage: options.newSessionMessage } : {}),
+			...(sessionKind ? { sessionKind } : {}),
+			...(controlMode === 'native' ? { harnessControlMode: controlMode } : {}),
+		};
+		let result: FederationCommandResult & { type: string };
+		try {
+			result = await sendSimpleCommand<FederationCommandResult & { type: string }>(
+				{
+					type: FEDERATION_COMMAND,
+					action: 'create-agent',
+					peer: station,
+					createInput,
+				},
+				FEDERATION_COMMAND_RESULT,
+				// Cover up to 10s station readiness wait + 60s remote create + 2.5s roster hydration.
+				AGENT_CREATION_CLI_TIMEOUT_MS + 15_000
+			);
+		} catch (error) {
+			exitIfMaestroNotRunning(error, { json: options.json });
+			if (diskFallbackPeer(error) === 'headless-host') {
+				return failCommand(STATION_HEADLESS_MESSAGE, options.json);
+			}
+			return failCommand(errorText(error), options.json);
+		}
+		if (result.success && result.createdAgent) {
+			const agent = result.createdAgent;
+			if (options.json) {
+				console.log(
+					JSON.stringify({
+						success: true,
+						station,
+						agentId: agent.id,
+						name: agent.name,
+						type: agent.toolType,
+						cwd: agent.cwd,
+						...(sessionKind ? { sessionKind } : {}),
+						agent,
+					})
+				);
+			} else {
+				console.log(
+					formatSuccess(`Created agent "${agent.name}" (${agent.toolType}) on station "${station}"`)
+				);
+				console.log(`  ID: ${agent.id}`);
+				console.log(`  Station: ${station}`);
+				console.log(`  CWD: ${agent.cwd}`);
+			}
+			return;
+		}
+		return failCommand(
+			result.error || `Failed to create agent on station "${station}"`,
+			options.json
+		);
 	}
 
 	// Build SSH config if provided. `--sync-history-to-remote` only takes effect

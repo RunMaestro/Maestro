@@ -1,5 +1,6 @@
 import { canonicalJson } from '../../canonicalJson';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
+import { lenientFrontmatterFields } from '../../frontmatterFields';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import yaml from 'js-yaml';
@@ -418,11 +419,15 @@ export function projectResourceDefinition(
 			if (value && typeof value === 'object' && !Array.isArray(value))
 				metadata = value as Record<string, unknown>;
 		} catch {
+			// Claude Code reads an unquoted `: ` inside a value, which strict YAML refuses. One such
+			// file must not stop the conversation's translation: its fields are read the way Claude
+			// Code reads them, and the warning names the file to verify.
+			metadata = lenientFrontmatterFields(frontmatter[1]);
 			limitations.push({
 				code: 'invalid-frontmatter',
-				severity: 'block',
+				severity: 'warning',
 				artifactId: artifact.id,
-				message: `Invalid definition frontmatter: ${artifact.relativePath}`,
+				message: `${artifact.relativePath}: frontmatter is not valid YAML. Its top-level fields were read as Claude Code reads them; quote values that contain ": " to carry nested settings.`,
 			});
 		}
 		body = text.slice(frontmatter[0].length);

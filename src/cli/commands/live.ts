@@ -12,6 +12,9 @@
 // `live tunnel-config` reads, saves, or clears the user's own Cloudflare
 // tunnel (a fixed Remote Control address), the LIVE panel's "Use your own
 // domain" form.
+//
+// `live stable-link` reads or changes the one fixed Remote Control address
+// through runmaestro.ai, the LIVE panel's "Stable Link" row.
 
 import { readFileSync } from 'fs';
 import { withMaestroClient } from '../services/maestro-client';
@@ -26,6 +29,7 @@ import {
 	type LiveModeStatus,
 	type NamedTunnelSummary,
 } from '../../shared/liveMode';
+import { describeStableLinkBlocker, isStableLinkAction } from '../../shared/stableLink';
 
 export interface LiveOptions {
 	json?: boolean;
@@ -111,6 +115,11 @@ function printStatus(status: LiveModeStatus): void {
 	}
 	if (status.namedTunnel) {
 		console.log(`  Named tunnel: ${describeNamedTunnel(status.namedTunnel)}`);
+	}
+	if (status.stableLink) {
+		console.log(
+			`  Stable link: ${status.stableLink.url ?? 'on (turn the web interface on to see it)'}`
+		);
 	}
 	if (status.lastError) console.log(`  Last error: ${status.lastError}`);
 }
@@ -335,5 +344,81 @@ export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promis
 		reply,
 		json,
 		config ? 'Named tunnel saved' : 'Named tunnel removed; Remote Control uses a quick tunnel'
+	);
+}
+
+function printStableLink(reply: LiveCommandResult, json: boolean | undefined, headline?: string) {
+	const summary = reply.stableLink ?? null;
+	if (json) {
+		console.log(JSON.stringify({ success: true, stableLink: summary }));
+		return;
+	}
+	if (headline) console.log(formatSuccess(headline));
+	if (!summary) {
+		console.log(
+			'Stable link: off. Run `maestro-cli live stable-link on` to get one fixed address.'
+		);
+		return;
+	}
+	console.log(`Stable link: ${summary.url ?? 'on (turn the web interface on to see the link)'}`);
+	const blocker = describeStableLinkBlocker(summary.blocker);
+	if (blocker) console.log(`  ${blocker}`);
+	const last = summary.lastPublish;
+	if (last) {
+		console.log(
+			last.ok
+				? `  runmaestro.ai forwards to: ${last.origin ?? 'offline'}`
+				: `  Last update to runmaestro.ai failed: ${last.error ?? 'unknown error'}`
+		);
+	} else {
+		console.log('  runmaestro.ai is updated when the tunnel next connects.');
+	}
+	console.log('  Anyone with this link can control Maestro. Share it like a password.');
+}
+
+/**
+ * `maestro-cli live stable-link [on|off|rotate]` - one fixed Remote Control
+ * address through runmaestro.ai. No action reads the current state. Mirrors the
+ * LIVE panel's "Stable Link" toggle and its "New link" button.
+ */
+export async function liveStableLink(
+	action: string | undefined,
+	options: LiveOptions
+): Promise<void> {
+	const json = options.json;
+	let reply: LiveCommandResult;
+
+	if (action === undefined) {
+		try {
+			reply = await sendLiveCommand('stable-link-get');
+		} catch (error) {
+			failFromError(error, json);
+		}
+		if (!reply.success) failCommand(reply.error || 'Failed to read the stable link', json);
+		printStableLink(reply, json);
+		return;
+	}
+
+	const word = action.trim().toLowerCase();
+	if (!isStableLinkAction(word)) {
+		failCommand(`Expected "on", "off", or "rotate", got "${action}".`, json);
+	}
+	// Off and rotate wait for runmaestro.ai to forget the old link.
+	try {
+		reply = await sendLiveCommand('stable-link-set', REMOTE_CONTROL_TIMEOUT_MS, {
+			stableLinkAction: word,
+		});
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success) failCommand(reply.error || 'Failed to change the stable link', json);
+	printStableLink(
+		reply,
+		json,
+		word === 'off'
+			? 'Stable link is off; runmaestro.ai forgot it'
+			: word === 'rotate'
+				? 'New stable link made; the old one no longer works'
+				: 'Stable link is on'
 	);
 }

@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { generateUUID } from '../../uuid';
 import { encodeClaudeProjectPath } from '../../pathUtils';
 import { canonicalJson } from '../../canonicalJson';
+import { parseBase64DataUrl } from '../../dataUrl';
 import {
 	GROK_SUMMARY_MAX_BYTES,
 	GROK_TRANSCRIPT_MAX_BYTES,
@@ -144,10 +145,7 @@ export function projectConversation(
 						content.push({
 							type: 'tool_result',
 							tool_use_id: block.callId,
-							content:
-								typeof block.output === 'string' || Array.isArray(block.output)
-									? block.output
-									: canonicalJson(block.output),
+							content: claudeToolResultContent(block.output),
 							...(block.isError && { is_error: true }),
 						});
 					else {
@@ -450,6 +448,56 @@ export async function readGrokSessionSnapshot(
 	if (!same(first.summary, second.summary) || !same(first.transcript, second.transcript))
 		throw new TranslationSourceBusyError();
 	return { bytes: encodeGrokSessionSnapshot(first), sessionDir, transcriptPath };
+}
+
+/** The `tool_result` content blocks Claude accepts as they are. */
+const CLAUDE_TOOL_RESULT_BLOCKS = new Set(['document', 'search_result']);
+
+/**
+ * A foreign tool result as Claude's `tool_result.content`: a string, or `text` and base64 `image`
+ * blocks. Codex writes `input_text`, `output_text` and `input_image` parts, and the Claude API
+ * refuses those tags with a 400 on every later turn of the tab. Text parts become `text`, an inline
+ * image becomes a base64 `image`, and anything else is kept as its JSON text.
+ */
+export function claudeToolResultContent(output: unknown): string | Record<string, unknown>[] {
+	if (typeof output === 'string') return output;
+	if (output === undefined || output === null) return '';
+	if (!Array.isArray(output)) return canonicalJson(output);
+	return output.map((part): Record<string, unknown> => {
+		const value = (part ?? {}) as {
+			type?: unknown;
+			text?: unknown;
+			image_url?: unknown;
+			source?: { type?: unknown; media_type?: unknown; data?: unknown };
+		};
+		if (
+			typeof value.text === 'string' &&
+			(value.type === 'text' || value.type === 'input_text' || value.type === 'output_text')
+		)
+			return { type: 'text', text: value.text };
+		if (
+			value.type === 'image' &&
+			value.source?.type === 'base64' &&
+			typeof value.source.media_type === 'string' &&
+			typeof value.source.data === 'string'
+		)
+			return {
+				type: 'image',
+				source: { type: 'base64', media_type: value.source.media_type, data: value.source.data },
+			};
+		const dataUrl =
+			value.type === 'input_image' && typeof value.image_url === 'string'
+				? parseBase64DataUrl(value.image_url)
+				: null;
+		if (dataUrl)
+			return {
+				type: 'image',
+				source: { type: 'base64', media_type: dataUrl.mediaType, data: dataUrl.base64 },
+			};
+		if (typeof value.type === 'string' && CLAUDE_TOOL_RESULT_BLOCKS.has(value.type))
+			return part as Record<string, unknown>;
+		return { type: 'text', text: canonicalJson(part ?? null) };
+	});
 }
 
 const GROK_DATA_IMAGE_URL = /^data:image\/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]*={0,2}$/;

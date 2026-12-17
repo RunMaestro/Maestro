@@ -338,12 +338,12 @@ export function broadcastBridgeEvent(
 		return;
 	}
 	try {
-		const isLifecycle = channel === 'sessions:lifecycleSync';
+		const needsSanitize = channel === 'sessions:lifecycleSync' || channel === 'federation:event';
 		broadcastSink(
 			channel,
-			isLifecycle ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
+			needsSanitize ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
 			sparseArgs
-				? isLifecycle
+				? needsSanitize
 					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
 					: sparseArgs
 				: undefined,
@@ -382,7 +382,7 @@ export function isBridgeSessionOwner(clientId: string, sessionId: string): boole
  */
 export async function handleBridgeInvoke<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
 >(
 	client: TClient,
 	message: InvokeMessage,
@@ -402,6 +402,7 @@ export async function handleBridgeInvoke<
 		...FAKE_EVENT,
 		clientId: client.id,
 		cli: client.cli === true,
+		federationPeer: client.federationPeer === true,
 		// Host closure, never a bridge argument. Rechecked after native consent.
 		/**
 		 * Check that the bridge caller is still connected and authorized. Known run clients must
@@ -426,6 +427,21 @@ export async function handleBridgeInvoke<
 			requestId,
 			ok: false,
 			error: 'bridge.invoke requires a channel string',
+		});
+		return;
+	}
+
+	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
+	if (client.federationPeer === true && channel.startsWith('federation:')) {
+		logger.warn(
+			`Refused federation channel "${channel}" from federationPeer ${client.id}`,
+			LOG_CONTEXT
+		);
+		send(client, {
+			type: 'bridge.response',
+			requestId,
+			ok: false,
+			error: remoteDeniedChannelError(channel),
 		});
 		return;
 	}
@@ -681,10 +697,19 @@ export async function handleBridgeInvoke<
  */
 export async function handleBridgeSend<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
 >(client: TClient, message: SendMessage): Promise<void> {
 	const channel = message.channel;
 	if (typeof channel !== 'string' || !channel) return;
+
+	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
+	if (client.federationPeer === true && channel.startsWith('federation:')) {
+		logger.warn(
+			`Refused bridge.send federation channel "${channel}" from federationPeer ${client.id}`,
+			LOG_CONTEXT
+		);
+		return;
+	}
 
 	let args = Array.isArray(message.args) ? message.args.slice() : [];
 	if (Array.isArray(message.undefinedArgIndices)) {
@@ -728,6 +753,7 @@ export async function handleBridgeSend<
 			...FAKE_EVENT,
 			clientId: client.id,
 			cli: client.cli === true,
+			federationPeer: client.federationPeer === true,
 			isCallerActive: () => {
 				if (client.socket?.readyState !== 1 || client.isAuthorized?.() !== true) return false;
 				if (!hostCallerRuns.isRunClient(client)) return true;
@@ -868,4 +894,11 @@ export function isBridgeInvokeEvent(event: unknown): boolean {
 /** Whether the bridge admitted this caller with the CLI secret (including Federation peers). */
 export function isCliBridgeInvokeEvent(event: unknown): boolean {
 	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
+}
+
+/** Whether the bridge admitted this caller as a paired Federation peer (`?federationPeer=1`). */
+export function isFederationPeerBridgeInvokeEvent(event: unknown): boolean {
+	return (
+		isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true
+	);
 }

@@ -230,6 +230,74 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	it('coalesces capped heartbeats across concurrent ticks and gate recreation without extending approval TTL', async () => {
+		const opened = vi.fn();
+		const options = { policyService, now: () => clockMs, onEscalationOpened: opened };
+		const input = buildSampleParkInput({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			tier: 2,
+			guardKind: 'cost_cap',
+			event: createCueEvent('time.heartbeat', 'chain-worker', { interval_minutes: 0.5 }),
+			dispatchContext: { prompt: 'Poll source', guardKind: 'cost_cap' },
+		});
+		const gate = new CueEscalationGate(options);
+		const first = await gate.parkEscalation(input);
+		clockMs += 30_000;
+		const repeats = await Promise.all(
+			Array.from({ length: 15 }, () =>
+				new CueEscalationGate(options).parkEscalation({
+					...input,
+					event: createCueEvent('time.heartbeat', 'chain-worker', { interval_minutes: 0.5 }),
+				})
+			)
+		);
+		expect(
+			repeats.every((item) => item.escalation.escalationId === first.escalation.escalationId)
+		).toBe(true);
+		expect(repeats[0].escalation.expiresAt).toBe(first.escalation.expiresAt);
+		expect(opened).toHaveBeenCalledTimes(1);
+		expect(await gate.listPending()).toHaveLength(1);
+		clockMs = first.escalation.expiresAt;
+		const next = await gate.parkEscalation(input);
+		expect(next.escalation.escalationId).not.toBe(first.escalation.escalationId);
+		expect(opened).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		{ sessionId: 'another-agent' },
+		{ subscriptionName: 'another-subscription' },
+		{ pipelineName: 'another-pipeline' },
+		{ configHash: 'changed-config' },
+		{ subscriptionHash: 'changed-subscription' },
+		{ contentHash: 'changed-content' },
+		{ dispatchContext: { prompt: 'Changed work', guardKind: 'cost_cap' as const } },
+		{ event: createCueEvent('time.heartbeat', 'chain-worker', { interval_minutes: 2 }) },
+	])('keeps changed capped heartbeat work and policy bindings separate: %j', async (change) => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const input = buildSampleParkInput({
+			guardKind: 'cost_cap',
+			event: createCueEvent('time.heartbeat', 'chain-worker'),
+			dispatchContext: { prompt: 'Poll source', guardKind: 'cost_cap' },
+		});
+		const first = await gate.parkEscalation(input);
+		const second = await gate.parkEscalation({ ...input, ...change });
+		expect(second.escalation.escalationId).not.toBe(first.escalation.escalationId);
+		expect(await gate.listPending()).toHaveLength(2);
+	});
+
+	it('preserves separate approvals for distinct non-heartbeat events and other guards', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		for (const input of [
+			buildSampleParkInput({ guardKind: 'cost_cap' }),
+			buildSampleParkInput({ event: createCueEvent('time.heartbeat', 'chain-worker') }),
+		]) {
+			const first = await gate.parkEscalation(input);
+			const second = await gate.parkEscalation(input);
+			expect(second.escalation.escalationId).not.toBe(first.escalation.escalationId);
+		}
+		expect(await gate.listPending()).toHaveLength(4);
+	});
+
 	it('parks escalations durably without holding locks, emits IPC/log events, and completes 2-phase approval atomically', async () => {
 		const openedEvents: unknown[] = [];
 		const resolvedEvents: unknown[] = [];

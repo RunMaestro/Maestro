@@ -424,7 +424,7 @@ To access Maestro from outside your local network (e.g., on mobile data or from 
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required
-7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
+7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
 
 <Tip>
 The Remote tab automatically activates when the tunnel connects successfully.
@@ -439,7 +439,36 @@ By default, the LAN URL changes every time the server starts: new token, new ran
 - The token and the port stay the same across restarts and app updates.
 - If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
 - If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
-- The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep the remote URL too, use [your own domain](#a-fixed-remote-address-your-own-domain).
+- The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep one remote URL too, turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain).
+
+## A Stable Link (Free, No Account)
+
+The **Stable Link** gives this Maestro one remote address that survives restarts and updates, with no Cloudflare account and no domain. It is the easiest way to put Maestro on the Home Screen of an iPad or iPhone.
+
+How it works: each time the quick tunnel connects, Maestro tells runmaestro.ai its new `*.trycloudflare.com` address. Your link, `https://runmaestro.ai/r/<id>#<token>`, opens a small page there that looks up the current address and forwards you to it. When Maestro is off, the page says so and waits for it to come back.
+
+1. Turn on **LIVE**, **Persistent Web Link**, and **Remote Control**.
+2. In the LIVE panel, turn on **Stable Link**. The **Remote** QR code and the copy button now give the stable link.
+3. On the iPad or iPhone, scan the QR code (or open the link in Safari), then tap **Share** → **Add to Home Screen**. Add it from the runmaestro.ai page, not from the Maestro page it forwards to: the icon must point at the stable link.
+
+**New link** in the LIVE panel replaces the link: the old one stops working at once. Turning **Stable Link** off makes runmaestro.ai forget the link.
+
+From a terminal:
+
+```bash
+maestro-cli live stable-link on       # turn it on and print the link
+maestro-cli live stable-link          # show it, and where runmaestro.ai forwards
+maestro-cli live stable-link rotate   # new link; the old one stops working
+maestro-cli live stable-link off      # runmaestro.ai forgets it
+```
+
+<Note>
+runmaestro.ai stores only the tunnel address, a hash of a write key that only this computer holds, and the time of the last update. The access token travels after the `#` in the link, and browsers never send that part to a server, so runmaestro.ai never sees it. The link and its write key stay on this computer: a shared Storage Location does not copy them, so each computer gets its own link.
+</Note>
+
+<Warning>
+Anyone who has the whole link can control your agents. Share it like a password. To cut off someone who has it, click **New link** and turn **Persistent Web Link** off and on again, which also gives the web interface a new token.
+</Warning>
 
 ## A Fixed Remote Address (Your Own Domain)
 
