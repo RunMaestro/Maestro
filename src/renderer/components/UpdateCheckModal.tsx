@@ -335,14 +335,24 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		}
 	};
 
+	const requireDownloadedVersion = (): string | null => {
+		const version =
+			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
+		if (!version) {
+			setDownloadError('Downloaded update version is unknown. Refresh and try again.');
+			return null;
+		}
+		return version;
+	};
+
 	const handleInstallUpdate = async () => {
 		if (!isLifecycleOwner) return;
 		if (isAppActive || hasActiveShellCommands()) {
 			setShowBusyWarning(true);
 			return;
 		}
-		const expectedVersion =
-			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
+		const expectedVersion = requireDownloadedVersion();
+		if (!expectedVersion) return;
 		cancelRestart();
 		const result = await performDeferredRestart(
 			'update',
@@ -357,8 +367,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
-		const expectedVersion =
-			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
+		const expectedVersion = requireDownloadedVersion();
+		if (!expectedVersion) return;
 		cancelRestart();
 		const allowAutoRunResume = activeDownloadKind !== 'rollback';
 		const resumeSessionIds = allowAutoRunResume ? resumableAutoRunIds : [];

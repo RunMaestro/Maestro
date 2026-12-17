@@ -1047,4 +1047,52 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
 		});
 	});
+
+	it('refuses handleInstallUpdate and handleRestartNow when downloaded status has no version', async () => {
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: {} });
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		// 1. Plain Restart to Update (handleInstallUpdate)
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(
+				screen.getByText('Downloaded update version is unknown. Refresh and try again.')
+			).toBeInTheDocument();
+		});
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+
+		// 2. Busy warning Restart Now Anyway (handleRestartNow)
+		act(() => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-busy', state: 'busy' })],
+			});
+		});
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart Now Anyway')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart Now Anyway'));
+		await waitFor(() => {
+			expect(
+				screen.getByText('Downloaded update version is unknown. Refresh and try again.')
+			).toBeInTheDocument();
+		});
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
 });
