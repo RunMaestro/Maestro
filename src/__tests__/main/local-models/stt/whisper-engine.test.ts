@@ -36,6 +36,7 @@ vi.mock('../../../../main/local-models/model-store', () => ({
 }));
 
 import { resolveInstalledSpeechToTextModel } from '../../../../main/local-models/stt/engines';
+import { ONNX_SESSION_OPTIONS } from '../../../../main/local-models/runtime/onnx-types';
 
 import {
 	WhisperEngine,
@@ -554,6 +555,7 @@ describe('WhisperEngine', () => {
 		await engineFor([' hello']).load(fake.module);
 		for (const call of create.mock.calls)
 			expect(call[1]).toEqual({
+				...ONNX_SESSION_OPTIONS,
 				intraOpNumThreads: 2,
 				interOpNumThreads: 1,
 				executionMode: 'sequential',

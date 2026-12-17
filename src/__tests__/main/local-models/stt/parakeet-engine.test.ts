@@ -22,11 +22,12 @@ import {
 	detokenizeParakeet,
 	parseParakeetVocab,
 } from '../../../../main/local-models/stt/parakeet/engine';
-import type {
-	OnnxModule,
-	OnnxSession,
-	OnnxTensor,
-	OnnxTensorData,
+import {
+	ONNX_SESSION_OPTIONS,
+	type OnnxModule,
+	type OnnxSession,
+	type OnnxTensor,
+	type OnnxTensorData,
 } from '../../../../main/local-models/runtime/onnx-types';
 
 class FakeTensor implements OnnxTensor {
@@ -167,6 +168,7 @@ describe('ParakeetEngine', () => {
 		expect(create).toHaveBeenCalledTimes(3);
 		for (const call of create.mock.calls)
 			expect(call[1]).toEqual({
+				...ONNX_SESSION_OPTIONS,
 				intraOpNumThreads: 2,
 				interOpNumThreads: 1,
 				executionMode: 'sequential',
