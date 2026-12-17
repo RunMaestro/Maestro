@@ -179,7 +179,7 @@ export async function evaluateAutoUpdateRestart(
 export type DeferredRestartResult =
 	| { ok: true }
 	| { ok: false; stage: 'cancelled' }
-	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision }
+	| { ok: false; stage: 'busy'; decision: AutoUpdateRestartDecision; reason?: string }
 	| { ok: false; stage: 'draft'; message: string }
 	| { ok: false; stage: 'save'; error: unknown }
 	| { ok: false; stage: 'flush'; error: unknown }
@@ -619,6 +619,7 @@ async function performDeferredRestartExclusive(
 					ok: false,
 					stage: 'busy',
 					decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+					...(installResult.error && { reason: installResult.error }),
 				};
 			}
 			logger.warn(`${LOG_CONTEXT} Update install refused`, undefined, {
@@ -648,6 +649,7 @@ async function performDeferredRestartExclusive(
 				ok: false,
 				stage: 'busy',
 				decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+				...(result.error && { reason: result.error }),
 			};
 		}
 		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });

@@ -923,4 +923,22 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			).toBeInTheDocument();
 		});
 	});
+
+	it('shows main busy refusal reason as download error instead of agent busy warning', async () => {
+		(window.maestro.updates.install as any).mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			error: 'Downloaded update changed before installation.',
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+
+		await waitFor(() => {
+			expect(
+				screen.getByText('Downloaded update changed before installation.')
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Maestro is busy')).not.toBeInTheDocument();
+	});
 });
