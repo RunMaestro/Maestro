@@ -16,10 +16,12 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 interface CommandInfo {
 	path: string;
+	options?: Array<{ flags: string; description: string }>;
 	subcommands: CommandInfo[];
 }
 
 let registered: Set<string>;
+let tree: CommandInfo[];
 
 function collectPaths(nodes: CommandInfo[], out: Set<string>): void {
 	for (const node of nodes) {
@@ -41,8 +43,9 @@ beforeAll(async () => {
 		process.argv = argv;
 		log.mockRestore();
 	}
+	tree = JSON.parse(lines.join('\n')) as CommandInfo[];
 	registered = new Set();
-	collectPaths(JSON.parse(lines.join('\n')) as CommandInfo[], registered);
+	collectPaths(tree, registered);
 }, 60_000);
 
 describe('maestro-cli command tree', () => {
@@ -51,6 +54,71 @@ describe('maestro-cli command tree', () => {
 		expect(registered).toContain('maestro-cli host start');
 		expect(registered).toContain('maestro-cli host status');
 		expect(registered).toContain('maestro-cli host stop');
+	});
+
+	// Agents run the commands the prompts give them as written, so every
+	// `maestro-cli ...` in a prompt's code must name a registered command and only
+	// options that command takes. Prose ("a maestro-cli install") is not checked.
+	it('names only registered commands and options in the prompts', () => {
+		const nodes = new Map<string, CommandInfo>();
+		const index = (list: CommandInfo[]) => {
+			for (const node of list) {
+				nodes.set(node.path, node);
+				index(node.subcommands);
+			}
+		};
+		index(tree);
+		const optionNames = (node: CommandInfo) =>
+			new Set(
+				(node.options ?? []).flatMap(({ flags }) =>
+					flags.split(/[\s,]+/).filter((f) => /^-/.test(f))
+				)
+			);
+
+		const promptsDir = path.join(__dirname, '../../prompts');
+		const files = (fs.readdirSync(promptsDir, { recursive: true }) as string[]).filter((file) =>
+			file.endsWith('.md')
+		);
+		expect(files.length).toBeGreaterThan(0);
+
+		const problems: string[] = [];
+		let checked = 0;
+		for (const file of files) {
+			const lines = fs.readFileSync(path.join(promptsDir, file), 'utf8').split(/\r?\n/);
+			let inFence = false;
+			lines.forEach((line, i) => {
+				if (/^\s*```/.test(line)) {
+					inFence = !inFence;
+					return;
+				}
+				const code = inFence ? [line] : [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+				for (const span of code) {
+					for (const [, rest] of span.matchAll(/maestro-cli ([a-z][^|]*)/g)) {
+						checked++;
+						const words = rest.trim().split(/\s+/);
+						let command = 'maestro-cli';
+						let used = 0;
+						while (used < words.length && nodes.has(`${command} ${words[used]}`)) {
+							command = `${command} ${words[used++]}`;
+						}
+						const where = `${file}:${i + 1}`;
+						if (command === 'maestro-cli') {
+							problems.push(`${where}: no command "maestro-cli ${words[0]}"`);
+							continue;
+						}
+						const known = optionNames(nodes.get(command)!);
+						for (const word of words.slice(used)) {
+							const flag = word.replace(/^["'(]+|["',;:.)]+$/g, '').split('=')[0];
+							if (/^--?[A-Za-z]/.test(flag) && !known.has(flag) && flag !== '--help') {
+								problems.push(`${where}: "${command}" has no option ${flag}`);
+							}
+						}
+					}
+				}
+			});
+		}
+		expect(checked).toBeGreaterThan(50);
+		expect(problems).toEqual([]);
 	});
 
 	it('registers every command docs/cli-reference.md documents', () => {
