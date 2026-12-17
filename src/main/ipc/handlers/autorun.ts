@@ -49,6 +49,20 @@ const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions
 });
 
 /**
+ * A watched document's path relative to its Auto Run folder, with forward
+ * slashes on every platform. The renderer compares it against the
+ * `autorun:listDocs` entries, which always use forward slashes; a Windows
+ * separator made every nested document look unlisted (#2346).
+ */
+export function autoRunWatchName(
+	folderPath: string,
+	filePath: string,
+	pathApi: Pick<typeof path, 'relative' | 'sep'> = path
+): string {
+	return pathApi.relative(folderPath, filePath).split(pathApi.sep).join('/');
+}
+
+/**
  * Dependencies required for Auto Run handler registration.
  */
 export interface AutorunHandlerDependencies {}
@@ -544,7 +558,9 @@ export function registerAutorunHandlers(
 	ipcMain.handle(
 		'autorun:readDoc',
 		createIpcHandler(
-			handlerOpts('readDoc'),
+			// Reads are hot (a full Auto Run pass reads every document in the folder)
+			// and log at debug only, so they cannot drown the 10k-entry log buffer.
+			handlerOpts('readDoc', false),
 			async (folderPath: string, filename: string, sshRemoteId?: string) => {
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
@@ -570,7 +586,7 @@ export function registerAutorunHandlers(
 						throw new Error(result.error || 'Failed to read remote file');
 					}
 
-					logger.info(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+					logger.debug(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 					return { content: result.data };
 				}
 
@@ -593,7 +609,7 @@ export function registerAutorunHandlers(
 				// Read the file
 				const content = await fs.readFile(filePath, 'utf-8');
 
-				logger.info(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+				logger.debug(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 				return { content };
 			}
 		)
@@ -1131,7 +1147,7 @@ export function registerAutorunHandlers(
 						return;
 					}
 
-					const filename = path.relative(folderPath, filePath);
+					const filename = autoRunWatchName(folderPath, filePath);
 					const existing = autoRunWatchPending.get(folderPath);
 					if (existing) {
 						clearTimeout(existing.timer);
