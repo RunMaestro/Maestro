@@ -159,12 +159,11 @@ describe('createInteractiveReplayController', () => {
 			// The usage sample is fire-and-forget: it must NOT gate the replay spawn,
 			// because sampleUsage runs `maestro-p --status` (~30s) and awaiting it
 			// stalled the user's re-sent prompt long after the mode-switch banner.
-			// So update/emit/spawn run synchronously first; 'sample' settles last.
+			// A sample that never settles proves the spawn does not wait for it.
 			const callOrder: string[] = [];
+			const sampleUsage = vi.fn(() => new Promise<void>(() => {}));
 			const h = buildHarness({
-				sampleUsage: vi.fn(async () => {
-					callOrder.push('sample');
-				}),
+				sampleUsage,
 				updateSessionInteractive: vi.fn(() => {
 					callOrder.push('update');
 				}),
@@ -180,7 +179,26 @@ describe('createInteractiveReplayController', () => {
 			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
 			await flushMicrotasks();
 
-			expect(callOrder).toEqual(['update', 'emit', 'spawn', 'sample']);
+			expect(sampleUsage).toHaveBeenCalledTimes(1);
+			expect(callOrder).toEqual(['update', 'emit', 'spawn']);
+		});
+
+		it('awaits an async buildApiSpawnConfig before spawning', async () => {
+			const h = buildHarness();
+			h.controller.registerInteractiveReplay(
+				's1',
+				buildContext({
+					buildApiSpawnConfig: async ({ prompt }) => ({ sessionId: 's1', prompt }),
+				})
+			);
+
+			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
+			await flushMicrotasks();
+
+			expect(h.spawnReplay).toHaveBeenCalledWith(
+				's1',
+				expect.objectContaining({ sessionId: 's1' })
+			);
 		});
 
 		it('clears the registered context after the replay completes', async () => {

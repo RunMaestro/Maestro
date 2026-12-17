@@ -1105,7 +1105,7 @@ export async function handleProcessSpawn(
 		deps.interactiveReplayController.registerInteractiveReplay(config.sessionId, {
 			configDirKey: resolvedConfigDirKey,
 			prompt: replayPrompt,
-			buildApiSpawnConfig: ({ prompt }): ProcessSpawnConfig | null => {
+			buildApiSpawnConfig: async ({ prompt }): Promise<ProcessSpawnConfig | null> => {
 				// Pull the freshest agentSessionId for this session/tab off the
 				// sessions store - maestro-p's session-id watcher may have stamped
 				// one between spawn and exit.
@@ -1133,7 +1133,7 @@ export async function handleProcessSpawn(
 				// turn re-sends it (see helper for the full thinking-block 400
 				// rationale). Best-effort: a failure must not abort the replay.
 				if (freshAgentSessionId) {
-					sanitizeClaudeTranscriptBeforeApiResume({
+					await sanitizeClaudeTranscriptBeforeApiResume({
 						configDirKey: resolvedConfigDirKey,
 						cwd: originalConfig.cwd,
 						agentSessionId: freshAgentSessionId,
