@@ -31,21 +31,10 @@ import { selectHasAnyActiveBatch, useBatchStore } from '../stores/batchStore';
 import { useRestartPendingStore, type DownloadKind } from '../stores/restartPendingStore';
 import { useIsLifecycleOwner } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
-import {
-	getTrackedAutoRunId,
-	saveAutoRunsForRestart,
-	selectResumableAutoRunIds,
-} from '../services/autoRunRestartResume';
-import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
 import { hasActiveShellCommands } from '../services/shellCommand';
-import {
-	performDeferredRestart,
-	runExclusiveRestartAttempt,
-	saveActiveFeedbackDraftForRestart,
-	type DeferredRestartResult,
-} from '../services/autoUpdate';
+import { performDeferredRestart, type DeferredRestartResult } from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
-import { generateId } from '../utils/ids';
 import { formatSize } from '../../shared/formatters';
 import {
 	normalizeReleaseTag,
@@ -362,134 +351,25 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		if (!isLifecycleOwner) return;
 		const expectedVersion =
 			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
-		if (onlyResumableWork) {
-			cancelRestart();
+		cancelRestart();
+		const allowAutoRunResume = activeDownloadKind !== 'rollback';
+		const resumeSessionIds = allowAutoRunResume ? resumableAutoRunIds : [];
+		if (resumeSessionIds.length > 0) {
 			setSavingAutoRuns(true);
-			const result = await performDeferredRestart(
-				'update',
-				{
-					action: 'restart',
-					resumeSessionIds: resumableAutoRunIds,
-				},
-				{
-					allowAutoRunResume: activeDownloadKind !== 'rollback',
-					expectedVersion,
-				}
-			);
-			handleRestartResult(result);
-			return;
 		}
-		const runningBatchRunsAtClick = new Map(
-			Object.entries(useBatchStore.getState().batchRunStates)
-				.filter(([, s]) => s.isRunning)
-				.map(([id]) => [id, getTrackedAutoRunId(id)])
+		const result = await performDeferredRestart(
+			'update',
+			{
+				action: 'restart',
+				resumeSessionIds,
+			},
+			{
+				allowAutoRunResume,
+				expectedVersion,
+				force: !onlyResumableWork,
+			}
 		);
-		const attempt = await runExclusiveRestartAttempt(async () => {
-			const draftResult = await saveActiveFeedbackDraftForRestart();
-			if (!draftResult.ok) {
-				notifyToast({
-					type: 'error',
-					title: 'Restart Canceled',
-					message: draftResult.message,
-					dismissible: true,
-				});
-				return;
-			}
-			let attemptId: string | undefined;
-			cancelRestart();
-			if (resumableCount > 0) {
-				attemptId = generateId();
-				setSavingAutoRuns(true);
-				try {
-					await saveAutoRunsForRestart('update', { attemptId, committed: true });
-				} catch (error) {
-					// Restarting now would drop the runs the user was told would resume.
-					setSavingAutoRuns(false);
-					notifyToast({
-						type: 'error',
-						title: 'Restart Canceled',
-						message: `Could not save Auto Run progress: ${ipcErrorMessage(error)}`,
-						dismissible: true,
-					});
-					return;
-				}
-			}
-			// Re-check draft edits, changed Auto Runs (started, finished, or replaced
-			// on the same session), and (for the resumable-only path) newly started
-			// interactive agent turns before handing off to the installer.
-			const draftChanged = useFeedbackDraftStore.getState().draftRevision !== draftResult.revision;
-			const runningIds = new Set(runningBatchRunsAtClick.keys());
-			const newInteractiveTurn =
-				onlyResumableWork &&
-				(useSessionStore
-					.getState()
-					.sessions.some((s) => s.state === 'busy' && !runningIds.has(s.id)) ||
-					hasActiveShellCommands());
-			const currentBatchStates = useBatchStore.getState().batchRunStates;
-			const autoRunChanged =
-				Object.entries(currentBatchStates).some(
-					([id, s]) =>
-						s.isRunning &&
-						(!runningBatchRunsAtClick.has(id) ||
-							getTrackedAutoRunId(id) !== runningBatchRunsAtClick.get(id))
-				) ||
-				Array.from(runningBatchRunsAtClick.keys()).some((id) => !currentBatchStates[id]?.isRunning);
-			if (draftChanged || newInteractiveTurn || autoRunChanged) {
-				setSavingAutoRuns(false);
-				if (attemptId) {
-					try {
-						await window.maestro.autorun.discardRestartResume?.(attemptId);
-					} catch (error) {
-						notifyToast({
-							type: 'error',
-							title: 'Restart Canceled',
-							message: `The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`,
-							dismissible: true,
-						});
-					}
-				}
-				if (draftChanged) {
-					notifyToast({
-						type: 'info',
-						title: 'Restart Canceled',
-						message: 'Your Feedback draft changed while preparing to restart. Try again.',
-						dismissible: true,
-					});
-				} else {
-					setShowBusyWarning(true);
-				}
-				return;
-			}
-			setShowBusyWarning(false);
-			const installOptions = {
-				...(attemptId && { attemptId }),
-				...(expectedVersion && { expectedVersion }),
-			};
-			const installResult = await window.maestro.updates.install(
-				Object.keys(installOptions).length > 0 ? installOptions : undefined
-			);
-			if (installResult && installResult.accepted === false) {
-				setSavingAutoRuns(false);
-				let message = installResult.error ?? 'Could not install update.';
-				if (attemptId) {
-					try {
-						await window.maestro.autorun.discardRestartResume?.(attemptId);
-					} catch (error) {
-						// Already committed, so they would resume on the next launch.
-						message += ` The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(error)}`;
-					}
-				}
-				setDownloadError(message);
-			}
-		});
-		if (!attempt.acquired) {
-			notifyToast({
-				type: 'error',
-				title: 'Restart Already In Progress',
-				message: 'Another restart attempt is already running. Wait a moment and try again.',
-				dismissible: true,
-			});
-		}
+		handleRestartResult(result);
 	};
 
 	const handleRestartWhenIdle = () => {

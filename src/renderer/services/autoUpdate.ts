@@ -196,6 +196,8 @@ export interface DeferredRestartOptions {
 	allowAutoRunResume?: boolean;
 	/** Downloaded update version approved by the watcher (for `mode === 'update'`). */
 	expectedVersion?: string;
+	/** Skip idle/busy checks (for explicit force restarts) while still saving drafts and checkpoints. */
+	force?: boolean;
 	/** Override for idle re-evaluation right before commit (for tests). */
 	reEvaluate?: () => Promise<AutoUpdateRestartDecision>;
 }
@@ -424,28 +426,34 @@ async function performDeferredRestartExclusive(
 		return { ok: false, stage: 'cancelled' };
 	}
 
-	// Re-evaluate idle state for BOTH update and relaunch after async saves/flushes.
-	const reEvaluate =
-		options?.reEvaluate ??
-		(() =>
-			evaluateAutoUpdateRestart(undefined, {
-				allowAutoRunResume: options?.allowAutoRunResume,
-			}));
-	const latestDecision = await reEvaluate();
-	if (options?.isCancelled?.()) {
-		disarmQuitSave();
-		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		return { ok: false, stage: 'cancelled' };
-	}
-	if (!decisionMatchesSavedRuns(latestDecision, savedRuns)) {
-		disarmQuitSave();
-		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		logger.info(`${LOG_CONTEXT} New work started during save; returning to waiting`, undefined, {
-			latestDecision,
-		});
-		return { ok: false, stage: 'busy', decision: latestDecision };
+	const force = options?.force === true;
+
+	// Re-evaluate idle state for BOTH update and relaunch after async saves/flushes
+	// unless this is an explicit force restart from the dialog.
+	let latestDecision: AutoUpdateRestartDecision = decision;
+	if (!force) {
+		const reEvaluate =
+			options?.reEvaluate ??
+			(() =>
+				evaluateAutoUpdateRestart(undefined, {
+					allowAutoRunResume: options?.allowAutoRunResume,
+				}));
+		latestDecision = await reEvaluate();
+		if (options?.isCancelled?.()) {
+			disarmQuitSave();
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			return { ok: false, stage: 'cancelled' };
+		}
+		if (!decisionMatchesSavedRuns(latestDecision, savedRuns)) {
+			disarmQuitSave();
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			logger.info(`${LOG_CONTEXT} New work started during save; returning to waiting`, undefined, {
+				latestDecision,
+			});
+			return { ok: false, stage: 'busy', decision: latestDecision };
+		}
 	}
 
 	// Reconcile and commit this attempt's checkpoints: any run that finished during
@@ -502,7 +510,7 @@ async function performDeferredRestartExclusive(
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
-	if ((await isCueRunActive()) || (await hasActiveTerminalWork())) {
+	if (!force && ((await isCueRunActive()) || (await hasActiveTerminalWork()))) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
@@ -527,27 +535,36 @@ async function performDeferredRestartExclusive(
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		logger.info(`${LOG_CONTEXT} Feedback draft edited during preparation; returning to waiting`);
+		if (force) {
+			return {
+				ok: false,
+				stage: 'draft',
+				message: 'Your Feedback draft changed while preparing to restart. Try again.',
+			};
+		}
 		return {
 			ok: false,
 			stage: 'busy',
 			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
 		};
 	}
-	const syncDecision = decideAutoUpdateRestart(
-		buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })
-	);
-	if (!decisionEqualsCommittedRuns(syncDecision, committedRuns)) {
-		disarmQuitSave();
-		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		logger.info(
-			`${LOG_CONTEXT} Active runs changed during commit; returning to waiting`,
-			undefined,
-			{
-				syncDecision,
-			}
+	if (!force) {
+		const syncDecision = decideAutoUpdateRestart(
+			buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })
 		);
-		return { ok: false, stage: 'busy', decision: syncDecision };
+		if (!decisionEqualsCommittedRuns(syncDecision, committedRuns)) {
+			disarmQuitSave();
+			const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+			if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+			logger.info(
+				`${LOG_CONTEXT} Active runs changed during commit; returning to waiting`,
+				undefined,
+				{
+					syncDecision,
+				}
+			);
+			return { ok: false, stage: 'busy', decision: syncDecision };
+		}
 	}
 
 	if (mode === 'update') {
@@ -557,7 +574,7 @@ async function performDeferredRestartExclusive(
 		// Point of no return: updates.install() quits and installs the update.
 		options?.onCommit?.();
 		const installResult = await window.maestro.updates.install({
-			requireCueIdle: true,
+			requireCueIdle: !force,
 			attemptId,
 			...(options?.expectedVersion && { expectedVersion: options.expectedVersion }),
 		});

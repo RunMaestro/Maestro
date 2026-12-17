@@ -489,7 +489,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Restart Canceled');
 	});
 
-	it('returns to busy warning if an Auto Run starts during Restart Now Anyway draft save', async () => {
+	it('proceeds with force install (requireCueIdle: false) when clicking Restart Now Anyway', async () => {
 		// Busy agent only (no Auto Runs running at click time).
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'agent-busy', state: 'busy' })],
@@ -514,16 +514,17 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		fireEvent.click(screen.getByText('Restart Now Anyway'));
 		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
 
-		// A new Auto Run starts while the Feedback draft save is still pending.
 		act(() => {
-			startResumableRun();
 			resolveDraft('d1');
 		});
 
 		await waitFor(() => {
-			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+			expect(window.maestro.updates.install).toHaveBeenCalledWith({
+				requireCueIdle: false,
+				attemptId: expect.any(String),
+				expectedVersion: '1.1.0',
+			});
 		});
-		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
 
 	it('toasts when discarding committed checkpoints fails on the dialog cancel path', async () => {
