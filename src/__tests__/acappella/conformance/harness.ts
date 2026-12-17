@@ -670,11 +670,20 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 		return socket;
 	}
 
-	async function advance(ms = 0): Promise<void> {
-		await vi.advanceTimersByTimeAsync(ms);
+	async function flushTurns(): Promise<void> {
 		// A couple of extra turns for the promise chains the client runs between
 		// `authenticated` and its first offer.
 		for (let i = 0; i < 8; i += 1) await Promise.resolve();
+	}
+
+	async function advance(ms = 0): Promise<void> {
+		await vi.advanceTimersByTimeAsync(ms);
+		await flushTurns();
+		// The device file is real disk I/O, which no fake clock or microtask turn
+		// reaches. `owner-pair` answers only once its new device is on disk, so a
+		// pump that skipped the write left the web interface registering forever.
+		await transport.pairing.whenPersisted();
+		await flushTurns();
 	}
 
 	async function connectClient(
