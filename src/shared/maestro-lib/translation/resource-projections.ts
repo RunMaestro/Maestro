@@ -173,6 +173,19 @@ export async function planResourceProjections(
 			file = paths.join(destination.projectRoot, artifact.relativePath);
 			format = 'markdown';
 		} else if (artifact.kind === 'instruction' && artifact.scope === 'project') {
+			const nativeName = destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md';
+			// Repositories can author a separate entry point for each provider. Only alias a
+			// foreign entry point when the selected resources have no native one of their own.
+			if (
+				artifact.relativePath !== nativeName &&
+				resources.some(
+					(resource) =>
+						resource.kind === 'instruction' &&
+						resource.scope === 'project' &&
+						resource.relativePath === nativeName
+				)
+			)
+				continue;
 			file = paths.join(
 				destination.projectRoot,
 				destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md'

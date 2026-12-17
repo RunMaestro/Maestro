@@ -7,8 +7,8 @@ import type {
 
 /** Renderer-safe declarations shared by the native adapters and provider picker. */
 export const TRANSLATION_PROVIDER_VERSIONS = {
-	'claude-code': { minVersion: '2.1.296', testedVersions: ['2.1.296', '2.1.302'] },
-	codex: { minVersion: '0.162.1', testedVersions: ['0.162.1', '0.163.0'] },
+	'claude-code': { minVersion: '2.1.296', testedVersions: ['2.1.296', '2.1.302', '2.1.351'] },
+	codex: { minVersion: '0.162.1', testedVersions: ['0.162.1', '0.163.0', '0.178.0'] },
 	/** Schema pinned at public source 2bdd1d6: an unqualified version has no mapping. */
 	grok: { minVersion: '1.0.70', testedVersions: ['1.0.70'], exactVersionsOnly: true },
 } as const satisfies Record<string, TranslationVersionSupport>;

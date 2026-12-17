@@ -258,6 +258,7 @@ describe('destination native projections', () => {
 		['claude-code', '2.1.295', 'block'],
 		['claude-code', '2.1.296', undefined],
 		['claude-code', '2.1.302', undefined],
+		['claude-code', '2.1.351', undefined],
 		['claude-code', '2.1.297', 'warning'],
 		['claude-code', '2.1.301', 'warning'],
 		['claude-code', '3.0.0', 'warning'],
@@ -267,6 +268,7 @@ describe('destination native projections', () => {
 		['codex', '0.162.1', undefined],
 		['codex', '0.162.2', 'warning'],
 		['codex', '0.163.0', undefined],
+		['codex', '0.178.0', undefined],
 		['codex', 'garbage', 'block'],
 	] as const)('checks %s %s as source and destination', (provider, version, severity) => {
 		const registry = createTranslationRegistry();

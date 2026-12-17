@@ -220,6 +220,22 @@ describe('acceptance native context window', () => {
 				bytes
 			);
 			expect(() => assertAcceptanceContextWindow(conversation, readback)).not.toThrow();
+			if (provider === 'codex') {
+				const persisted = structuredClone(readback);
+				for (const record of persisted.records) {
+					const native = record.native as { payload: Record<string, unknown> };
+					native.payload.id = `provider-${record.nativeId}`;
+					native.payload.internal_chat_message_metadata_passthrough = { bookkeeping: true };
+				}
+				expect(() => assertAcceptanceContextWindow(conversation, persisted)).not.toThrow();
+				const changed = structuredClone(persisted);
+				(changed.records[0].native as { payload: Record<string, unknown> }).payload.content = [
+					{ type: 'input_text', text: 'Changed source content' },
+				];
+				expect(() => assertAcceptanceContextWindow(conversation, changed)).toThrow(
+					'Destination did not retain'
+				);
+			}
 			expect(readback.records[0].blocks).toContainEqual({
 				kind: 'text',
 				text: 'Latest provider summary: archived lookup resolved to alpha.',

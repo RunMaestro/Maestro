@@ -795,8 +795,8 @@ Status (2026-10-17): the registered directions **Claude Code 2.1.296 -> Codex 0.
 
 | Provider    | Minimum version (`minVersion`) | Tested versions (`testedVersions`) |
 | ----------- | ------------------------------ | ---------------------------------- |
-| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`               |
-| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`               |
+| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`, `2.1.351`    |
+| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`, `0.178.0`    |
 
 Unparseable versions and versions below the minimum block with `unknown-version`; providers without an adapter also block. Valid semver versions at or above the minimum are eligible for preflight. Any version absent from `testedVersions` adds an `untested-version` warning naming the installed and tested versions, and keeps the plan unverified even if the direction is certified for its tested versions. Native record/schema checks still block malformed or unsupported content.
 

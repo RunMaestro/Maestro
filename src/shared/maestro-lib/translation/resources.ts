@@ -409,10 +409,10 @@ export async function collectTranslationResources(
 	const instructions = artifacts.filter((a) => a.kind === 'instruction' && a.scope === 'project');
 	if (instructions.length > 1 && new Set(instructions.map((a) => a.sha256)).size > 1)
 		limitations.push({
-			code: 'instruction-conflict',
-			severity: 'block',
+			code: 'provider-specific-instructions',
+			severity: 'info',
 			message:
-				'CLAUDE.md and AGENTS.md contain distinct instructions. Resolve their intended precedence before migration; neither file is overwritten.',
+				'CLAUDE.md and AGENTS.md contain distinct project entry points. Both are preserved; the destination provider uses its native entry point.',
 		});
 	return { artifacts, limitations };
 }

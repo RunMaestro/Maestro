@@ -19,6 +19,44 @@ import { planResourceProjections } from '../../../shared/maestro-lib/translation
 import { canonicalJson } from '../../../shared/canonicalJson';
 
 describe('project resource translation', () => {
+	it.each(['codex', 'claude-code', 'grok'] as const)(
+		'preserves distinct project entry points when translating to %s',
+		async (provider) => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-entry-points-'));
+			try {
+				const bodies = {
+					'AGENTS.md': 'Read CLAUDE.md for detailed project guidance.',
+					'CLAUDE.md': 'Detailed project guidance for this repository.',
+				};
+				for (const [name, body] of Object.entries(bodies))
+					await fs.writeFile(path.join(root, name), body);
+				const identity = { provider, version: '2.1.296', accountRoot: root, projectRoot: root };
+				const collected = await collectTranslationResources(identity, {
+					projectKnowledge: true,
+					selectedUserResources: [],
+				});
+				expect(collected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+				for (const install of [false, true]) {
+					const projected = await planResourceProjections(
+						collected.artifacts,
+						identity,
+						undefined,
+						install
+					);
+					expect(projected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+					expect(projected.projections).toEqual([]);
+				}
+				for (const [name, body] of Object.entries(bodies)) {
+					expect(await fs.readFile(path.join(root, name), 'utf8')).toBe(body);
+					expect(collected.artifacts.find((a) => a.relativePath === name)?.bytesBase64).toBe(
+						Buffer.from(body).toString('base64')
+					);
+				}
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it.each([
 		'outside',
 		'legacy',
