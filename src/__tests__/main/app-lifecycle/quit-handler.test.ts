@@ -1692,5 +1692,41 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(mockQuit).toHaveBeenCalledTimes(1);
 			vi.useRealTimers();
 		});
+
+		it('does not force-quit when a restart-prep save times out before restartPrepPending', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+
+			vi.advanceTimersByTime(Math.max(QUIT_SAVE_TIMEOUT_MS, RESTART_PREP_TIMEOUT_MS) + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			// Pending state was cleared so a subsequent quit prompts normally.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
+
+		it('replays a queued quit when a restart-prep save times out before restartPrepPending', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(RESTART_PREP_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
 	});
 });

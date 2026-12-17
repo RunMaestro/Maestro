@@ -647,10 +647,17 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				state.isSavingForQuit = true;
 				state.saveOwnerWebContentsId = event?.sender?.id ?? null;
 				state.saveIsRestartPrep = options?.restartPrep === true;
-				armConfirmationTimeout(
-					QUIT_SAVE_TIMEOUT_MS,
-					'Quit save timed out - renderer did not confirm, forcing quit'
-				);
+				if (state.saveIsRestartPrep) {
+					armRestartPrepTimeout(
+						RESTART_PREP_TIMEOUT_MS,
+						'Restart preparation timed out - disarming save state without quitting'
+					);
+				} else {
+					armConfirmationTimeout(
+						QUIT_SAVE_TIMEOUT_MS,
+						'Quit save timed out - renderer did not confirm, forcing quit'
+					);
+				}
 			});
 
 			// Deferred restart finished flushing sessions and is now running post-flush
