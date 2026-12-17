@@ -1965,6 +1965,11 @@ export class CueEngine {
 		const reason = this.startReason ?? 'refresh';
 		cueDebugLog('engine:refreshSession:start', { sessionId, projectRoot, reason });
 		const result = await this.sessionRuntimeService.refreshSession(sessionId, projectRoot, reason);
+		if (result.reloaded || result.configRemoved) {
+			// A lift was granted for the subscription as it was; an edit must be
+			// matched against the waiver again before the guard lifts.
+			this.runtimeGuards.clearGuardLiftsForSession(sessionId);
+		}
 		if (result.reloaded) {
 			this.confirmedRemovedCueOwners.delete(sessionId);
 			this.schedulePendingWebhookScoreReplay();
@@ -2002,6 +2007,7 @@ export class CueEngine {
 	/** Teardown all subscriptions for a session */
 	removeSession(sessionId: string): void {
 		this.sessionRuntimeService.removeSession(sessionId);
+		this.runtimeGuards.clearGuardLiftsForSession(sessionId);
 		// This API also tears down root moves and dormant agents. Only the
 		// raw-store deletion together with this explicit teardown is terminal.
 		if (this.deps.hasStoredSession?.(sessionId) === false) {

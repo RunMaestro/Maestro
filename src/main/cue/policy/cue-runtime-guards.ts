@@ -670,6 +670,20 @@ export class CueRuntimeGuards {
 		this.guardLifts.set(key, grants);
 	}
 
+	/**
+	 * Drop every waiver-backed lift held for one policy session. A lift records
+	 * only the waiver and its expiry, not the subscription hashes the waiver
+	 * matched, so a reloaded config must not keep it: the next guard hit looks
+	 * the waiver up again against the saved subscription, and an unchanged one
+	 * is lifted again while an edited one is not.
+	 */
+	clearGuardLiftsForSession(sessionId: string): void {
+		if (!sessionId) return;
+		for (const key of this.guardLifts.keys()) {
+			if (key.split('\u0000')[1] === sessionId) this.guardLifts.delete(key);
+		}
+	}
+
 	/** Whether a waiver-backed lift of `guardKind` is live for this subscription in this pipeline. */
 	isGuardLifted(
 		guardKind: CueLiftableGuardKind,

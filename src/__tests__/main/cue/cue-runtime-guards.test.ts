@@ -596,7 +596,7 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 			const engine = new CueEngine(
 				createMockDeps({
 					getSessions: () => [createMockSession({ id: 's1' })],
-					escalationGate: { findGuardWaiver } as never,
+					escalationGate: { findGuardWaiver, isGuardBypassActive: () => true } as never,
 				})
 			) as unknown as HoldEngine;
 			engine.enabled = true;
@@ -607,6 +607,40 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 
 		afterEach(() => {
 			vi.useRealTimers();
+		});
+
+		it('a config reload ends a lift, so an edited subscription is matched against the waiver again', async () => {
+			const findGuardWaiver = vi.fn(async () => ({
+				waiverId: 'w',
+				expiresAt: Date.now() + 60_000,
+			}));
+			const { engine } = makeEngine(findGuardWaiver);
+			const internals = engine as unknown as {
+				runtimeGuards: CueRuntimeGuards;
+				sessionRuntimeService: { refreshSession: (...args: unknown[]) => Promise<unknown> };
+				refreshSession: (id: string, root: string) => Promise<void>;
+			};
+			engine.liftQueuedGuardHold(hit);
+			await vi.waitFor(() => expect(findGuardWaiver).toHaveBeenCalledTimes(1), { interval: 5 });
+			await vi.waitFor(
+				() =>
+					expect(internals.runtimeGuards.isGuardLifted('cost_cap', 's1\u0000poll', undefined)).toBe(
+						true
+					),
+				{ interval: 5 }
+			);
+
+			vi.spyOn(internals.sessionRuntimeService, 'refreshSession').mockResolvedValue({
+				reloaded: true,
+				configRemoved: false,
+				sessionName: 'Agent',
+				activeCount: 1,
+			});
+			await internals.refreshSession('s1', '/p');
+
+			expect(internals.runtimeGuards.isGuardLifted('cost_cap', 's1\u0000poll', undefined)).toBe(
+				false
+			);
 		});
 
 		it('drains again when a "no waiver" answer expires, so a later grant admits held work', async () => {
@@ -718,6 +752,21 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 		expect(guards.isGuardLifted('cost_cap', 'k', 'p', now)).toBe(true);
 		expect(guards.isGuardLifted('cost_cap', 'k', 'q', now)).toBe(false);
 		expect(guards.isGuardLifted('cost_cap', 'k', undefined, now)).toBe(false);
+	});
+
+	it('a config reload drops the session lifts so an edited subscription is matched again', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		const lift = { waiverId: 'w', expiresAt: now + 60_000, pipelineName: 'p' };
+		guards.liftGuard('cost_cap', 's1\u0000sub', lift, now);
+		guards.liftGuard('rate_limit', 's1\u0000sub', lift, now);
+		guards.liftGuard('cost_cap', 's2\u0000sub', lift, now);
+
+		guards.clearGuardLiftsForSession('s1');
+
+		expect(guards.isGuardLifted('cost_cap', 's1\u0000sub', 'p', now)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 's1\u0000sub', 'p', now)).toBe(false);
+		expect(guards.isGuardLifted('cost_cap', 's2\u0000sub', 'p', now)).toBe(true);
 	});
 });
 
