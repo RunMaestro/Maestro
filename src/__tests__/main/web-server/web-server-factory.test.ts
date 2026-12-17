@@ -502,12 +502,14 @@ describe('web-server/web-server-factory', () => {
 			...overrides,
 		});
 
-		it('reports a persisted busy tab as busy without a managed process', () => {
+		// A turn lives in a process. A stored `busy` with nothing running is a record a raw
+		// mid-turn save left behind, and reporting it drew a finished tab as working for hours.
+		it('reports a persisted busy tab as idle when no process runs it', () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue([
 				makeAgent({ aiTabs: [{ id: 'tab-a', state: 'busy' }] }),
 			]);
 
-			expect(getListing().sessions[0].state).toBe('busy');
+			expect(getListing().sessions[0].state).toBe('idle');
 		});
 
 		it('overrides stale idle when the tab has a live managed process', () => {
