@@ -268,9 +268,10 @@ describe('translation filesystem boundary', () => {
 			const claudeRoot = path.join(virtualRoot, 'claude');
 			const userDataDir = path.join(virtualRoot, 'data');
 			await nativeFs.mkdir(projectRoot, { recursive: true });
-			await nativeFs.mkdir(codexRoot, { recursive: true });
+			// Codex keeps its rollouts in `<CODEX_HOME>/sessions`, the folder a source is confined to.
+			await nativeFs.mkdir(path.join(codexRoot, 'sessions'), { recursive: true });
 			await nativeFs.mkdir(claudeRoot, { recursive: true });
-			const sourcePath = path.join(codexRoot, 'source.jsonl');
+			const sourcePath = path.join(codexRoot, 'sessions', 'source.jsonl');
 			const bytes = Buffer.from(
 				JSON.stringify({
 					type: 'response_item',

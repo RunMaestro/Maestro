@@ -16,7 +16,7 @@ import {
 	extractNativeConversation,
 } from './native-records';
 import { activeContextRecords } from './context-window';
-import { nativeRecordKey, nativeTranscriptRoot, recordKey, translationHash } from './identity';
+import { nativeRecordKey, recordKey, translationHash } from './identity';
 import { TranslationRegistry } from './registry';
 import { TRANSLATION_DIRECTIONS, TRANSLATION_PROVIDER_VERSIONS } from './support';
 import { assertTranslationTarget } from './resource-projections';
@@ -311,11 +311,7 @@ async function stageCodex(
 	const relative = paths.relative(context.destination.accountRoot, started.thread.path);
 	if (relative.startsWith('..') || paths.isAbsolute(relative))
 		throw new Error('Codex returned a rollout outside the selected account');
-	await assertTranslationTarget(
-		started.thread.path,
-		nativeTranscriptRoot(context.destination, paths),
-		nativeFs
-	);
+	await assertTranslationTarget(started.thread.path, context.destination.accountRoot, nativeFs);
 	const mapping: TranslationTabMapping = {
 		...intent,
 		destinationSessionId: sessionId,

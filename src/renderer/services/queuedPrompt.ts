@@ -935,6 +935,9 @@ export function sendQueuedItemNow(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const item = session?.executionQueue?.find((i) => i.id === itemId);
 	if (!session || !item || item.pendingAdmissionId) return false;
+	// Its send would meet the same translation gate and be held again, saying nothing.
+	if (item.translationHold)
+		return refuseTranslationHeldSend(sessionId, item.tabId, item.translationHold);
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
@@ -957,6 +960,27 @@ export function sendQueuedItemNow(
 		logger.error('[ForceSend] Dispatch failed, item returned to queue', undefined, err);
 	});
 	return true;
+}
+
+/**
+ * Say why a message held for a translation review did not send, and point at the review. A
+ * Force Send cannot skip the translation (see `getForceSendEligibility`); the toast's click
+ * opens the same review the card's Review Translation button does.
+ */
+function refuseTranslationHeldSend(
+	sessionId: string,
+	tabId: string,
+	hold: NonNullable<QueuedItem['translationHold']>
+): false {
+	notifyToast({
+		color: 'yellow',
+		title: 'Review the context translation first',
+		message: `This message waits on a context translation review, and Force Send cannot skip it. ${hold.reason}`,
+		sessionId,
+		tabId,
+		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },
+	});
+	return false;
 }
 
 /**

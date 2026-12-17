@@ -127,7 +127,9 @@ export async function findCodexSessionFile(
 	nativeFs?: TranslationFs
 ): Promise<string | null> {
 	const paths = nativeFs?.paths ?? path;
-	const allFiles = await listCodexSessionFiles(paths.join(accountRoot, 'sessions'), nativeFs);
+	// Confined to the sessions folder Codex reads, which a user may link to a shared folder.
+	const sessionsDir = paths.join(accountRoot, 'sessions');
+	const allFiles = await listCodexSessionFiles(sessionsDir, nativeFs);
 
 	for (const { filePath, filename } of allFiles) {
 		const fileSessionId = extractSessionIdFromFilename(filename);
@@ -137,7 +139,7 @@ export async function findCodexSessionFile(
 
 		// Also check by reading first line for session ID
 		try {
-			if (nativeFs) await assertTranslationTarget(filePath, accountRoot, nativeFs);
+			if (nativeFs) await assertTranslationTarget(filePath, sessionsDir, nativeFs);
 			const firstLine = nativeFs
 				? (await nativeFs.readFile(filePath)).toString('utf8').split('\n')[0]
 				: await readFirstJsonlLine(filePath);

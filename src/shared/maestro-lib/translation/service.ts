@@ -43,7 +43,7 @@ import { planTranslation } from './registry';
 import { limitationsNeedingAcceptance } from './limitations';
 import { reconcileConversation, reconcileResource } from './reconcile';
 import { collectTranslationResources } from './resources';
-import { translationHash, nativeRecordKey } from './identity';
+import { translationHash, nativeRecordKey, nativeTranscriptRoot } from './identity';
 import {
 	commitTranslationSession,
 	recordTranslationCommit,
@@ -297,11 +297,7 @@ export class NativeTranslationService {
 					)
 				: await this.deps.findCodexSessionFile(sessionId, identity.accountRoot);
 		if (!file) throw new Error(`Selected native session missing for tab ${tabId}`);
-		await assertTranslationTarget(
-			file,
-			identity.nativeSessionRoot ?? identity.accountRoot,
-			this.nativeFs
-		);
+		await assertTranslationTarget(file, nativeTranscriptRoot(identity, this.paths), this.nativeFs);
 		const stat = await this.nativeFs.stat(file);
 		const bytes = await this.nativeFs.readFile(file);
 		const after = await this.nativeFs.stat(file);
@@ -926,7 +922,7 @@ export class NativeTranslationService {
 							if (!identity) throw new Error('Native source is outside selected provider accounts');
 							await assertTranslationTarget(
 								artifact.sourcePath,
-								identity.nativeSessionRoot ?? identity.accountRoot,
+								nativeTranscriptRoot(identity, this.paths),
 								this.nativeFs
 							);
 							if (

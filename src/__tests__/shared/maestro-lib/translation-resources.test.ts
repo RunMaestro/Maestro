@@ -617,13 +617,20 @@ describe('Grok project resource translation', () => {
 			// Planning writes nothing.
 			expect(await fs.readdir(projectRoot)).toEqual([]);
 
-			// An `.agents` link out of the project is refused before any write is planned.
+			// An `.agents` link out of the project is never written through: the resources under it
+			// are skipped with an advisory note, and the rest of the plan stands.
 			const outside = path.join(root, 'outside');
 			await fs.mkdir(outside);
 			await fs.symlink(outside, path.join(projectRoot, '.agents'), 'dir');
-			await expect(
-				planResourceProjections(resources, destination, undefined, true)
-			).rejects.toThrow('symlink');
+			const linked = await planResourceProjections(resources, destination, undefined, true);
+			expect(
+				linked.projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/'))
+			).toEqual(['CLAUDE.md']);
+			expect(
+				linked.limitations
+					.filter((l) => l.code === 'resource-in-linked-folder')
+					.map((l) => l.severity)
+			).toEqual(['info', 'info']);
 			expect(await fs.readdir(outside)).toEqual([]);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });

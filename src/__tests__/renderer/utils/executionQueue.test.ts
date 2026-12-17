@@ -10,6 +10,7 @@ import {
 	hasWorkAheadOfNewMessage,
 	applyQueuedItemRelease,
 	getForceSendEligibility,
+	getForceSendTitle,
 	shouldOfferForceSend,
 	describeSteerBlocked,
 	getSteerEligibility,
@@ -516,6 +517,22 @@ describe('shouldOfferForceSend', () => {
 	it('hides it when eligibility has not been computed', () => {
 		expect(shouldOfferForceSend(null)).toBe(false);
 		expect(shouldOfferForceSend(undefined)).toBe(false);
+	});
+
+	it('hides it for a message held on a context translation review, even on a quiet agent', () => {
+		// Every send of it meets the same translation gate, so a forced send could only be held
+		// again. The card's Review Translation is its way out.
+		const held = {
+			tabId: 'tab-1',
+			translationHold: { provider: 'claude-code' as const, reason: 'Review it first.' },
+		};
+		const e = getForceSendEligibility(session([tab('tab-1', 'idle')]), held, {
+			forcedParallelEnabled: true,
+		});
+		expect(e.canForce).toBe(false);
+		expect(e.blockedReason).toBe('translation-review');
+		expect(shouldOfferForceSend(e)).toBe(false);
+		expect(getForceSendTitle(e)).toContain('Review Translation');
 	});
 });
 

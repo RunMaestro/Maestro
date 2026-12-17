@@ -745,7 +745,8 @@ export type ForceSendBlockedReason =
 	| 'no-target-tab'
 	| 'target-tab-busy'
 	| 'needs-forced-parallel'
-	| 'awaiting-consult';
+	| 'awaiting-consult'
+	| 'translation-review';
 
 export interface ForceSendEligibility extends QueueBusyContext {
 	/** Sending now means running alongside another tab's in-flight turn. */
@@ -762,10 +763,15 @@ export interface ForceSendEligibility extends QueueBusyContext {
  * breaks the sequential-per-agent rule that keeps two turns off the same files,
  * so that case stays gated behind the Forced Parallel Execution setting. Every
  * other case (jumping the queue order, releasing a held item) is always allowed.
+ *
+ * An item held for a context translation review (`translationHold`) is not: every send of it
+ * passes the same translation gate, so a forced send fails exactly as the held one did. Sending
+ * it WITHOUT the translated context would start the tab over on the new provider, which is
+ * Switch Without Conversion, not Force Send. Review Translation is its way out.
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult' | 'pendingAdmissionId'>,
+	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult' | 'pendingAdmissionId' | 'translationHold'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
@@ -776,13 +782,15 @@ export function getForceSendEligibility(
 		? 'pending-admission'
 		: item.awaitingConsult
 			? 'awaiting-consult'
-			: !resolveQueuedItemTarget(session, item)
-				? 'no-target-tab'
-				: busy.targetTabBusy
-					? 'target-tab-busy'
-					: requiresParallel && !opts.forcedParallelEnabled
-						? 'needs-forced-parallel'
-						: undefined;
+			: item.translationHold
+				? 'translation-review'
+				: !resolveQueuedItemTarget(session, item)
+					? 'no-target-tab'
+					: busy.targetTabBusy
+						? 'target-tab-busy'
+						: requiresParallel && !opts.forcedParallelEnabled
+							? 'needs-forced-parallel'
+							: undefined;
 	return { ...busy, requiresParallel, canForce: !blockedReason, blockedReason };
 }
 
@@ -794,7 +802,9 @@ export function getForceSendEligibility(
  * cannot act on from the card: an item with no tab left to run on could never be
  * sent, and an item whose own tab is already mid-turn is simply waiting its turn
  * - a tab runs one turn at a time, so the wait resolves itself and offering
- * "Force Send" there reads as a control that refuses to work. Only
+ * "Force Send" there reads as a control that refuses to work. A message held for
+ * a translation review has its own control on the card (Review Translation), and
+ * a Force Send beside it could only fail the same way. Only
  * `needs-forced-parallel` stays visible (dimmed), because clicking it opens
  * ForcedParallelRequiredModal, which links straight to the setting that unlocks it.
  *
@@ -809,7 +819,8 @@ export function shouldOfferForceSend(
 		eligibility.blockedReason !== 'no-target-tab' &&
 		eligibility.blockedReason !== 'target-tab-busy' &&
 		eligibility.blockedReason !== 'awaiting-consult' &&
-		eligibility.blockedReason !== 'pending-admission'
+		eligibility.blockedReason !== 'pending-admission' &&
+		eligibility.blockedReason !== 'translation-review'
 	);
 }
 
@@ -835,6 +846,8 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 			return 'This message has no tab left to run on';
 		case 'awaiting-consult':
 			return 'Waiting for the consulted agent to reply - this runs as soon as it does';
+		case 'translation-review':
+			return 'This message waits on a context translation review - Review Translation sends it';
 		default:
 			return eligibility.requiresParallel
 				? `Send now, running in parallel with ${otherBusyCount} other working tab${otherBusyCount === 1 ? '' : 's'}`

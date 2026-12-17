@@ -306,7 +306,6 @@ export const QueuedItemsList = memo(
 			}
 			for (let i = filteredQueue.length - 1; i >= 0; i--) {
 				const item = filteredQueue[i];
-				if (item.forceParallel) continue;
 				// Ask the shared helper, not the busy-tab shape of it. The old test
 				// skipped any item with an idle target and nothing else running -
 				// exactly the case where force send is ALWAYS allowed - so the
@@ -378,16 +377,17 @@ export const QueuedItemsList = memo(
 				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
-						// Ask for eligibility whenever a handler is wired and the item is
-						// not already flagged to run in parallel. `forcedParallelEnabled` is
-						// deliberately NOT a gate here: it is one of the inputs the shared
+						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`
+						// is deliberately NOT a gate here: it is one of the inputs the shared
 						// helper weighs, and gating on it up front hid the button in every
 						// case where force send is allowed without it - jumping the queue
-						// order, or releasing a held item on an otherwise idle agent.
+						// order, or releasing a held item on an otherwise idle agent. Nor is
+						// `forceParallel`: that stamp says how the item runs once it is sent,
+						// not that it was sent. A forced message still waiting in the queue
+						// is exactly the one the user wants out, and the Execution Queue
+						// modal already offers it.
 						const forceSendContext =
-							onForceSendQueuedItem && getForceSendContext && !item.forceParallel
-								? getForceSendContext(item)
-								: null;
+							onForceSendQueuedItem && getForceSendContext ? getForceSendContext(item) : null;
 						// Same rule as the Execution Queue modal, deliberately - see
 						// shouldOfferForceSend for why a busy target tab hides the button
 						// rather than dimming it.
