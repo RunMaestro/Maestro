@@ -31,6 +31,7 @@ import { LocalModelError } from './errors';
 import { isInstalled, modelFilePath } from './model-store';
 import { loadOnnxWorkerRuntime } from './runtime/onnx-worker-session';
 import type { OnnxModule, OnnxSession, OnnxTensor } from './runtime/onnx-types';
+import { ONNX_SESSION_OPTIONS } from './runtime/onnx-types';
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { loadTokenizer, type LocalTokenizer, type TokenizedBatch } from './tokenizer';
 
@@ -217,6 +218,7 @@ export class OnnxEncoderPool {
 			// Keep encoder pools from consuming every physical core. The worker
 			// isolates native inference from main; this cap also leaves CPU for UI.
 			session = await ort.InferenceSession.create(installed.modelPath, {
+				...ONNX_SESSION_OPTIONS,
 				intraOpNumThreads: Math.max(1, Math.min(2, Math.floor(availableParallelism() / 4))),
 				interOpNumThreads: 1,
 				executionMode: 'sequential',

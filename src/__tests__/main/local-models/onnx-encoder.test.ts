@@ -35,6 +35,7 @@ import {
 	type InstalledEncoder,
 } from '../../../main/local-models/onnx-encoder';
 import { LocalModelError } from '../../../main/local-models/errors';
+import { ONNX_SESSION_OPTIONS } from '../../../main/local-models/runtime/onnx-types';
 import type { LocalTokenizer } from '../../../main/local-models/tokenizer';
 import {
 	BGE_SMALL_EN_ID,
@@ -71,6 +72,7 @@ describe('OnnxEncoderPool', () => {
 		await pool.run('m', 'embedding', 'test', async (encoder) => seen.push(encoder.session));
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledWith(installed.modelPath, {
+			...ONNX_SESSION_OPTIONS,
 			intraOpNumThreads: 2,
 			interOpNumThreads: 1,
 			executionMode: 'sequential',

@@ -8,6 +8,8 @@
  * than to a private copy that the other engine then drifts from.
  */
 
+import { isMacOS } from '../../../shared/platformDetection';
+
 export type OnnxTensorData = Float32Array | BigInt64Array | Int32Array | Uint8Array;
 
 export interface OnnxTensor {
@@ -33,12 +35,27 @@ export interface OnnxModule {
 
 /** CPU allocation supported by the downloaded Node.js binding. */
 export interface OnnxSessionOptions {
+	extra?: Record<string, unknown>;
 	intraOpNumThreads: number;
 	interOpNumThreads: number;
 	executionMode: 'sequential';
 }
+
+/**
+ * V8 CPU sampling can interrupt a KleidiAI SME kernel on Apple Silicon. Its
+ * signal handler then executes a non-streaming SIMD instruction and SIGILLs.
+ * Select ordinary MLAS kernels at session creation, before any profiler starts.
+ * This also protects voice graphs while keeping CPU attribution in traces.
+ */
+export const ONNX_SESSION_OPTIONS = Object.freeze(
+	isMacOS() && process.arch === 'arm64'
+		? { extra: Object.freeze({ mlas: Object.freeze({ disable_kleidiai: '1' }) }) }
+		: {}
+);
+
 /** One bounded CPU policy for every local STT graph, regardless of consumer. */
 export const SPEECH_ONNX_SESSION_OPTIONS = Object.freeze({
+	...ONNX_SESSION_OPTIONS,
 	intraOpNumThreads: 2,
 	interOpNumThreads: 1,
 	executionMode: 'sequential' as const,
@@ -55,6 +72,7 @@ export const SPEECH_ONNX_SESSION_OPTIONS = Object.freeze({
  * These graphs are tiny, so one thread finishes each run well inside its frame.
  */
 export const ALWAYS_ON_ONNX_SESSION_OPTIONS: OnnxSessionOptions = Object.freeze({
+	...ONNX_SESSION_OPTIONS,
 	intraOpNumThreads: 1,
 	interOpNumThreads: 1,
 	executionMode: 'sequential' as const,

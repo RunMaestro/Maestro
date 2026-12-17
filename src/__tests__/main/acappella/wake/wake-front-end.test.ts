@@ -23,9 +23,43 @@ vi.mock('../../../../main/acappella/providers/local/runtime', () => ({
 }));
 
 import { loadWakeFrontEndModels } from '../../../../main/acappella/wake/wake-front-end';
-import { ALWAYS_ON_ONNX_SESSION_OPTIONS } from '../../../../main/local-models/runtime/onnx-types';
+import {
+	ALWAYS_ON_ONNX_SESSION_OPTIONS,
+	ONNX_SESSION_OPTIONS,
+} from '../../../../main/local-models/runtime/onnx-types';
 
 describe('loadWakeFrontEndModels', () => {
+	it.each([
+		['darwin', 'arm64', true],
+		['darwin', 'x64', false],
+		['linux', 'arm64', false],
+		['win32', 'x64', false],
+	] as const)(
+		'keeps profiling safe on %s/%s without changing other platforms',
+		async (platform, arch, needsGuard) => {
+			const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+			const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch')!;
+			try {
+				Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+				Object.defineProperty(process, 'arch', { value: arch, configurable: true });
+				vi.resetModules();
+				const policy = await import('../../../../main/local-models/runtime/onnx-types');
+				const expected = needsGuard ? { extra: { mlas: { disable_kleidiai: '1' } } } : {};
+				expect(policy.ONNX_SESSION_OPTIONS).toEqual(expected);
+				for (const options of [
+					policy.ALWAYS_ON_ONNX_SESSION_OPTIONS,
+					policy.SPEECH_ONNX_SESSION_OPTIONS,
+				]) {
+					expect(options.extra).toEqual(needsGuard ? expected.extra : undefined);
+				}
+			} finally {
+				Object.defineProperty(process, 'platform', platformDescriptor);
+				Object.defineProperty(process, 'arch', archDescriptor);
+				vi.resetModules();
+			}
+		}
+	);
+
 	it('opens both graphs with one intra-op thread, never the per-core default pool', async () => {
 		const models = await loadWakeFrontEndModels();
 
@@ -36,6 +70,7 @@ describe('loadWakeFrontEndModels', () => {
 			expect(options).toBe(ALWAYS_ON_ONNX_SESSION_OPTIONS);
 		}
 		expect(ALWAYS_ON_ONNX_SESSION_OPTIONS).toEqual({
+			...ONNX_SESSION_OPTIONS,
 			intraOpNumThreads: 1,
 			interOpNumThreads: 1,
 			executionMode: 'sequential',

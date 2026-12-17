@@ -40,6 +40,7 @@ import {
 	styleVectorFor,
 } from '../../../../main/acappella/providers/local/kokoro-tts';
 import { LocalModelError } from '../../../../main/local-models/errors';
+import { ONNX_SESSION_OPTIONS } from '../../../../main/local-models/runtime/onnx-types';
 import { SpeechToTextPool } from '../../../../main/local-models/speech-to-text';
 import type { InstalledSpeechToTextModel } from '../../../../main/local-models/stt/engines';
 import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
@@ -445,7 +446,7 @@ describe('KokoroTtsProvider', () => {
 		const run = vi.fn(async () => ({ waveform: { data: new Float32Array(240), dims: [1, 240] } }));
 		const release = vi.fn();
 		const module = {
-			InferenceSession: { create: async () => ({ run, release }) },
+			InferenceSession: { create: vi.fn(async () => ({ run, release })) },
 			Tensor: class {
 				constructor(
 					readonly type: string,
@@ -496,6 +497,10 @@ describe('KokoroTtsProvider', () => {
 
 		const chunks = await collect(provider.speak('First one. Second one.', { utteranceId: 'u1' }));
 
+		expect(runtime.module.InferenceSession.create).toHaveBeenCalledWith(
+			'/tmp/kokoro.onnx',
+			ONNX_SESSION_OPTIONS
+		);
 		expect(chunks.map((chunk) => chunk.text)).toEqual(['First one.', 'Second one.']);
 		expect(chunks[0].sampleRate).toBe(24_000);
 		expect(runtime.run).toHaveBeenCalledTimes(2);
