@@ -165,7 +165,7 @@ async function hasActiveTerminalWork(): Promise<boolean> {
 /** Decide, from the live state, whether the downloaded update may restart now. */
 export async function evaluateAutoUpdateRestart(
 	now: number = Date.now(),
-	options?: { allowAutoRunResume?: boolean }
+	options?: { allowAutoRunResume?: boolean; skipAutoRunWait?: boolean }
 ): Promise<AutoUpdateRestartDecision> {
 	// Run async main-process checks BEFORE reading the renderer snapshot so a
 	// turn or group chat that starts while an IPC is in flight is never missed.
@@ -173,7 +173,7 @@ export async function evaluateAutoUpdateRestart(
 		return { action: 'wait', reason: 'interactive-work', sessionIds: [] };
 	}
 	const input = buildAutoUpdateRestartInput(now, options);
-	return decideAutoUpdateRestart(input);
+	return decideAutoUpdateRestart(input, { skipAutoRunWait: options?.skipAutoRunWait });
 }
 
 export type DeferredRestartResult =
@@ -204,6 +204,8 @@ export interface DeferredRestartOptions {
 	expectedVersion?: string;
 	/** Skip idle/busy checks (for explicit force restarts) while still saving drafts and checkpoints. */
 	force?: boolean;
+	/** Skip the finishing-soon wait window (for explicit "Restart and Resume" clicks) while still blocking on interactive work. */
+	skipAutoRunWait?: boolean;
 	/** Override for idle re-evaluation right before commit (for tests). */
 	reEvaluate?: () => Promise<AutoUpdateRestartDecision>;
 }
@@ -453,6 +455,7 @@ async function performDeferredRestartExclusive(
 			(() =>
 				evaluateAutoUpdateRestart(undefined, {
 					allowAutoRunResume: options?.allowAutoRunResume,
+					skipAutoRunWait: options?.skipAutoRunWait,
 				}));
 		latestDecision = await reEvaluate();
 		if (options?.isCancelled?.()) {
@@ -576,7 +579,8 @@ async function performDeferredRestartExclusive(
 	}
 	if (!force) {
 		const syncDecision = decideAutoUpdateRestart(
-			buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume })
+			buildAutoUpdateRestartInput(undefined, { allowAutoRunResume: options?.allowAutoRunResume }),
+			{ skipAutoRunWait: options?.skipAutoRunWait }
 		);
 		if (!decisionEqualsCommittedRuns(syncDecision, committedRuns)) {
 			disarmQuitSave();

@@ -375,6 +375,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				allowAutoRunResume,
 				expectedVersion,
 				force: !onlyResumableWork,
+				skipAutoRunWait: onlyResumableWork,
 			}
 		);
 		handleRestartResult(result);

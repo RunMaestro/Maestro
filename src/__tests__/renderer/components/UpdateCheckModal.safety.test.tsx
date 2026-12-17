@@ -9,6 +9,7 @@ import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftSto
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useRestartPendingStore } from '../../../renderer/stores/restartPendingStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
@@ -982,5 +983,68 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
 		expect(screen.getByText('Restart Now Anyway')).toBeInTheDocument();
+	});
+
+	it('restarts via Restart and Resume Auto Run even when the Auto Run is warming up', async () => {
+		useSettingsStore.setState({ autoInstallUpdatesMaxWaitHours: 2 });
+		trackAutoRunLaunch(
+			'agent-a',
+			{ documents: [], prompt: '', loopEnabled: false },
+			'/project/playbooks'
+		);
+		useBatchStore.setState({
+			batchRunStates: {
+				'agent-a': {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					totalTasksAcrossAllDocs: 10,
+					completedTasksAcrossAllDocs: 0,
+					startTime: Date.now() - 10_000,
+				},
+			},
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	it('restarts via Restart and Resume Auto Run even when the Auto Run is projected to finish within the wait window', async () => {
+		useSettingsStore.setState({ autoInstallUpdatesMaxWaitHours: 2 });
+		trackAutoRunLaunch(
+			'agent-a',
+			{ documents: [], prompt: '', loopEnabled: false },
+			'/project/playbooks'
+		);
+		useBatchStore.setState({
+			batchRunStates: {
+				'agent-a': {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					totalTasksAcrossAllDocs: 10,
+					completedTasksAcrossAllDocs: 9,
+					initialCompletedTasks: 0,
+					startTime: Date.now() - 60_000,
+				},
+			},
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
 	});
 });
