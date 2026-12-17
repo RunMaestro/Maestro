@@ -602,6 +602,41 @@ describe('main/auto-updater', () => {
 			expect(okResult.status).toBe('downloaded');
 		});
 
+		it('releases and retakes the AppImage single-instance lock for connectionUpdateAction("install")', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/tmp/Maestro.AppImage');
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {
+				expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+				expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
+				errorListener?.(new Error('AppImage spawn failed'));
+			});
+			const res = await connectionUpdateAction('install');
+			expect(res.status).toBe('error');
+			expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+			expect(mockRequestSingleInstanceLock).toHaveBeenCalledTimes(1);
+		});
+
 		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
 			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

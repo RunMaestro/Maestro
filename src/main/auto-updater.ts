@@ -435,10 +435,12 @@ function runQuitAndInstall(
 	autoUpdater: AppUpdater,
 	context: { operation: string; version?: string }
 ): Error | null {
+	const appImage = isLinux() && Boolean(process.env.APPIMAGE);
 	const install: { error: Error | null } = { error: null };
 	const noteInstallError = (err?: unknown) => {
 		install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
 	};
+	if (appImage) app.releaseSingleInstanceLock();
 	autoUpdater.once('error', noteInstallError);
 	try {
 		autoUpdater.quitAndInstall(false, true);
@@ -452,6 +454,7 @@ function runQuitAndInstall(
 		});
 	} finally {
 		autoUpdater.removeListener('error', noteInstallError);
+		if (appImage && install.error) app.requestSingleInstanceLock();
 	}
 	return install.error;
 }
@@ -622,7 +625,6 @@ function setupIpcHandlers(): void {
 			// would find the lock taken, hand its argv to us, and exit, so Maestro
 			// closed without relaunching (#2223). Release the lock first, and take it
 			// back if the install failed and this process keeps running.
-			if (appImage) app.releaseSingleInstanceLock();
 			// Watch synchronous updater error events on every platform (including
 			// Windows and macOS) so a failed quitAndInstall never returns accepted: true
 			// and leaves restartCommitted stuck set while the app stays open.
@@ -630,7 +632,6 @@ function setupIpcHandlers(): void {
 				operation: 'updates:install',
 				version,
 			});
-			if (appImage && installError) app.requestSingleInstanceLock();
 			// electron-updater reports a failed package manager run as a bare
 			// "Command sudo exited with code 1" and does not quit. Replace it with
 			// the steps that still get the update installed.
