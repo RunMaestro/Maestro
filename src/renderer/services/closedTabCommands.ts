@@ -23,7 +23,7 @@ import {
 	matchesNativeSessionBinding,
 	type NativeSessionBinding,
 } from '../../shared/maestro-lib/agents/providerSwap';
-import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
 import { getParkedTabLabel } from '../utils/snoozeHelpers';
@@ -195,17 +195,11 @@ export async function reopenHostedClosedEntry(
 			const archived = entry.tab;
 			updateSessionWith(session.id, (current) => ({
 				...current,
-				aiTabs: current.aiTabs.map((tab) =>
-					tab.id === reopened.tabId
-						? {
-								...tab,
-								inputValue: tab.inputValue || archived.inputValue || '',
-								stagedImages: tab.stagedImages?.length
-									? tab.stagedImages
-									: (archived.stagedImages ?? []),
-							}
-						: tab
-				),
+				aiTabs: mapSessionTab(current.aiTabs, reopened.tabId, (tab) => ({
+					...tab,
+					inputValue: tab.inputValue || archived.inputValue || '',
+					stagedImages: tab.stagedImages?.length ? tab.stagedImages : (archived.stagedImages ?? []),
+				})),
 				unifiedClosedTabHistory: (current.unifiedClosedTabHistory ?? []).filter(
 					(candidate) => candidate !== entry
 				),

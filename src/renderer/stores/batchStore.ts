@@ -13,6 +13,7 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { BatchRunState } from '../types';
 import type { AutoRunTreeNode } from '../hooks/batch/useAutoRunHandlers';
 import { batchReducer, type BatchAction } from '../hooks/batch/batchReducer';
@@ -92,10 +93,6 @@ export type BatchStore = BatchStoreState & BatchStoreActions;
 // ============================================================================
 // Helpers
 // ============================================================================
-
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
 	if (a === b) return true;

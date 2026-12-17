@@ -186,26 +186,17 @@ export function insertIntoAgentComposer(
 		// agent is on screen, load the result into the composer stamped with
 		// this tab as owner.
 		const next = append(tab.inputValue ?? '', text);
-		updateSessionWith(sessionId, (s) => ({
-			...s,
-			aiTabs: s.aiTabs.map((t) =>
-				t.id === tabId ? { ...t, inputValue: next, commandMode: 'off' } : t
-			),
-		}));
+		updateAiTab(sessionId, tabId, { inputValue: next, commandMode: 'off' });
 		if (isActiveAgent(sessionId) && reveal) composer.loadAiDraft(tabId, next, 'off');
 	}
 
 	const images = options.images?.filter(Boolean) ?? [];
 	if (images.length > 0) {
-		updateSessionWith(sessionId, (s) => ({
-			...s,
-			aiTabs: s.aiTabs.map((t) => {
-				if (t.id !== tabId) return t;
-				const staged = t.stagedImages ?? [];
-				const fresh = images.filter((img) => !staged.includes(img));
-				return fresh.length > 0 ? { ...t, stagedImages: [...staged, ...fresh] } : t;
-			}),
-		}));
+		updateAiTab(sessionId, tabId, (t) => {
+			const staged = t.stagedImages ?? [];
+			const fresh = images.filter((img) => !staged.includes(img));
+			return fresh.length > 0 ? { ...t, stagedImages: [...staged, ...fresh] } : t;
+		});
 	}
 
 	if (reveal) revealComposerTab(sessionId, tabId, inGroup);

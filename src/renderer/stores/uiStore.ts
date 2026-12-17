@@ -11,6 +11,7 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { FocusArea, RightPanelTab, UnifiedTabRef, UsageDashboardViewMode } from '../types';
 import { notifyCenterFlash } from './centerFlashStore';
 import { isMdDownViewportNow, isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
@@ -363,13 +364,6 @@ export interface UIStoreActions {
 }
 
 export type UIStore = UIStoreState & UIStoreActions;
-
-/**
- * Helper to resolve a value-or-updater argument, matching React's setState signature.
- */
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 const DEFAULT_OUTPUT_SEARCH: OutputSearchSlot = { open: false, query: '', regex: false };
 
