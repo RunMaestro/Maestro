@@ -1298,6 +1298,53 @@ subscriptions:
 		expect(gate.isGuardBypassActive({ waiverId: waiver.waiverId })).toBe(false);
 	});
 
+	it('finds a duration waiver pinned to the saved subscription hash, and drops it once the subscription changes (issue #2381)', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const writeYaml = (prompt: string) => {
+			fs.mkdirSync(path.join(tempDir, '.maestro'), { recursive: true });
+			fs.writeFileSync(
+				path.join(tempDir, '.maestro', 'cue.yaml'),
+				[
+					'subscriptions:',
+					'  - name: heartbeat',
+					'    event: time.heartbeat',
+					'    interval_minutes: 5',
+					`    prompt: ${prompt}`,
+					'',
+				].join('\n')
+			);
+		};
+		writeYaml('check the build');
+		const savedSub = {
+			name: 'heartbeat',
+			event: 'time.heartbeat',
+			interval_minutes: 5,
+			prompt: 'check the build',
+		} as const;
+		const waiver = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'duration',
+			durationMs: 12 * 60 * 60_000,
+			projectRoot: tempDir,
+			subscriptionName: 'heartbeat',
+			subscriptionHash: policyService.computeSubscriptionHash(savedSub, { projectRoot: tempDir }),
+			actorSurface: 'cli-ws',
+		});
+		const lookup = {
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			sessionId: 'session-1',
+			subscriptionName: 'heartbeat',
+			projectRoot: tempDir,
+		};
+		expect(await gate.findGuardWaiver(lookup)).toEqual({
+			waiverId: waiver.waiverId,
+			expiresAt: waiver.expiresAt,
+		});
+
+		writeYaml('check the build and deploy');
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+	});
+
 	it('finds a duration waiver even when a newer untimed project waiver also matches (issue #2381)', async () => {
 		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
 		const timed = await policyService.grantWaiver({

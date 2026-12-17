@@ -59,7 +59,7 @@ import {
 	type CueSubscription,
 } from '../../../main/cue/cue-types';
 import { CueEngine } from '../../../main/cue/cue-engine';
-import { createMockSession, createMockDeps } from './cue-test-helpers';
+import { createMockSession, createMockDeps, createMockConfig, makeSub } from './cue-test-helpers';
 import * as yamlLoader from '../../../main/cue/cue-yaml-loader';
 
 function makeRunResult(overrides: Partial<CueRunResult> = {}): CueRunResult {
@@ -624,6 +624,53 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 			engine.liftQueuedGuardHold(hit);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+		});
+
+		it('a later hold keeps its own retry when the earlier hold leaves the queue first', async () => {
+			vi.useFakeTimers();
+			const findGuardWaiver = vi.fn(async () => null);
+			const { engine, drains } = makeEngine(findGuardWaiver);
+			const later = { ...hit, subscriptionName: 'poll-b' };
+			// Only the later subscription is still held when the queues drain.
+			drains.mockImplementation(() => engine.liftQueuedGuardHold(later));
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(10_000);
+			engine.liftQueuedGuardHold(later);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+
+			// The first answer expires: the drain finds the later hold still cached.
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(drains).toHaveBeenCalledTimes(1);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+
+			// The later answer expires: a second drain looks for its waiver again.
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(drains).toHaveBeenCalledTimes(2);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(3);
+		});
+
+		it('a waiver replay runs only while its subscription is loaded and enabled', () => {
+			const { engine } = makeEngine(async () => null);
+			const live = engine as unknown as {
+				registry: ReturnType<typeof createCueSessionRegistry>;
+				isGuardHitSubscriptionLive: (hit: unknown) => boolean;
+			};
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(false);
+			const sub = makeSub({ name: 'poll', event: 'time.heartbeat' });
+			live.registry.register('s1', {
+				config: createMockConfig({ subscriptions: [sub] }),
+				triggerSources: [],
+			});
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(true);
+			expect(live.isGuardHitSubscriptionLive({ ...hit, subscriptionName: 'poll:output' })).toBe(
+				true
+			);
+			sub.enabled = false;
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(false);
+			expect(live.isGuardHitSubscriptionLive({ ...hit, subscriptionName: 'poll:output' })).toBe(
+				false
+			);
 		});
 
 		it('Stop All during a lookup does not block later lookups for that subscription', async () => {

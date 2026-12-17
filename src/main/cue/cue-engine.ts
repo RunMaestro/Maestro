@@ -619,6 +619,8 @@ export class CueEngine {
 						if (!this.enabled || this.drainInProgress || replayEpoch !== this.guardReplayEpoch) {
 							return true;
 						}
+						// Disabled or removed while the lookup ran: drop the replay.
+						if (!this.isGuardHitSubscriptionLive(hit)) return true;
 						this.runManager.execute(
 							hit.sessionId,
 							hit.prompt,
@@ -2221,6 +2223,23 @@ export class CueEngine {
 	}
 
 	/**
+	 * Whether the subscription a guard hit belongs to is still loaded and
+	 * enabled. Looked up the way the run manager reads live settings: by the
+	 * policy session, with an output phase (`<name>:output`) under its base name.
+	 */
+	private isGuardHitSubscriptionLive(hit: CueRuntimeGuardHit): boolean {
+		const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+		const subs = this.registry.get(policySessionId)?.config.subscriptions;
+		if (!subs) return false;
+		const name = hit.subscriptionName;
+		const baseName = name.endsWith(':output') ? name.slice(0, -':output'.length) : name;
+		const sub =
+			subs.find((s) => s.name === name) ??
+			(baseName !== name ? subs.find((s) => s.name === baseName) : undefined);
+		return sub !== undefined && sub.enabled !== false;
+	}
+
+	/**
 	 * A queued entry is held on a timed `cost_cap` or `rate_limit` guard. A
 	 * waiver granted after it queued should admit it now, not when the window
 	 * ends: look one up and drain the queues again when it lifts the guard.
@@ -2255,14 +2274,31 @@ export class CueEngine {
 	/**
 	 * After a "none" answer, drain again when it expires: the drain reports any
 	 * entry still held, which looks for a waiver once more. One timer covers
-	 * every held subscription, and it stops once nothing is held.
+	 * every held subscription. It fires at the earliest answer that has not
+	 * expired yet, so a later answer still gets its own drain when the earlier
+	 * entry has left the queue. Answers that expired without a new lookup are
+	 * dropped, so the timer stops once nothing is held.
 	 */
 	private scheduleQueuedGuardRetry(): void {
-		if (this.queuedGuardRetryTimer) return;
+		if (this.queuedGuardRetryTimer) {
+			clearTimeout(this.queuedGuardRetryTimer);
+			this.queuedGuardRetryTimer = null;
+		}
+		const now = Date.now();
+		let nextAt = Number.POSITIVE_INFINITY;
+		for (const holdUntil of this.queuedGuardLookups.values()) {
+			if (holdUntil > now && holdUntil < nextAt) nextAt = holdUntil;
+		}
+		if (!Number.isFinite(nextAt)) return;
 		this.queuedGuardRetryTimer = setTimeout(() => {
 			this.queuedGuardRetryTimer = null;
+			const firedAt = Date.now();
+			for (const [key, holdUntil] of this.queuedGuardLookups) {
+				if (holdUntil <= firedAt) this.queuedGuardLookups.delete(key);
+			}
 			if (this.enabled && !this.drainInProgress) this.runManager.drainAllQueues();
-		}, QUEUED_GUARD_LOOKUP_RETRY_MS);
+			this.scheduleQueuedGuardRetry();
+		}, nextAt - now);
 		this.queuedGuardRetryTimer.unref?.();
 	}
 
