@@ -179,8 +179,8 @@ colour, legible against the panel. Nothing spilling out of the widget.
 visible way back. On desktop, the ESC pill returns the controls to the Left Bar dock with the session
 still live. In the browser, close stops the speech and ends the session.
 
-A control that hides itself must not silently leave a hot microphone, and a close button that only
-hides leaves audio coming from nowhere. This is the one pair in the feature where getting it
+A control that hides itself must not silently leave a hot microphone. On desktop the dock keeps the
+live session in view after a close; the browser has no dock, so close must stop the audio there. This is the one pair in the feature where getting it
 backwards is a safety problem rather than a papercut.
 
 ### 9. The transcript survives a restart and does not interrupt
