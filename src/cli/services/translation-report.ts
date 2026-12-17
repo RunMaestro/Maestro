@@ -14,12 +14,16 @@ export function printTranslationReport(report: TranslationReport): void {
 			`Provider migration: ${report.plan.source.provider} -> ${report.plan.destination.provider}; ${report.result?.state ?? report.plan.status}; ${report.plan.verification}`
 		);
 		if (report.plan.id) console.log(`  Plan: ${report.plan.id}`);
+		// A deferred plan never reads a transcript mid-turn: its counts are not known yet, not zero.
+		const unread = report.plan.status === 'deferred';
 		console.log(
-			`  ${report.plan.tabs.length} conversations; ${report.plan.counts.records} records; ${report.plan.counts.artifacts} artifacts`
+			`  ${report.plan.tabs.length} conversations; ${unread ? 'records read once the source turn finishes' : `${report.plan.counts.records} records`}; ${report.plan.counts.artifacts} artifacts`
 		);
 		console.log(`  Translated now: ${report.plan.tabs.length}`);
 		for (const tab of report.plan.tabs)
-			console.log(`  ${tab.tabId}: ${formatTranslationRecordCounts(tab)}`);
+			console.log(
+				`  ${tab.tabId}: ${unread ? 'transcript read once its turn finishes' : formatTranslationRecordCounts(tab)}`
+			);
 		console.log(`  Translated on next use: ${report.plan.deferredTabs?.length ?? 0}`);
 		for (const tab of report.plan.deferredTabs ?? []) console.log(`  ${tab.id}`);
 		for (const limitation of report.plan.limitations.filter((l) => l.severity !== 'info'))

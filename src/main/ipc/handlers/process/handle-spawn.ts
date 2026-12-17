@@ -9,7 +9,7 @@ import {
 	acquireProviderSessionWriter,
 	bindProviderSessionWriter,
 } from '../../../utils/provider-session-writer';
-import { migrationHoldsTurns } from '../../../../shared/maestro-lib/translation/session';
+import { migrationHoldsTab } from '../../../../shared/maestro-lib/translation/send';
 import { app, BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import * as os from 'os';
@@ -451,7 +451,11 @@ async function handleProcessSpawnImpl(
 	if (isAgentDormant(migrationAgent, encoreFeatures)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
-	if (config.toolType !== 'terminal' && migrationHoldsTurns(migrationAgent?.providerMigration)) {
+	if (
+		config.toolType !== 'terminal' &&
+		migrationAgent &&
+		migrationHoldsTab(migrationAgent, config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1])
+	) {
 		throw new Error(
 			'Provider migration is pending; the next turn remains queued until migration settles'
 		);

@@ -46,6 +46,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
+import { withRestingTurnState } from '../../../shared/aiTabTurnState';
 import {
 	compactRemoteSessionPairForWire,
 	trimPersistedTabLogs,
@@ -167,12 +168,9 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	// Keep it in full; the ordinary tab log budget must not discard its earlier turns.
 	// Reset runtime state in every tab.
 	const truncatedTabs = tabsToProcess.map((tab) => ({
-		...tab,
-		logs: trimPersistedTabLogs(tab, tab.logs),
 		// Reset runtime-only tab state - processes don't survive app restart
-		state: 'idle' as const,
-		thinkingStartTime: undefined,
-		translatingFrom: undefined,
+		...withRestingTurnState(tab),
+		logs: trimPersistedTabLogs(tab, tab.logs),
 		// Keep the paused tab's limit-pause error so it round-trips a restart;
 		// every other tab error is transient and stripped. Gate on the paused tab
 		// id so a stale limit error on a non-paused tab can't revive error UI.

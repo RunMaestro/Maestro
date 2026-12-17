@@ -27,30 +27,53 @@ import { releaseTranslationHolds } from '../utils/executionQueue';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { flushSessionPersistenceNow, hasSessionPersistenceFlush } from './sessionPersistenceFlush';
 
-const pending = new Map<string, Promise<TranslationReport>>();
+/** One deferred migration per agent (it holds the agent's one `providerMigration`), and its tab. */
+const pending = new Map<string, { tabId?: string; completion: Promise<TranslationReport> }>();
 
-async function waitForSourceIdle(agentId: string): Promise<void> {
+/**
+ * Wait until the source turn a deferred migration waits on has ended.
+ *
+ * A migration of one tab waits on that tab alone: its state and its own process. Waiting on every
+ * tab never ended on a busy agent (some tab is nearly always mid-turn), so the migration held
+ * that tab's messages for good. A migration of the whole agent waits on every tab and its Auto Run.
+ */
+async function waitForSourceIdle(agentId: string, tabId?: string): Promise<void> {
 	for (;;) {
 		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
 		if (!session) throw new Error('Agent removed while provider migration was deferred');
-		const localBusy =
-			[...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].some(
-				(tab) => tab.state === 'busy'
-			) ||
-			session.state === 'busy' ||
-			session.state === 'connecting';
-		const active = await window.maestro.process.getActiveProcesses({
-			includeChildProcesses: false,
-		});
-		const managedBusy = active.some(
-			(p) =>
-				p.sessionId === `${agentId}-ai` ||
-				p.sessionId.startsWith(`${agentId}-ai-`) ||
-				p.sessionId.startsWith(`${agentId}-batch-`)
-		);
-		if (!localBusy && !managedBusy) return;
+		const tabs = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])];
+		if (tabId) {
+			const tab = tabs.find((candidate) => candidate.id === tabId);
+			if (tab?.state !== 'busy' && !(await probeSessionAiProcesses(agentId, tabId)).targetTabActive)
+				return;
+		} else {
+			const localBusy =
+				tabs.some((tab) => tab.state === 'busy') ||
+				session.state === 'busy' ||
+				session.state === 'connecting';
+			const active = await window.maestro.process.getActiveProcesses({
+				includeChildProcesses: false,
+			});
+			const managedBusy = active.some(
+				(p) =>
+					p.sessionId === `${agentId}-ai` ||
+					p.sessionId.startsWith(`${agentId}-ai-`) ||
+					p.sessionId.startsWith(`${agentId}-batch-`)
+			);
+			if (!localBusy && !managedBusy) return;
+		}
 		await new Promise<void>((resolve) => setTimeout(resolve, 500));
 	}
+}
+
+/** Run a deferred migration to its end, recorded as the agent's one pending migration. */
+function trackDeferred(
+	request: TranslationRequest,
+	acceptedLimitationCodes: string[]
+): Promise<TranslationReport> {
+	const completion = finishDeferred(request, acceptedLimitationCodes);
+	pending.set(request.agentId, { tabId: request.tabId, completion });
+	return completion;
 }
 
 /**
@@ -155,7 +178,7 @@ async function finishDeferred(
 	acceptedLimitationCodes: string[]
 ): Promise<TranslationReport> {
 	try {
-		await waitForSourceIdle(request.agentId);
+		await waitForSourceIdle(request.agentId, request.tabId);
 		// Allow the final exit/session-id updates in the current event task to settle.
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
 		await snapshotAgent(request.agentId);
@@ -211,10 +234,21 @@ export async function requestProviderTranslation(
 	request: TranslationRequest,
 	options: { waitForDeferred?: boolean; deferAutomatically?: boolean } = {}
 ): Promise<TranslationReport> {
-	if (request.action === 'apply' && pending.has(request.agentId))
-		return options.waitForDeferred
-			? pending.get(request.agentId)!
-			: { success: false, error: 'Provider migration is already deferred for this agent' };
+	const deferred = pending.get(request.agentId);
+	if (request.action === 'apply' && deferred) {
+		// Another tab's migration is not this request's to wait on: name it instead of a bare refusal.
+		const otherTab =
+			deferred.tabId && request.tabId && deferred.tabId !== request.tabId
+				? deferred.tabId
+				: undefined;
+		if (options.waitForDeferred && !otherTab) return deferred.completion;
+		return {
+			success: false,
+			error: otherTab
+				? `Tab ${otherTab} is translating its context once its own turn finishes. Translate this tab after it settles.`
+				: 'Provider migration is already deferred for this agent',
+		};
+	}
 	try {
 		if (request.action === 'plan' || request.action === 'apply')
 			await snapshotAgent(request.agentId);
@@ -245,8 +279,7 @@ export async function requestProviderTranslation(
 					acceptedLimitationCodes,
 				},
 			}));
-			const completion = finishDeferred(request, acceptedLimitationCodes);
-			pending.set(request.agentId, completion);
+			const completion = trackDeferred(request, acceptedLimitationCodes);
 			if (options.waitForDeferred) return completion;
 		}
 		return report;
@@ -297,7 +330,7 @@ export function resumeDeferredProviderTranslations(sessions: Session[]): void {
 			projectResourcesIntoRepo: state.projectResourcesIntoRepo,
 		};
 		// Legacy code/artifact keys cannot prove acceptance of the completed source's exact warning.
-		pending.set(session.id, finishDeferred(request, state.acceptedLimitationCodes ?? []));
+		void trackDeferred(request, state.acceptedLimitationCodes ?? []);
 	}
 }
 
@@ -318,10 +351,11 @@ export async function prepareProviderTranslationForSend(
 		return await prepareTabForSend(tabId, provider, {
 			getSession,
 			translate: (request) => requestProviderTranslation(request, { deferAutomatically: false }),
+			// The source turn is this tab's: another tab's turn never touches its transcript.
 			isBusy: async () => {
 				const probe = await probeSessionAiProcesses(agentId, tabId);
 				if (probe.probeFailed) throw new Error('Cannot verify the source turn has finished');
-				return probe.anyActive;
+				return probe.targetTabActive;
 			},
 			onProgress: (source) =>
 				updateSessionWith(agentId, (s) => ({

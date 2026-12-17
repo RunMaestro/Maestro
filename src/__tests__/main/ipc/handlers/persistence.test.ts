@@ -6586,6 +6586,38 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		// Pedsidian: a raw save of the live agent mid-turn wrote a tab busy, every tracked save after
+		// it read the field as unchanged, and the finished tab stayed busy on disk for good.
+		it('never stores an AI tab mid-turn, and heals a busy tab an earlier save left', async () => {
+			const busyTab = {
+				id: 'tab',
+				state: 'busy',
+				thinkingStartTime: 1_797_489_415_873,
+				translatingFrom: 'codex',
+			};
+			const stored = makeSession({ aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }] });
+			const baseline = makeSession({
+				aiTabs: [
+					{ id: 'tab', state: 'idle' },
+					{ id: 'idle-tab', state: 'idle' },
+				],
+			});
+			mockSessionsStore.get.mockReturnValue([stored]);
+			expect(
+				await invoke('sessions:setMany', [{ ...baseline, name: 'Renamed' }], [], [baseline])
+			).toBe(true);
+			const [saved] = lastSavedSessions();
+			expect(saved.name).toBe('Renamed');
+			expect(saved.aiTabs).toEqual([
+				{ id: 'tab', state: 'idle', thinkingStartTime: undefined, translatingFrom: undefined },
+				{ id: 'idle-tab', state: 'idle' },
+			]);
+
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke('sessions:setMany', [makeSession({ aiTabs: [busyTab] })], []);
+			expect(lastSavedSessions()[0].aiTabs[0]).toMatchObject({ state: 'idle' });
+		});
+
 		// `create-worktree` confirms the child it returns with a save whose baseline
 		// is that same record: "this window changed nothing". The reply waits on
 		// this contract, so it is pinned here at the handler.

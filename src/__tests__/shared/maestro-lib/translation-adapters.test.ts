@@ -16,6 +16,7 @@ import {
 	codexTranslationAdapter,
 	projectedOriginKeys,
 	claudeTranslationAdapter,
+	claudeToolResultContent,
 	grokStagedRowProblem,
 	grokTranslationAdapter,
 	projectGrokConversation,
@@ -630,6 +631,59 @@ describe('destination native projections', () => {
 			}
 		}
 	);
+	// Pedsidian: a Codex tool output carried as `input_text` parts made Claude answer every later
+	// turn of the tab with "Input tag 'input_text' found using 'type' does not match".
+	it("writes a Codex tool output as Claude's own tool_result blocks", () => {
+		const rows = [
+			{
+				type: 'response_item',
+				payload: { type: 'function_call', call_id: 'c', name: 'shell', arguments: '{}' },
+			},
+			{
+				type: 'response_item',
+				payload: {
+					type: 'function_call_output',
+					call_id: 'c',
+					output: [
+						{ type: 'input_text', text: 'listing' },
+						{ type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+					],
+				},
+			},
+		];
+		const bundle = extractNativeConversation(
+			{ ...identity, provider: 'codex' },
+			't',
+			's',
+			Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n'))
+		);
+		const projected = projectConversation(bundle, 'claude-code', 'destination');
+		const result = projected
+			.flatMap((r) => (r.item.message as { content: Array<Record<string, unknown>> }).content)
+			.find((block) => block.type === 'tool_result');
+		expect(result?.content).toEqual([
+			{ type: 'text', text: 'listing' },
+			{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+		]);
+		expect(JSON.stringify(projected)).not.toMatch(/input_text|input_image/);
+	});
+	it('keeps a tool output Claude cannot hold as text, never as a foreign block', () => {
+		expect(claudeToolResultContent('plain')).toBe('plain');
+		expect(claudeToolResultContent(null)).toBe('');
+		expect(claudeToolResultContent({ exit: 0 })).toBe('{"exit":0}');
+		expect(
+			claudeToolResultContent([
+				{ type: 'output_text', text: 'done' },
+				{ type: 'input_image', image_url: 'https://example.invalid/remote.png' },
+			])
+		).toEqual([
+			{ type: 'text', text: 'done' },
+			{
+				type: 'text',
+				text: '{"image_url":"https://example.invalid/remote.png","type":"input_image"}',
+			},
+		]);
+	});
 	it('builds new Claude parent relationships without foreign reasoning signatures', () => {
 		const bytes = Buffer.from(
 			[

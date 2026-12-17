@@ -34,6 +34,48 @@ export function pendingTranslationSource(
 	return sources[0]?.[0] as ToolType | undefined;
 }
 
+/** A deferred migration of one tab, which waits only on that tab's source turn. */
+function deferredTabMigration(
+	session: Pick<TranslatableSession, 'providerMigration'>
+): string | undefined {
+	const state = session.providerMigration;
+	return state?.state === 'deferred' && state.tabId ? state.tabId : undefined;
+}
+
+/**
+ * Whether the agent's provider migration holds a turn on `tabId`.
+ *
+ * Every migration state holds the whole agent, except a deferred migration of ONE tab: it waits
+ * for that tab's source turn alone, so it holds that tab and any other tab that must translate
+ * too (an agent runs one migration at a time). A tab with nothing to translate runs. Without
+ * `provider` the second question is not asked: a spawn reaches main only after its send passed
+ * the translation gate. An unreadable tab is held, never guessed.
+ */
+export function migrationHoldsTab(
+	session: Pick<TranslatableSession, 'providerMigration'>,
+	tabId: string | undefined
+): boolean;
+export function migrationHoldsTab(
+	session: TranslatableSession,
+	tabId: string | undefined,
+	provider: ToolType | undefined
+): boolean;
+export function migrationHoldsTab(
+	session: Pick<TranslatableSession, 'providerMigration'>,
+	tabId: string | undefined,
+	provider?: ToolType
+): boolean {
+	if (!migrationHoldsTurns(session.providerMigration)) return false;
+	const deferredTabId = deferredTabMigration(session);
+	if (!deferredTabId || !tabId || deferredTabId === tabId) return true;
+	if (!provider) return false;
+	try {
+		return pendingTranslationSource(session as TranslatableSession, tabId, provider) !== undefined;
+	} catch {
+		return true;
+	}
+}
+
 /** A launch refusal: the owner must keep the message and its captured settings. */
 export class TranslationSendHeldError extends Error {
 	constructor(
@@ -60,11 +102,15 @@ export async function prepareTabForSend(
 	host: TranslationSendHost
 ): Promise<string | undefined> {
 	const session = host.getSession();
-	if (
-		migrationHoldsTurns(session.providerMigration) &&
-		!(session.providerMigration?.state === 'deferred' && session.providerMigration.tabId === tabId)
-	)
-		throw new TranslationSendHeldError('Provider translation requires review before sending.');
+	const deferredTabId = deferredTabMigration(session);
+	if (migrationHoldsTab(session, tabId, provider) && deferredTabId !== tabId)
+		// Another tab's deferred migration settles on its own: this send waits for it, no review.
+		throw deferredTabId
+			? new TranslationSendHeldError(
+					'Waiting for another tab to finish its context translation.',
+					true
+				)
+			: new TranslationSendHeldError('Provider translation requires review before sending.');
 	let source: ToolType | undefined;
 	try {
 		const pending = pendingTranslationSource(session, tabId, provider);

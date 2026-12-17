@@ -69,7 +69,7 @@ import {
 	resolveTabProvider,
 	PROVIDER_OVERRIDE_KEYS,
 } from '../../shared/maestro-lib/agents/providerSwap';
-import { migrationHoldsTurns } from '../../shared/maestro-lib/translation/session';
+import { migrationHoldsTab } from '../../shared/maestro-lib/translation/send';
 import { projectTabProvider } from '../utils/providerTabSessions';
 import { autoModelProblem } from '../../shared/autoTurn';
 import { isAutoModel, AUTO_MODEL } from '../../shared/autoModel';
@@ -688,7 +688,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		const destination = resolveTabProvider(snapshotTab, snapshot);
 		if (!getAgentPickerMeta(destination))
 			throw new Error(`Provider cannot run an AI tab: ${destination}`);
-		if (migrationHoldsTurns(snapshot.providerMigration))
+		if (migrationHoldsTab(snapshot, tabId))
 			throw new Error('Finish the current provider translation before changing providers.');
 		const projected = projectTabProvider(snapshot, snapshotTab, destination);
 		const patch: Partial<AITab> = {};
@@ -760,7 +760,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 				tab.runOn !== snapshotTab.runOn
 			)
 				throw new Error('Tab changed while validating provider settings; retry the operation.');
-			if (migrationHoldsTurns(session.providerMigration))
+			if (migrationHoldsTab(session, tabId))
 				throw new Error('Finish the current provider translation before changing providers.');
 			return {
 				...tab,

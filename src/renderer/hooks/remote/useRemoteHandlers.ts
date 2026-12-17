@@ -58,8 +58,10 @@ import {
 } from '../../services/crossAgentMentions';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { noteDirectDispatch } from '../../stores/retryStore';
-import { pendingTranslationSource } from '../../../shared/maestro-lib/translation/send';
-import { migrationHoldsTurns } from '../../../shared/maestro-lib/translation/session';
+import {
+	migrationHoldsTab,
+	pendingTranslationSource,
+} from '../../../shared/maestro-lib/translation/send';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
 import {
@@ -802,7 +804,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// can then hold the original message and its captured settings safely.
 				if (
 					pendingTranslationSource(session, dispatchTabId, session.toolType) ||
-					migrationHoldsTurns(session.providerMigration)
+					migrationHoldsTab(session, dispatchTabId)
 				) {
 					const queued = enqueuePromptForTab({
 						sessionId,

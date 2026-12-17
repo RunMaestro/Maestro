@@ -53,6 +53,7 @@ import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
+import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
 	keepHostFileTabBaseline,
@@ -1886,11 +1887,16 @@ export function registerPersistenceHandlers(
 				}
 				// Normalize after the merge, never before: a peer baseline can hold a
 				// stack in a form the stored side would not, and normalizing only one
-				// side would turn that into a conflict.
+				// side would turn that into a conflict. A tab's turn state never rests
+				// on disk: a save that skipped the renderer's persistence reset (a raw
+				// write of the live agent mid-turn) left a tab busy forever, and the
+				// tracked saves after it read that field as unchanged.
 				const sessionsToPersist = merged.map((session) =>
 					touchedIds.has(session.id)
-						? withoutFileTreeCache(
-								compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+						? withRestingAiTabs(
+								withoutFileTreeCache(
+									compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+								)
 							)
 						: session
 				);

@@ -298,6 +298,35 @@ describe('what processQueuedItem reports back', () => {
 	});
 });
 
+// A provider migration holds the tab: an item taken anyway (Force Send) used to resolve false with
+// its prompt gone and its tab left running a card no model saw.
+describe('an item a provider migration holds', () => {
+	it('goes back to the queue as it was, and its tab is released', async () => {
+		const item = queued('q1', 'after the translation');
+		setSession({
+			...session(),
+			executionQueue: [item],
+			providerMigration: {
+				operationId: 'op',
+				tabId: TAB,
+				destination: 'claude-code',
+				state: 'deferred',
+				verification: 'verified',
+			},
+		});
+		setSession(applyQueuedItemDispatch(session(), item));
+
+		await expect(useAgentStore.getState().processQueuedItem(SESSION, item, deps)).resolves.toBe(
+			false
+		);
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(session().executionQueue).toEqual([expect.objectContaining({ id: 'q1' })]);
+		expect(session().executionQueue[0].paused).toBeFalsy();
+		expect(session().aiTabs[0].state).toBe('idle');
+		expect(cardsFor('q1')).toBe(0);
+	});
+});
+
 describe('a dispatch that fails for a real reason', () => {
 	it('holds the prompt in the queue and says why', async () => {
 		setSession({ ...session(), executionQueue: [queued('q1', 'hello')] });

@@ -563,6 +563,120 @@ describe('deferred provider translation client', () => {
 	);
 });
 
+// Pedsidian: a one-tab deferral waited for every tab of a 30-tab agent, so it never finished and
+// held that tab's messages for good, and a second tab's translation was refused outright.
+describe('a one-tab deferral on a busy agent', () => {
+	const deferredReport: TranslationReport = {
+		success: false,
+		plan: { ...plan, tabId: 'tab' },
+		result: { success: false, state: 'deferred', plan: { ...plan, tabId: 'tab' }, mappings: [] },
+	};
+	const withSibling = (tabState: 'idle' | 'busy') => {
+		const original = useSessionStore.getState().sessions[0];
+		useSessionStore.setState({
+			sessions: [
+				{
+					...original,
+					state: 'busy',
+					aiTabs: [
+						{ ...original.aiTabs[0], state: tabState },
+						createMockAITab({ id: 'other', agentSessionId: 'other-source', state: 'busy' }),
+					],
+				},
+			],
+		});
+		vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([
+			{ sessionId: 'agent-ai-other', isTerminal: false } as any,
+		]);
+	};
+
+	it('finishes once its own tab is idle, while a sibling tab keeps running', async () => {
+		withSibling('idle');
+		translateProvider
+			.mockResolvedValueOnce(deferredReport)
+			.mockResolvedValueOnce({ success: true, plan: { ...plan, tabId: 'tab', status: 'ready' } })
+			.mockResolvedValueOnce({ success: false, error: 'Synthetic staging refusal' });
+		await requestProviderTranslation({ ...request, tabId: 'tab' });
+		const completion = requestProviderTranslation(
+			{ ...request, tabId: 'tab' },
+			{ waitForDeferred: true }
+		);
+		await vi.runAllTimersAsync();
+		expect((await completion).error).toBe('Synthetic staging refusal');
+		expect(translateProvider.mock.calls.map(([call]) => call.action)).toEqual([
+			'apply',
+			'plan',
+			'apply',
+		]);
+	});
+
+	it('names the waiting tab when another tab asks to apply, instead of a bare refusal', async () => {
+		withSibling('busy');
+		translateProvider.mockResolvedValueOnce(deferredReport);
+		await requestProviderTranslation({ ...request, tabId: 'tab' });
+		const refused = await requestProviderTranslation({ ...request, tabId: 'other' });
+		expect(refused).toEqual({
+			success: false,
+			error:
+				'Tab tab is translating its context once its own turn finishes. Translate this tab after it settles.',
+		});
+		// Let the first one settle: its tab goes idle and its preflight is refused.
+		translateProvider.mockResolvedValue({ success: false, error: 'Synthetic preflight refusal' });
+		useSessionStore.setState({
+			sessions: useSessionStore.getState().sessions.map((session) => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) => ({ ...tab, state: 'idle' as const })),
+			})),
+		});
+	});
+
+	it("does not defer a send because another tab's process is running", async () => {
+		withSibling('idle');
+		const original = useSessionStore.getState().sessions[0];
+		useSessionStore.setState({
+			sessions: [
+				{
+					...original,
+					toolType: 'codex',
+					aiTabs: original.aiTabs.map((tab) =>
+						tab.id === 'tab'
+							? {
+									...tab,
+									agentSessionId: null,
+									providerSessions: { 'claude-code': { agentSessionId: 'source-final' } },
+								}
+							: tab
+					),
+				},
+			],
+		});
+		const scoped = { ...plan, tabId: 'tab', status: 'ready' as const };
+		translateProvider.mockImplementation(async (call) =>
+			call.action === 'plan'
+				? { success: true, plan: scoped }
+				: {
+						success: true,
+						plan: scoped,
+						result: {
+							success: true,
+							state: 'committed',
+							plan: scoped,
+							mappings: [
+								{
+									tabId: 'tab',
+									sourceSessionId: 'source-final',
+									destinationSessionId: 'resumed',
+									artifacts: [],
+									lineage: {},
+								},
+							],
+						},
+					}
+		);
+		expect(await prepareProviderTranslationForSend('agent', 'tab', 'codex')).toBe('resumed');
+	});
+});
+
 // Grok carry-over through the renderer client, the path Edit Agent and the
 // remote settings edit share. Deterministic tests, not native qualification.
 describe('Grok provider translation client', () => {

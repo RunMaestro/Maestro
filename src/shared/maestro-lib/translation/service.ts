@@ -109,7 +109,7 @@ export interface TranslationServiceHost {
 	>;
 	providerConfig(provider: ToolType): Record<string, any>;
 	globalEnv(): Record<string, string>;
-	isBusy(session: TranslationServiceSession): boolean;
+	isBusy(session: TranslationServiceSession, tabId?: string): boolean;
 	findCodexSessionFile(sessionId: string, accountRoot: string): Promise<string | null>;
 	history(agentId: string): Promise<Array<{ agentSessionId?: string }>>;
 	execGit(
@@ -375,7 +375,7 @@ export class NativeTranslationService {
 			selectedUserResources: request.selectedUserResources ?? [],
 			projectResourcesIntoRepo: request.projectResourcesIntoRepo === true,
 		};
-		const busy = this.deps.isBusy(session);
+		const busy = this.deps.isBusy(session, request.tabId);
 		const limitations: TranslationLimitation[] = [];
 		// Maestro writes a Claude or Grok destination under the account folder itself
 		// and never creates that folder, so an account the provider has never used is
@@ -856,7 +856,7 @@ export class NativeTranslationService {
 					) !== canonicalJson(operation.plan.tabs.map((tab) => tab.tabId).sort())
 				)
 					throw new Error('Open tabs changed since preflight');
-				if (this.deps.isBusy(session)) throw new TranslationSourceBusyError();
+				if (this.deps.isBusy(session, operation.plan.tabId)) throw new TranslationSourceBusyError();
 				const actual = await this.identity(
 					session,
 					operation.plan.source.provider,

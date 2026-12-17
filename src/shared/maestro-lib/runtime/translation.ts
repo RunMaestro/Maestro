@@ -72,7 +72,7 @@ export function createRuntimeTranslationService(
 					)
 				: {};
 		},
-		isBusy: (agent) => registry.isBusy(agent.id),
+		isBusy: (agent, tabId) => registry.isBusy(agent.id, tabId),
 		findCodexSessionFile,
 		history: async (id) => {
 			const read = readHistory(paths, id, { limit: Number.MAX_SAFE_INTEGER });
