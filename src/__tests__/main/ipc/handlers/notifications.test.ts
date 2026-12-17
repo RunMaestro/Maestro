@@ -656,10 +656,16 @@ describe('Notification IPC Handlers', () => {
 
 				const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-notification-stop-'));
 				const pidFile = path.join(dir, 'speaker.pid');
+				// A killed process still answers kill(pid, 0) as a zombie until its new
+				// parent reaps it, which some hosts do late. A zombie has stopped, so
+				// ask ps for the state instead. ps exits non-zero once the pid is gone.
 				const isRunning = (pid: number): boolean => {
 					try {
-						process.kill(pid, 0);
-						return true;
+						return !actual
+							.execFileSync('ps', ['-o', 'stat=', '-p', String(pid)])
+							.toString()
+							.trim()
+							.startsWith('Z');
 					} catch {
 						return false;
 					}
