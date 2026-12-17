@@ -15,7 +15,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 
 let mockWindow: { windowId: string | null; isMainWindow: boolean } | null = null;
 vi.mock('../../../../renderer/contexts/WindowContext', () => ({
@@ -62,7 +62,7 @@ function seed(
 			},
 		],
 	});
-	useVoiceUiStore.setState({ minimized: options.minimized ?? true });
+	useVoiceUiStore.setState({ dockCollapsed: false, minimized: options.minimized ?? true });
 }
 
 const HOTKEYS = {
@@ -239,8 +239,25 @@ describe('VoiceDock (the live panel and the rail)', () => {
 		expect(useVoiceSessionStore.getState().state).toBe('listening');
 		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
 
-		fireEvent.click(screen.getByTestId('voice-dock-expand'));
-		expect(useVoiceUiStore.getState().minimized).toBe(true);
+		expect(screen.queryByTestId('voice-dock')).toBeNull();
+		// Closing or minimizing the floating control returns the dock.
+		act(() => useVoiceUiStore.getState().setMinimized(true));
+		expect(screen.getByTestId('voice-dock')).toBeTruthy();
+	});
+
+	it('minimizes to the active footer icon and restores without ending voice', () => {
+		render(
+			<>
+				<VoiceDock theme={mockTheme} />
+				<VoiceDockButton theme={mockTheme} />
+			</>
+		);
+		fireEvent.click(screen.getByTestId('voice-dock-minimize'));
+		expect(screen.queryByTestId('voice-dock')).toBeNull();
+		expect(screen.getByTestId('voice-dock-button').getAttribute('aria-pressed')).toBe('true');
+		fireEvent.click(screen.getByTestId('voice-dock-button'));
+		expect(screen.getByTestId('voice-dock')).toBeTruthy();
+		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
 	});
 
 	it('keeps the live glyph on the collapsed rail, without the label', () => {

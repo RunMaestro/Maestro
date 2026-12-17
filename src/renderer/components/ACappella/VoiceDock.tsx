@@ -23,7 +23,7 @@
  */
 
 import { memo, useCallback } from 'react';
-import { ChevronUp, Maximize2, Mic, Minimize2, Settings } from 'lucide-react';
+import { ChevronUp, Maximize2, Mic, Minus, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { VOICE_HUD_STATE_LABELS, voiceHudVisualState } from '../../../shared/acappella/hud-state';
 import { wakeWaitLabel } from '../../../shared/acappella/listen-mode';
@@ -54,11 +54,17 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const setDismissed = useVoiceSessionStore((s) => s.setDismissed);
 	const minimized = useVoiceUiStore((s) => s.minimized);
 	const setMinimized = useVoiceUiStore((s) => s.setMinimized);
+	const dockCollapsed = useVoiceUiStore((s) => s.dockCollapsed);
+	const setDockCollapsed = useVoiceUiStore((s) => s.setDockCollapsed);
 	const scope = useVoiceScope(theme);
 	const ownsSession = useOwnsVoiceSession();
 	const active = isVoiceSessionActive(state);
 
 	const toggleSession = useCallback(() => {
+		if (active && (!minimized || dockCollapsed)) {
+			setMinimized(true);
+			return;
+		}
 		if (active) {
 			void window.maestro.voice.stop().catch(() => undefined);
 			return;
@@ -68,7 +74,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		// listen mode, so push-to-talk never opens hot.
 		setDismissed(false);
 		void openVoiceMic({ scope: { kind: 'conductor' }, honorListenMode: true });
-	}, [active, setDismissed]);
+	}, [active, minimized, dockCollapsed, setMinimized, setDismissed]);
 
 	const hudOpen = active && !minimized;
 	const toggleHud = useCallback(() => {
@@ -103,12 +109,14 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		stateLabel,
 		scope,
 		hudOpen,
+		dockCollapsed,
+		minimizeDock: () => setDockCollapsed(true),
 		toggleSession,
 		toggleHud,
 		toggleMic,
 		openSettings,
 		toggleTitle: active
-			? `A Cappella: ${stateLabel} (${scope.label}). Click to turn voice off.`
+			? `A Cappella: ${stateLabel} (${scope.label}). ${!minimized || dockCollapsed ? 'Click to show voice controls.' : 'Click to turn voice off.'}`
 			: `A Cappella: talk to Maestro${hotkey}`,
 		hudTitle: hudOpen ? 'Hide the full voice panel' : 'Expand to the full voice panel',
 		micTitle: micOpen ? 'Shut the microphone (the session stays open)' : 'Open the microphone',
@@ -240,9 +248,7 @@ export const VoiceDock = memo(function VoiceDock({
 	}
 
 	// Expanded: idle voice lives entirely in the footer's `VoiceDockButton`.
-	if (!active) return null;
-
-	const HudIcon = hudOpen ? Minimize2 : Maximize2;
+	if (!active || hudOpen || model.dockCollapsed) return null;
 	const cornerButton =
 		'absolute top-1.5 flex items-center justify-center w-6 h-6 rounded transition-colors hover:bg-white/10';
 	return (
@@ -272,7 +278,19 @@ export const VoiceDock = memo(function VoiceDock({
 					aria-label={hudTitle}
 					aria-expanded={hudOpen}
 				>
-					<HudIcon className="w-3.5 h-3.5" />
+					<Maximize2 className="w-3.5 h-3.5" />
+				</button>
+
+				<button
+					type="button"
+					data-testid="voice-dock-minimize"
+					onClick={model.minimizeDock}
+					className={`${cornerButton} right-8`}
+					style={{ color: theme.colors.textDim }}
+					title="Minimize voice controls"
+					aria-label="Minimize voice controls"
+				>
+					<Minus className="w-3.5 h-3.5" />
 				</button>
 
 				{/* Room for the halo: its outer ring reaches ~1.85x the glyph. */}

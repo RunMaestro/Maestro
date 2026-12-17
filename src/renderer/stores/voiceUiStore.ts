@@ -48,6 +48,8 @@ interface VoiceUiState extends VoiceUiPrefs {
 	 * something that is not running.
 	 */
 	minimized: boolean;
+	/** The dock panel is tucked into its footer icon. Never persisted. */
+	dockCollapsed: boolean;
 	/**
 	 * The user muted the assistant's voice from the HUD. Also session-scoped: a
 	 * mute that survived a restart is how someone ends up with a voice assistant
@@ -91,6 +93,7 @@ interface VoiceUiActions {
 	setHudPosition: (position: VoiceHudPosition | null) => Promise<void>;
 	setMinimizeBehavior: (behavior: VoiceHudMinimizeBehavior) => Promise<void>;
 	setMinimized: (minimized: boolean) => void;
+	setDockCollapsed: (collapsed: boolean) => void;
 	setMuted: (muted: boolean) => void;
 	/**
 	 * Remember a listen mode without main. Only the fallback for when main cannot
@@ -157,6 +160,7 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 	// Operator is meant to be talked to, not looked at. The dock's expand
 	// control (or a refusal that needs explaining) brings the full HUD up.
 	minimized: true,
+	dockCollapsed: false,
 	muted: false,
 	wakePhrases: {},
 	holdThresholdMs: DEFAULT_HOLD_THRESHOLD_MS,
@@ -203,7 +207,8 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 		await persistUi({ minimizeBehavior });
 	},
 
-	setMinimized: (minimized) => set({ minimized }),
+	setMinimized: (minimized) => set({ minimized, dockCollapsed: false }),
+	setDockCollapsed: (dockCollapsed) => set({ dockCollapsed }),
 
 	setMuted: (muted) => set({ muted }),
 

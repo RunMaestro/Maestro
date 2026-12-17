@@ -66,6 +66,8 @@ export type OperatorAction =
 	| { kind: 'open-tab'; tab: OperatorTabKind; url?: string }
 	/** Close the tab in front, as its close button does (reopen brings it back). */
 	| { kind: 'close-tab' }
+	/** Stage text in the current AI composer without sending it. */
+	| { kind: 'composer-input'; text: string }
 	/**
 	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
 	 * without it the text waits at the prompt ("type ..."). The session only
@@ -401,6 +403,12 @@ export function matchOperatorCommand(
 	if (UNREAD_WHATS_NEXT.test(text)) {
 		return { kind: 'navigate', request: { action: 'unread', direction: 'next' } };
 	}
+
+	const composer =
+		/^\s*(?:please\s+)?(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?(?:current\s+)?(?:input|message box|composer|tab input)\s*[.!?]?$/i.exec(
+			utterance
+		);
+	if (composer) return { kind: 'composer-input', text: composer[1] };
 
 	const terminal = matchTerminalInput(utterance);
 	if (terminal) return { kind: 'terminal-input', ...terminal };

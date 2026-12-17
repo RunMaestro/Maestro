@@ -61,6 +61,7 @@ export const ROUTE_SYSTEM_PROMPT = [
 	'You route spoken instructions inside Maestro, a desktop app that runs several AI coding agents at once.',
 	'Given one utterance and the list of running agents, decide which agent it is for, what to do with tabs, and what prompt to actually send.',
 	'',
+	'- For interface control, set "intent": "operate" and "prompt" to one supported command: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, close this tab, or type <text> into the current input. These actions control Maestro and must never be sent as agent chat. For an unsupported interface action, ask with "clarify" instead of sending it to an agent.',
 	'Rules:',
 	'- Answer with ONE JSON object and nothing else. No prose, no code fence.',
 	'- "target" is either the string "conductor" or {"sessionId": "<an id from the roster>"}. Never invent an id.',
@@ -286,6 +287,7 @@ export function parseRouteDecision(
 	const prompt = asNonEmptyString(parsed?.prompt) ?? fallbackPrompt.trim();
 	const tabName = tabAction === 'new' ? asNonEmptyString(parsed?.tabName) : undefined;
 	const navigate = parsed?.intent === 'navigate';
+	const operate = parsed?.intent === 'operate';
 	const clarify = asSpokenLine(parsed?.clarify);
 
 	return {
@@ -295,7 +297,7 @@ export function parseRouteDecision(
 		tabName,
 		prompt,
 		confidence: clampConfidence(parsed?.confidence),
-		...(navigate ? { intent: 'navigate' as const } : {}),
+		...(navigate ? { intent: 'navigate' as const } : operate ? { intent: 'operate' as const } : {}),
 		// A model that asked a question instead of guessing did the right thing, so
 		// the question survives parsing. Everything else on the decision is still
 		// filled in: if the user answers, the answer routes; if the turn is
@@ -305,7 +307,7 @@ export function parseRouteDecision(
 		// Sent as it stands, its empty prompt would reach whatever agent the
 		// conductor falls back to, so it becomes the question instead.
 		clarify: clarify ?? (navigate && !agent ? NAVIGATE_WHERE_QUESTION : undefined),
-		reply: asSpokenLine(parsed?.reply),
+		reply: operate ? undefined : asSpokenLine(parsed?.reply),
 	};
 }
 

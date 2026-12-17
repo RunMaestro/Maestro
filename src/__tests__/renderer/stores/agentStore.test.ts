@@ -1218,7 +1218,8 @@ describe('agentStore', () => {
 					dispatchRecoveryGeneration: 1,
 					translationHold: {
 						provider: 'codex',
-						reason: 'Review context translation before sending this message.',
+						reason:
+							'Review context translation before sending this message. new-warning: Review this change',
 					},
 				},
 			]);

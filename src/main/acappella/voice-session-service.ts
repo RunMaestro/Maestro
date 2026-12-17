@@ -1627,6 +1627,26 @@ export class VoiceSessionService {
 				return;
 			}
 
+			if (decision.intent === 'operate') {
+				const command =
+					scope.kind === 'conductor' && this.operate
+						? matchOperatorCommand(decision.prompt, roster)
+						: null;
+				if (command) await this.runOperatorAction(command, roster, turn);
+				else
+					await this.askForClarification(
+						{
+							...decision,
+							clarify:
+								'Which Maestro control do you want to use? I could not match that interface action.',
+						},
+						context,
+						utterance,
+						turn
+					);
+				return;
+			}
+
 			// Talking, not sending. The floor comes straight back, so the next thing
 			// said continues the same exchange rather than starting a new one.
 			if (isConversationalReply(decision)) {

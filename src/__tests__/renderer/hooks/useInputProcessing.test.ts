@@ -51,6 +51,13 @@ vi.mock('../../../renderer/services/chatSteering', async (importOriginal) => {
 	};
 });
 
+// A send queued only for its context translation is dispatched through the queue at once;
+// assert the hand-off, not the dispatch it starts (queuedPrompt's own suite covers that).
+vi.mock('../../../renderer/services/queuedPrompt', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../renderer/services/queuedPrompt')>();
+	return { ...actual, sendQueuedItemNow: vi.fn(() => true) };
+});
+
 vi.mock('../../../renderer/services/aiCommand', () => ({
 	requestAiCommand: vi.fn().mockResolvedValue(undefined),
 	acceptAiCommand: vi.fn(),
@@ -64,6 +71,7 @@ vi.mock('../../../renderer/services/sideQuestion', () => ({
 
 import { useInputProcessing } from '../../../renderer/hooks/input/useInputProcessing';
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
+import { sendQueuedItemNow } from '../../../renderer/services/queuedPrompt';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { keepTurnForHost } from '../../../renderer/services/hostedQueuedTurn';
@@ -3304,6 +3312,67 @@ describe('useInputProcessing', () => {
 				}
 			);
 			expect(window.maestro.process.spawn).toHaveBeenCalled();
+		});
+
+		describe('a tab whose context must be translated first', () => {
+			// The tab's conversation lives on Claude; the agent now runs Codex. Only the
+			// queue's dispatch runs the translation gate, so the send is queued either way.
+			const makeTranslationSession = () =>
+				createMockSession({
+					toolType: 'codex',
+					state: 'busy',
+					aiTabs: [
+						createMockTab({
+							id: 'tab-1',
+							state: 'idle',
+							agentSessionId: null,
+							providerSessions: { 'claude-code': { agentSessionId: 'claude-native' } },
+						} as Partial<AITab>),
+						createMockTab({ id: 'tab-2', state: 'busy' }),
+					],
+					activeTabId: 'tab-1',
+				});
+
+			it('a Force Send is queued and dispatched at once, ahead of earlier queued work', async () => {
+				useSettingsStore.setState({ forcedParallelExecution: true } as any);
+				const session = makeTranslationSession();
+				// The tab already holds a waiting message, as in the reported incident.
+				const earlier = {
+					id: 'earlier',
+					timestamp: 1,
+					tabId: 'tab-1',
+					type: 'message' as const,
+					text: 'queued first',
+				};
+				session.executionQueue = [earlier];
+
+				await runInput({ activeSession: session, inputValue: 'forced message' }, undefined, {
+					forceParallel: true,
+				});
+
+				const updated = getFirstUpdatedSession(session);
+				const forced = updated.executionQueue.find((item) => item.text === 'forced message');
+				expect(forced?.forceParallel).toBe(true);
+				expect(sendQueuedItemNow).toHaveBeenCalledWith(session.id, forced!.id);
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			});
+
+			it('an ordinary send still waits behind the other tab', async () => {
+				await runInput({ activeSession: makeTranslationSession(), inputValue: 'plain message' });
+
+				expect(sendQueuedItemNow).not.toHaveBeenCalled();
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			});
+
+			it('a held send stays held', async () => {
+				useSettingsStore.setState({ forcedParallelExecution: true } as any);
+				await runInput({ activeSession: makeTranslationSession(), inputValue: 'held' }, undefined, {
+					forceParallel: true,
+					hold: true,
+				});
+
+				expect(sendQueuedItemNow).not.toHaveBeenCalled();
+			});
 		});
 
 		it('sends immediately when forceParallel and AutoRun is active but tab is idle', async () => {

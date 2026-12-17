@@ -303,3 +303,21 @@ describe('limitSpokenReply', () => {
 		expect(limitSpokenReply('   ', 2)).toBe('');
 	});
 });
+
+describe('Operator route parsing', () => {
+	it('preserves an interface action without converting it to a send', () => {
+		expect(
+			parseRouteDecision(
+				JSON.stringify({
+					target: 'conductor',
+					tabAction: 'current',
+					prompt: 'next unread',
+					confidence: 0.9,
+					intent: 'operate',
+				}),
+				CONTEXT,
+				'Take me to whatever needs me next'
+			)
+		).toMatchObject({ intent: 'operate', prompt: 'next unread' });
+	});
+});

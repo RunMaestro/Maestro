@@ -184,3 +184,7 @@ A doable thing has been stated, so send it:
 	"confidence": 0.8
 }
 ```
+
+## Interface control
+
+- For interface control, set "intent": "operate" and "prompt" to one supported command: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, close this tab, or type <text> into the current input. These actions control Maestro and must never be sent as agent chat. For an unsupported interface action, ask with "clarify" instead of sending it to an agent.

@@ -415,3 +415,13 @@ describe('matchTerminalRunAnswer', () => {
 		}
 	});
 });
+
+describe('Operator typing', () => {
+	it('keeps typed content out of agent chat', () => {
+		expect(matchOperatorCommand('type Review this change into the current input', ROSTER)).toEqual({
+			kind: 'composer-input',
+			text: 'Review this change',
+		});
+		expect(matchOperatorCommand('Review this change', ROSTER)).toBeNull();
+	});
+});

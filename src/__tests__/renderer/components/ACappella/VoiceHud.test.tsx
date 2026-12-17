@@ -195,6 +195,7 @@ beforeEach(() => {
 		hudPosition: null,
 		minimizeBehavior: 'manual',
 		minimized: false,
+		dockCollapsed: false,
 		muted: false,
 		loaded: true,
 		listenMode: 'hands-free',
@@ -1954,7 +1955,7 @@ describe('VoiceHud desktop window', () => {
 		expect(api.hide).not.toHaveBeenCalled();
 	});
 
-	it('handles minimize through the owning store and close through the voice service', async () => {
+	it('returns to the dock on minimize and close without ending the session', async () => {
 		renderHud();
 		startSession();
 		act(() => commandHandler?.({ type: 'minimize' }));
@@ -1962,8 +1963,10 @@ describe('VoiceHud desktop window', () => {
 		expect(api.hide).toHaveBeenCalledWith('acappella-voice');
 		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
 		await act(async () => commandHandler?.({ type: 'close' }));
-		expect(window.maestro.voice.stop).toHaveBeenCalledOnce();
-		expect(useVoiceSessionStore.getState().dismissed).toBe(true);
+		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
+		expect(useVoiceSessionStore.getState().dismissed).toBe(false);
+		expect(useVoiceUiStore.getState().minimized).toBe(true);
+		expect(useVoiceUiStore.getState().dockCollapsed).toBe(false);
 	});
 
 	it('renders the same controls from a seed and routes commands without a second voice subscription', async () => {

@@ -134,9 +134,13 @@ describe('translate at send', () => {
 	it.each(['warning', 'block'] as const)('holds a new %s without importing', async (severity) => {
 		const { session, host, plan } = scenario();
 		plan.limitations = [{ code: 'new-limit', severity, message: 'Needs review' }];
-		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
-			TranslationSendHeldError
+		const held = await prepareTabForSend('tab', 'codex', host).then(
+			() => undefined,
+			(error: unknown) => error
 		);
+		expect(held).toBeInstanceOf(TranslationSendHeldError);
+		// The reason names what needs review, so the user is not left guessing.
+		expect((held as Error).message).toContain('new-limit: Needs review');
 		expect(host.translate).toHaveBeenCalledTimes(1);
 		expect(session.aiTabs[0].agentSessionId).toBeNull();
 		expect(host.onProgress).toHaveBeenLastCalledWith(undefined);

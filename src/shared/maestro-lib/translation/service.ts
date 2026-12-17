@@ -288,7 +288,7 @@ export class NativeTranslationService {
 			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
 			return bundle;
 		}
-		const file =
+		let file =
 			identity.provider === 'claude-code'
 				? this.paths.join(
 						identity.nativeSessionRoot ?? this.paths.join(identity.accountRoot, 'projects'),
@@ -298,13 +298,47 @@ export class NativeTranslationService {
 				: await this.deps.findCodexSessionFile(sessionId, identity.accountRoot);
 		if (!file) throw new Error(`Selected native session missing for tab ${tabId}`);
 		await assertTranslationTarget(file, nativeTranscriptRoot(identity, this.paths), this.nativeFs);
-		const stat = await this.nativeFs.stat(file);
+		let stat;
+		let missingNativePath: string | undefined;
+		try {
+			stat = await this.nativeFs.stat(file);
+		} catch (error) {
+			if (identity.provider !== 'claude-code' || (error as NodeJS.ErrnoException).code !== 'ENOENT')
+				throw error;
+			// Only a missing file permits recovery. A dangling link is not missing ownership.
+			const exists = await this.nativeFs.lstat(file).then(
+				() => true,
+				(entryError) => {
+					if ((entryError as NodeJS.ErrnoException).code === 'ENOENT') return false;
+					throw entryError;
+				}
+			);
+			if (exists) throw error;
+			missingNativePath = file;
+			file = `${file}.maestro-presanitize.bak`;
+			await assertTranslationTarget(
+				file,
+				nativeTranscriptRoot(identity, this.paths),
+				this.nativeFs
+			);
+			stat = await this.nativeFs.stat(file);
+		}
 		const bytes = await this.nativeFs.readFile(file);
 		const after = await this.nativeFs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)
 			throw new Error('Native source changed during snapshot');
 		const bundle = adapter.extract(identity, tabId, sessionId, bytes);
 		bundle.artifacts[0].sourcePath = file;
+		if (missingNativePath) {
+			bundle.artifacts[0].metadata = { ...bundle.artifacts[0].metadata, missingNativePath };
+			bundle.limitations.push({
+				code: 'native-backup-recovery',
+				severity: 'warning',
+				tabId,
+				message:
+					'The live Claude transcript is missing. Conversion uses its pre-sanitization backup, which may omit later history. Original backup bytes are preserved; the live transcript is not restored or overwritten.',
+			});
+		}
 		return bundle;
 	}
 	private async prepare(request: TranslationRequest): Promise<TranslationJournal> {
@@ -920,6 +954,20 @@ export class NativeTranslationService {
 								)
 							);
 							if (!identity) throw new Error('Native source is outside selected provider accounts');
+							const missingNativePath = artifact.metadata?.missingNativePath;
+							if (typeof missingNativePath === 'string') {
+								const exists = await this.nativeFs.lstat(missingNativePath).then(
+									() => true,
+									(error) => {
+										if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+										throw error;
+									}
+								);
+								if (exists)
+									throw new Error(
+										'Native source reappeared since backup preflight; build a new plan'
+									);
+							}
 							await assertTranslationTarget(
 								artifact.sourcePath,
 								nativeTranscriptRoot(identity, this.paths),

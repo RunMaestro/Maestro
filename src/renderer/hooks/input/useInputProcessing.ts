@@ -38,7 +38,7 @@ import {
 } from '../../utils/providerTabSessions';
 import { routeQueuedAutoItem, settleAutoTurn, turnSpawnSettings } from '../../services/autoTurn';
 import type { AutoRouteStamp } from '../../../shared/autoTurn';
-import { buildQueuedMessageItem } from '../../services/queuedPrompt';
+import { buildQueuedMessageItem, sendQueuedItemNow } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import {
 	deriveConversationTitle,
@@ -1544,16 +1544,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
 
-				const shouldQueue =
+				// A tab whose context must be translated first sends through the queue, whose
+				// dispatch runs the translation gate and holds the message on a review.
+				const translationPending =
+					!!liveTab &&
+					Boolean(
+						pendingTranslationSource(
+							liveSession,
+							liveTab.id,
+							resolveTabProvider(liveTab, liveSession)
+						)
+					);
+				const mustWait =
 					hostedTurn ||
-					(liveTab &&
-						Boolean(
-							pendingTranslationSource(
-								liveSession,
-								liveTab.id,
-								resolveTabProvider(liveTab, liveSession)
-							)
-						)) ||
 					options?.hold ||
 					comingHome ||
 					connectionHold ||
@@ -1566,6 +1569,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						: isReadOnlyMode
 							? liveTab?.state === 'busy'
 							: (liveSession.state === 'busy' && !canWriteBypassQueue()) || isAutoRunActive);
+				const shouldQueue = mustWait || translationPending;
+				// Queued for the translation gate alone, it would otherwise run now: the queue
+				// dispatches it at once. Left to wait, a Force Send sat behind the head of the
+				// queue as a card with no Force Send of its own.
+				const sendThroughQueueNow = translationPending && !mustWait;
 
 				logger.info('[processInput] Queue decision:', undefined, {
 					sessionId: activeSession.id.substring(0, 8),
@@ -1582,7 +1590,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
+					translationPending,
 					shouldQueue,
+					sendThroughQueueNow,
 					queueLength: liveSession.executionQueue.length,
 				});
 
@@ -1632,6 +1642,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					routeQueuedAutoItem(resolvedSessionId, queuedItem);
 					if (options?.steer) {
 						void steerQueuedItemOrExplain(resolvedSessionId, queuedItem.id);
+					} else if (sendThroughQueueNow) {
+						sendQueuedItemNow(resolvedSessionId, queuedItem.id);
 					}
 
 					clearComposerUnlessTaken();

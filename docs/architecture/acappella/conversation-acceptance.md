@@ -171,12 +171,13 @@ and speaking in each theme.
 (outlined ring, filled disc, dashed spinner ring, error ring). The bound scope in the agent's own
 colour, legible against the panel. Nothing spilling out of the widget.
 
-### 8. Minimize keeps the audio, close stops it
+### 8. Minimize keeps the audio, close returns to the dock (desktop) or stops it (browser)
 
 **Do:** while a reply is being spoken, press the `-` button. Then restore, and press the ESC pill.
 
 **Look for:** minimize collapsing the HUD to a small indicator with the reply STILL AUDIBLE and a
-visible way back. Close stopping the speech and ending the session.
+visible way back. On desktop, the ESC pill returns the controls to the Left Bar dock with the session
+still live. In the browser, close stops the speech and ends the session.
 
 A control that hides itself must not silently leave a hot microphone, and a close button that only
 hides leaves audio coming from nowhere. This is the one pair in the feature where getting it

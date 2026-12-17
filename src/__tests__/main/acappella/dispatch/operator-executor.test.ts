@@ -92,6 +92,7 @@ function setup(
 				...options.navigated,
 			})
 		),
+		editDraft: vi.fn(async () => ({ success: true })),
 		openSurface: vi.fn(),
 		openTerminalTab: vi.fn(async () => ({ success: true, tabId: 'term-1' })),
 		openBrowserTab: vi.fn(async () => ({ success: true, tabId: 'web-1' })),
@@ -379,5 +380,35 @@ describe('createVoiceOperatorExecutor: open-surface', () => {
 		await expect(
 			operate({ kind: 'open-surface', surface: 'nowhere' }, { roster: ROSTER })
 		).rejects.toBeInstanceOf(VoiceDispatchError);
+	});
+});
+
+describe('Operator composer input', () => {
+	it('refuses typing when the visible tab is not an AI composer', async () => {
+		const { operate, bridge } = setup({
+			navigated: { location: { ...AT_AUTH, tabKind: 'browser' } },
+		});
+		const result = await operate(
+			{ kind: 'composer-input', text: 'Review this change' },
+			{ roster: ROSTER }
+		);
+		expect(result.ok).toBe(false);
+		expect(bridge.editDraft).not.toHaveBeenCalled();
+	});
+
+	it('edits the current draft without dispatching', async () => {
+		const { operate, bridge, navigate } = setup();
+		const result = await operate(
+			{ kind: 'composer-input', text: 'Review this change' },
+			{ roster: ROSTER }
+		);
+		expect(result.ok).toBe(true);
+		expect(bridge.editDraft).toHaveBeenCalledWith({
+			action: 'edit',
+			sessionId: AT_AUTH.agentId,
+			tabIds: [AT_AUTH.tabId],
+			text: 'Review this change',
+		});
+		expect(navigate).not.toHaveBeenCalled();
 	});
 });

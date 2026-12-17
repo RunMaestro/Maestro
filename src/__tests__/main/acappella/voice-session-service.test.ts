@@ -945,6 +945,42 @@ describe('VoiceSessionService Operator', () => {
 		expect(h.brain.contexts).toHaveLength(1);
 	});
 
+	it('executes a paraphrased interface request instead of sending chat', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: 'conductor',
+			tabAction: 'current',
+			prompt: 'next unread',
+			confidence: 0.9,
+			intent: 'operate',
+			reply: 'I can help with that.',
+		};
+		await start(h);
+		h.service.submitUtterance('Take me to whatever needs me next');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			{ roster: makeRoster() }
+		);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('asks about an unsupported interface action and never forwards it as chat', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: 'conductor',
+			tabAction: 'current',
+			prompt: 'rearrange every window',
+			confidence: 0.9,
+			intent: 'operate',
+		};
+		await start(h);
+		h.service.submitUtterance('Rearrange my workspace');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
 	it('lands on what a navigate decision names, and sends nothing to it', async () => {
 		const { h, operate } = operatorHarness();
 		h.brain.decision = {

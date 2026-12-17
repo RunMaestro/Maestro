@@ -7,22 +7,11 @@
  * renders nothing until there is something to show: a live session, an error
  * worth reading, or the dev harness in a development build.
  *
- * **Minimize and close are different actions, and must stay that way.**
- * Minimize hides the widget and leaves the session running, handing the
- * indicator to `VoiceDock` at the foot of the Left Bar; close ENDS the
- * session. That pairing is the opposite of the media player's, and deliberately
- * so: there, sound is the evidence that something is still running, so hiding
- * the widget is safe. Here, silence is - a microphone with no visible surface is
- * one the user cannot see, so the button that hides the widget must leave an
- * indicator behind, and the button that looks like an exit must actually close
- * the floor.
+ * Desktop minimize and close return control to the Left Bar dock while keeping
+ * the session and microphone active. The footer icon remains the session toggle.
+ * In the browser and dev harness, close ends the session. The talk button shuts
+ * the microphone without ending the session.
  *
- * **Only Escape closes it.** Escape and the ESC pill are the one way the widget
- * leaves the screen. The talk button shuts the MICROPHONE and keeps the session;
- * a session that ends on its own (the idle timeout, the stop word) leaves the
- * widget where it was, showing a closed microphone one click from open. A
- * control row where one button quietly hangs up, or a panel that vanishes while
- * someone is reading it, is a surface people stop trusting.
  * In the browser build, blocking modals temporarily hide the in-app HUD.
  * Desktop widgets stay visible over other apps and Spaces.
  *
@@ -322,18 +311,21 @@ export function VoiceHud({
 
 	// Escape and the ESC pill do exactly the same thing, from one callback: end
 	// the session, then hide. Stopping an already-idle session is a no-op in the
-	// service, so closing the harness (idle, HUD open) works too. It is also the
-	// ONLY thing that hides the widget, and it takes the "just for now" wait with
-	// it, so the next conversation starts on the stored default.
+	// service, so closing the harness (idle, HUD open) works too. Closing the
+	// desktop widget instead hands the live session back to the dock.
 	const handleClose = useCallback(() => {
 		setWaitPickerOpen(false);
 		if (relayCommand({ type: 'close' })) return;
+		if (desktopAuthority && active) {
+			setMinimized(true);
+			return;
+		}
 		void actions.stop();
 		setMinimized(false);
 		setDismissed(true);
 		setWaitPickerOpen(false);
 		void setSendWait(null).catch(() => undefined);
-	}, [actions, setDismissed, setMinimized, setSendWait, relayCommand]);
+	}, [actions, setDismissed, setMinimized, setSendWait, relayCommand, desktopAuthority, active]);
 
 	// The other button. It does NOT touch the session, or the microphone.
 	const handleMinimize = useCallback(() => {
@@ -1118,7 +1110,7 @@ export function VoiceHud({
 			title={`${scope.label}${scope.tabLabel ? ` / ${scope.tabLabel}` : ''}`}
 			subtitle={stateLabel}
 			onClose={handleClose}
-			closeLabel="End voice session (Esc)"
+			closeLabel="Return to voice dock (Esc)"
 			actions={
 				<>
 					{visualState === 'speaking' && speech && (

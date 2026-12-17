@@ -907,6 +907,10 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
 
 ### Acappella-specific audit notes
 
+Voice Operator typing uses `maestro-cli drafts edit` through the same
+`remote:draftCommand` service. Natural interface requests use the existing
+`nav`, `open`, and tab commands rather than agent chat.
+
 - **A Cappella: what `maestro-cli voice` leaves out.** The session, the
   HUD controls, providers, voices, keys, paired devices and the wake word
   are covered (see the Covered table). What remains: - **Pairing a device** (the QR code, Approve, Deny). Deliberate, not
@@ -916,7 +920,8 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
   request would remove the step. Everything after pairing has a verb. - **Holding the talk button.** A hold has no non-interactive form. `voice
 listen on` then `voice listen off --send` is the same pair of calls the
   press and the release make. - **Expanding or docking the HUD** (the voice panel's Expand control, the
-  HUD's minimize button). Not built: whether the HUD is docked is renderer
+  HUD's minimize/close buttons, and collapsing the dock to its active footer
+  icon). Not built: whether the HUD is docked is renderer
   state in the window that owns the session, and a verb needs a main-side
   request to that window first (`requestFromRenderer()`). The rest of the
   panel has verbs: its microphone is `voice listen on|off`, its mode switch

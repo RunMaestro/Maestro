@@ -31,7 +31,7 @@ export type RouteTabAction = (typeof ROUTE_TAB_ACTIONS)[number];
  * picking an agent and a tab IS the hard part, and every Brain already does it
  * under one grammar. A navigation is a route whose prompt is not sent.
  */
-export const ROUTE_INTENTS = ['send', 'navigate'] as const;
+export const ROUTE_INTENTS = ['send', 'navigate', 'operate'] as const;
 
 export type RouteIntent = (typeof ROUTE_INTENTS)[number];
 
@@ -47,6 +47,7 @@ export interface RouteDecision {
 	/** 0 to 1. A low-confidence decision may be confirmed out loud before dispatch. */
 	confidence: number;
 	/** `navigate` lands the user on the target without sending anything. Absent means `send`. */
+	// operate interprets prompt as an interface command, never an agent message.
 	intent?: RouteIntent;
 	/**
 	 * When set, this is NOT a dispatch: it is one spoken line the user has to

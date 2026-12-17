@@ -163,7 +163,12 @@ export async function prepareTabForSend(
 			!translationWarningsAccepted(plan, host.getSession().providerMigration)
 		)
 			throw new TranslationSendHeldError(
-				'Review context translation before sending this message.',
+				`Review context translation before sending this message. ${plan.limitations
+					.filter(
+						(limitation) => limitation.severity === 'block' || limitation.severity === 'warning'
+					)
+					.map((limitation) => `${limitation.code}: ${limitation.message}`)
+					.join(' ')}`.trim(),
 				false,
 				preflight
 			);
