@@ -45,9 +45,20 @@ vi.mock('../../../renderer/contexts/WindowContext', () => ({
 }));
 
 let mockHasActiveShellCommands = false;
+const mockShellCommandListeners = new Set<() => void>();
+function setMockHasActiveShellCommands(active: boolean): void {
+	mockHasActiveShellCommands = active;
+	for (const listener of [...mockShellCommandListeners]) listener();
+}
 vi.mock('../../../renderer/services/shellCommand', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/services/shellCommand')>()),
 	hasActiveShellCommands: () => mockHasActiveShellCommands,
+	subscribeActiveShellCommands: (listener: () => void) => {
+		mockShellCommandListeners.add(listener);
+		return () => {
+			mockShellCommandListeners.delete(listener);
+		};
+	},
 }));
 
 vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
@@ -108,6 +119,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		vi.clearAllMocks();
 		mockIsLifecycleOwner = true;
 		mockHasActiveShellCommands = false;
+		mockShellCommandListeners.clear();
 		useRestartPendingStore.getState().clear();
 		useFeedbackDraftStore.getState().reset();
 		useNotificationStore.setState({ toasts: [] });
@@ -1110,5 +1122,38 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			screen.getByText(/Auto Runs are in progress and shell commands are running\./)
 		).toBeInTheDocument();
 		expect(screen.queryByText('Restart and Resume Auto Run')).not.toBeInTheDocument();
+	});
+
+	it('updates the restart dialog reactively when a shell command starts and finishes', async () => {
+		startResumableRun();
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+
+		await waitFor(() => {
+			expect(screen.getByText('Auto Run will resume')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+
+		act(() => {
+			setMockHasActiveShellCommands(true);
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(
+			screen.getByText(/Auto Runs are in progress and shell commands are running\./)
+		).toBeInTheDocument();
+		expect(screen.queryByText('Restart and Resume Auto Run')).not.toBeInTheDocument();
+
+		act(() => {
+			setMockHasActiveShellCommands(false);
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Auto Run will resume')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
 	});
 });

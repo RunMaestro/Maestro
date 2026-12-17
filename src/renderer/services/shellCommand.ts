@@ -44,6 +44,19 @@ export const SHELL_COMMAND_OUTPUT_LIMIT = 200_000;
  * reach the right process without knowing about session ids.
  */
 const activeRuns = new Map<string, { runSessionId: string; markCancelled: () => void }>();
+const activeRunsListeners = new Set<() => void>();
+
+function notifyActiveRunsChanged(): void {
+	for (const listener of [...activeRunsListeners]) listener();
+}
+
+/** Subscribe to active shell command starts and completions. Returns unsubscribe. */
+export function subscribeActiveShellCommands(listener: () => void): () => void {
+	activeRunsListeners.add(listener);
+	return () => {
+		activeRunsListeners.delete(listener);
+	};
+}
 
 /** Count of in-flight command-card shell runs (`!` commands) in this renderer. */
 export function getActiveShellCommandCount(): number {
@@ -191,6 +204,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 			cancelled = true;
 		},
 	});
+	notifyActiveRunsChanged();
 
 	const flush = (): void => {
 		if (!pending) return;
@@ -243,6 +257,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 	const finish = (exitCode: number): void => {
 		if (!activeRuns.has(outputLogId)) return; // Already settled.
 		activeRuns.delete(outputLogId);
+		notifyActiveRunsChanged();
 		unsubscribeData();
 		unsubscribeStderr();
 		unsubscribeExit();

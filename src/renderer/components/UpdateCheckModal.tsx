@@ -33,6 +33,7 @@ import { useIsLifecycleOwner } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
 import { hasActiveShellCommands } from '../services/shellCommand';
+import { useHasActiveShellCommands } from '../hooks/ui/useHasActiveShellCommands';
 import { performDeferredRestart, type DeferredRestartResult } from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { formatSize } from '../../shared/formatters';
@@ -135,13 +136,14 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const otherAgentsBusy = useSessionStore((s) =>
 		s.sessions.some((session) => session.state === 'busy' && !runningBatchIds.includes(session.id))
 	);
+	const shellCommandsActive = useHasActiveShellCommands();
 	// An older build may predate Auto Run restart-resume, so a rollback restart
 	// never promises it (and never saves runs it cannot honor).
 	const resumableCount = activeDownloadKind === 'rollback' ? 0 : resumableAutoRunIds.length;
 	const onlyResumableWork =
 		resumableCount > 0 &&
 		!otherAgentsBusy &&
-		!hasActiveShellCommands() &&
+		!shellCommandsActive &&
 		runningBatchIds.length === resumableCount;
 	const autoRunNoun = resumableCount === 1 ? 'Auto Run' : 'Auto Runs';
 	const [savingAutoRuns, setSavingAutoRuns] = useState(false);
@@ -586,7 +588,6 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							) : (
 								<>
 									{(() => {
-										const shellCommandsActive = hasActiveShellCommands();
 										if (anySessionBusy && anyBatchRunning && shellCommandsActive) {
 											return 'Agents are working, Auto Runs are in progress, and shell commands are running.';
 										}
