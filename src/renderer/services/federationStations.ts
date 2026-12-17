@@ -52,7 +52,7 @@ interface StationLink {
 }
 
 let linkMutationVersion = 0;
-let confirmedMainStationLinks: StationLink[] | null = null;
+let confirmedMainStationRecords: LinkedStationRecord[] | null = null;
 const stationMutationVersions = new Map<string, number>();
 const pendingStationMutations = new Map<string, StationLink>();
 const pendingStationPromises = new Map<string, { linked: boolean; promise: Promise<boolean> }>();
@@ -165,20 +165,26 @@ function mergeCollapsedFlags(records: readonly LinkedStationRecord[]): StationLi
 	}));
 }
 
-function projectMainStationLinks(confirmed: readonly StationLink[]): StationLink[] {
-	if (pendingStationMutations.size === 0) return [...confirmed];
+function projectMainStationLinks(records: readonly LinkedStationRecord[]): StationLink[] {
+	const confirmed = mergeCollapsedFlags(records);
+	if (pendingStationMutations.size === 0) return confirmed;
 	const byRemoteId = new Map(confirmed.map((item) => [item.remoteId, item]));
 	const order = confirmed.map((item) => item.remoteId);
 	for (const [remoteId, pending] of pendingStationMutations) {
 		if (!byRemoteId.has(remoteId)) order.push(remoteId);
-		byRemoteId.set(remoteId, pending);
+		byRemoteId.set(remoteId, {
+			...pending,
+			collapsed: readCollapsedPreference(remoteId),
+		});
 	}
 	return order.map((remoteId) => byRemoteId.get(remoteId)!);
 }
 
 function applyMainStationLinks(records: readonly LinkedStationRecord[]): void {
-	confirmedMainStationLinks = mergeCollapsedFlags(records);
-	useFederationStationStore.setState({ links: projectMainStationLinks(confirmedMainStationLinks) });
+	confirmedMainStationRecords = [...records];
+	useFederationStationStore.setState({
+		links: projectMainStationLinks(confirmedMainStationRecords),
+	});
 }
 
 function getCurrentStationLinks(): StationLink[] {
@@ -364,9 +370,9 @@ function beginPendingStationMutation(
 		fallbackRollbackTargets.set(remoteId, previousEntry);
 	}
 	pendingStationMutations.set(remoteId, nextLink);
-	if (confirmedMainStationLinks !== null) {
+	if (confirmedMainStationRecords !== null) {
 		useFederationStationStore.setState({
-			links: projectMainStationLinks(confirmedMainStationLinks),
+			links: projectMainStationLinks(confirmedMainStationRecords),
 		});
 	} else {
 		upsertStoreLink(nextLink);
@@ -393,9 +399,9 @@ function rollbackPendingStationFailure(remoteId: string, stationVersion: number)
 	pendingStationMutations.delete(remoteId);
 	pendingStationPromises.delete(remoteId);
 	fallbackRollbackTargets.delete(remoteId);
-	if (confirmedMainStationLinks !== null) {
+	if (confirmedMainStationRecords !== null) {
 		useFederationStationStore.setState({
-			links: projectMainStationLinks(confirmedMainStationLinks),
+			links: projectMainStationLinks(confirmedMainStationRecords),
 		});
 		return;
 	}

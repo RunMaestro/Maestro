@@ -852,4 +852,51 @@ describe('FederationPairingSession', () => {
 		});
 		expect(session.status().pairing.phase).toBe('finishing');
 	});
+
+	it('completes cleanly when silent pair-request delivers synchronously during controller.control', async () => {
+		let capturedConnect: ((connection: DiscoveredConnection) => void) | undefined;
+		let currentPhase: DiscoveryPairingState['pairing']['phase'] = 'idle';
+		const fakeController: PairingControllerLike = {
+			snapshot: vi.fn(() => ({
+				...EMPTY_PAIRING_STATE,
+				pairing: { phase: currentPhase },
+			})),
+			control: vi.fn(async (action: string) => {
+				if (action === 'pair-request') {
+					currentPhase = 'connected';
+					capturedConnect?.({
+						profile: {
+							id: 'ts:studio',
+							name: 'Studio Mac',
+							transport: 'tailscale',
+							url: 'http://100.64.0.99:4123/.well-known/maestro/connect',
+							instanceId: 'remote-silent-1',
+						},
+						capabilities: ['sessions'],
+						credential: 'saved-cred-token',
+						peerId: 'node-studio',
+					});
+				}
+			}),
+			close: vi.fn(),
+		};
+
+		const session = new FederationPairingSession({
+			pairedStationsStore,
+			stationsStore,
+			credentials,
+			createController: (_changed, _profiles, connect) => {
+				capturedConnect = connect;
+				return fakeController;
+			},
+		});
+
+		const state = await session.request({
+			key: 'ts:studio',
+			generation: 1,
+			name: 'Studio Mac',
+			silent: true,
+		});
+		expect(state.pairing.phase).toBe('connected');
+	});
 });

@@ -385,6 +385,14 @@ describe('federationStations main-process sync', () => {
 			expect.objectContaining({ remoteId: 'paired:alpha', linked: true }),
 		]);
 
+		// Collapsing A and then attempting a failing link on B must preserve A's collapsed state.
+		expect(setFederationStationCollapsed('paired:alpha', true)).toBe(true);
+		linkStationMock.mockRejectedValueOnce(new Error('beta disk full'));
+		expect(await linkFederationStationAsync('paired:beta')).toBe(false);
+		expect(useFederationStationStore.getState().links).toEqual([
+			expect.objectContaining({ remoteId: 'paired:alpha', linked: true, collapsed: true }),
+		]);
+
 		stop();
 	});
 });

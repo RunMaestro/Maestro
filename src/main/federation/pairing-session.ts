@@ -356,15 +356,31 @@ export class FederationPairingSession {
 
 	async request(payload: FederationPairRequestPayload): Promise<DiscoveryPairingState> {
 		const trimmedName = payload.name.trim();
-		// Interactive Federation pairing always skips reusing a saved credential so revoked grants
-		// trigger a fresh PIN exchange without erasing the existing grant before replacement succeeds.
-		await this.controller.control('pair-request', {
-			...payload,
-			...(!payload.silent ? { skipSavedCredential: true } : {}),
-		});
-		this.attemptId++;
+		const prevAttemptId = this.attemptId;
+		const prevPendingCompletion = this.pendingCompletion;
+		const prevRequestedDisplayName = this.requestedDisplayName;
+		const prevCompletionError = this.completionError;
+		const nextAttemptId = prevAttemptId + 1;
+		this.attemptId = nextAttemptId;
+		this.pendingCompletion = null;
 		this.requestedDisplayName = trimmedName || undefined;
 		this.completionError = undefined;
+		try {
+			// Interactive Federation pairing always skips reusing a saved credential so revoked grants
+			// trigger a fresh PIN exchange without erasing the existing grant before replacement succeeds.
+			await this.controller.control('pair-request', {
+				...payload,
+				...(!payload.silent ? { skipSavedCredential: true } : {}),
+			});
+		} catch (error) {
+			if (this.attemptId === nextAttemptId && this.pendingCompletion === null) {
+				this.attemptId = prevAttemptId;
+				this.pendingCompletion = prevPendingCompletion;
+				this.requestedDisplayName = prevRequestedDisplayName;
+				this.completionError = prevCompletionError;
+			}
+			throw error;
+		}
 		if (this.pendingCompletion) {
 			await this.pendingCompletion;
 		}
