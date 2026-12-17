@@ -1,326 +1,444 @@
 ---
 title: Maestro Crew
-description: Visualize live Crew FlashMob workflows with deterministic UML diagrams, browse audited persona dossiers with 5-horizon contribution spotlights, and install or validate Crew in one click.
+description: Watch Crew and CrewFlashMob multi-persona workflows live, read audited persona dossiers, compare how AI models perform by type of work, and install or validate Crew in one click.
 icon: users
 ---
 
-**Maestro Crew** is a first-party [Encore Feature](/encore-features) (`com.maestro.crew`, off by default) that turns Maestro into a live control room for Crew and CrewFlashMob multi-persona workflows.
+**Maestro Crew** is a built-in [Encore Feature](/encore-features) (plugin ID `com.maestro.crew`). It is off by default. It turns Maestro into a live control room for [Crew](https://github.com/openasocket/CrewFlashMob) and CrewFlashMob multi-persona workflows.
 
-While disabled, Maestro Crew leaves zero footprint: no file watchers, no background timers, no open SQLite handles, no shortcuts or menu items, and `maestro-cli crew` stays hidden from `--help`.
+When Maestro Crew is off, it leaves no footprint: no file watchers, no background timers, no open database files, no shortcuts, no menu items, no Command Palette entries, and `maestro-cli crew` does not show in `--help`.
 
 ## Enabling Maestro Crew
 
-1. Open **Settings** (`Cmd+,` / `Ctrl+,`) and open **Encore** (or **Plugins**).
-2. Enable **Maestro Crew**.
+1. Open **Settings** (`Cmd+,` / `Ctrl+,`) and go to the **Plugins** tab.
+2. Open the **Maestro Crew** card and turn on **Enable**.
 
-### Automatic Missing-Component Detection & One-Click Install
+The card's **Settings** tab holds all Crew options. See [Crew Settings](#crew-settings).
 
-Flipping Maestro Crew on **never** silently downloads repositories or modifies `~/.claude`, `~/.codex`, or `~/.gemini`. Instead, Maestro runs a fast, read-only readiness check and displays the **Crew Setup Card** (both inside **Settings -> Encore -> Maestro Crew** and as a collapsible top banner in **Crew HQ** whenever setup is incomplete).
+### Setup Check and One-Click Install
 
-The probe inspects:
+Turning Maestro Crew on **never** downloads anything and never changes `~/.claude`, `~/.codex`, or `~/.gemini`. Maestro runs a fast, read-only readiness check and shows the **Crew Setup Card**. The card is in the Maestro Crew settings, and it also shows as a banner at the top of **Crew HQ** while setup is not complete.
 
-- Local prerequisites (`git`, `node >= 18`)
-- `crew-flashmob` CLI shim and local `CrewFlashMob` repository checkout
-- `$CREW_CONFIG_DIR/registry.json` and installed personas (Founding 5 and all 15 public personas)
-- Harness skill sync across your detected Maestro providers (`claude`, `codex`, `antigravity`, `opencode`, `grok`, `copilot`, `pi`, `gemini`)
-- **Antigravity 1x skills-only compliance** (detects legacy `4x` custom-agent drift under `~/.gemini/antigravity/agents`)
-- Optional Crew Desktop `ledger.db` availability (informational only; never blocks readiness)
+The check looks for:
 
-If anything is missing, Maestro lists every missing component and offers:
+- `git` and `node` 18 or later.
+- The `crew-flashmob` CLI and a local `CrewFlashMob` checkout.
+- `$CREW_CONFIG_DIR/registry.json` and the installed personas (the Founding 5 and all 15 public personas).
+- Crew skills in each provider you have installed: `claude`, `codex`, `antigravity`, `opencode`, `grok`, `copilot`, `pi`, and `gemini`.
+- Antigravity skills-only mode. The check warns when old custom agents are still in `~/.gemini/antigravity/agents`.
 
-- **One-Click Install** (or **Install Missing Components**): streams live phased progress (`Checking -> Downloading CrewFlashMob -> Installing Personas -> Configuring Harnesses -> Validating`) with a bounded log drawer and a **Cancel** button.
-- **Customize & Preview**: pick a persona preset (**All 15 Personas (Default)**, **Founding 5**, **Executive**, **Build**, **Ops**, **Growth**, or **Custom**), choose target harnesses, toggle **Antigravity 1x skills-only** (`skills` default vs. explicit `agents`), and click **Preview Plan (`--dry-run`)** to inspect exact targets before touching disk.
-- **Verified Ready Receipt**: once installation finishes, Maestro automatically runs `crew-flashmob doctor --json`, `crew-flashmob status --json`, a deterministic `crew-flashmob plan --json --dry-run` smoke check, and Maestro's `chaos-drill`, then collapses the setup card into a compact green **Crew Ready** receipt with **Re-validate** and **Update Crew** actions (plus a recoverable **Hide** / **Show Setup** toggle).
+`$CREW_CONFIG_DIR` is the `CREW_CONFIG_DIR` environment variable when set, else `~/.config/crew` (on Windows, `%APPDATA%\crew` when that folder exists and `~/.config/crew` does not).
+
+If a component is missing, the card lists it and offers:
+
+- **One-Click Install** (or **Install Missing Components**). Progress shows in phases (`Checking`, `Downloading CrewFlashMob`, `Installing Personas`, `Configuring Harnesses`, `Validating`) with a log drawer and a **Cancel** button.
+- **Customize & Preview**. Pick a persona preset (**All 15 Personas (Default)**, **Founding 5**, **Executive**, **Build**, **Ops**, **Growth**, or **Custom**), pick the providers to set up, and pick the Antigravity mode (`skills`, the default, or `agents`). Click **Preview Plan (`--dry-run`)** to see every target before anything is written.
+- **Crew Ready receipt**. After an install, Maestro runs `crew-flashmob doctor`, `crew-flashmob status`, a `crew-flashmob plan --dry-run` smoke check, and the [Chaos Drill](#security-and-privacy). The card then becomes a small green **Crew Ready** receipt with **Re-validate** and **Update Crew** buttons. **Hide** removes the banner from Crew HQ; **Show Banner in Crew HQ** in settings brings it back.
 
 <Note>
-All installer commands run directly without invoking a shell, validate presets and target modes against strict allowlists, restrict child environment variables, pin the repository origin to `https://github.com/openasocket/CrewFlashMob.git`, verify symlink-safe `--repos-dir` paths, and serialize concurrent runs. Setup mutations and path overrides are strictly desktop-only and refused from web-desktop or agent-spawned CLI callers. Maestro never pipes remote scripts into a shell.
+The installer runs commands without a shell, accepts only known presets and modes, passes a limited set of environment variables, clones only from `https://github.com/openasocket/CrewFlashMob.git`, refuses symlinked target folders, and runs one install at a time. Install, update, and path overrides work only from the desktop app and from `maestro-cli` run by a person. The browser (web-desktop) client and CLI calls made by an agent are refused.
 </Note>
 
-## Opening & Closing Crew HQ
+## Opening and Closing Crew HQ
 
-Once enabled, Crew HQ follows Maestro's Three Ways In / Two Ways Out model:
+When Maestro Crew is on, you can open **Crew HQ** in these ways:
 
-- **Hotkey**: `Ctrl+Cmd+C` / `Ctrl+Win+C` toggles Crew HQ without intercepting copy (`Cmd+C` / `Ctrl+C`).
-- **Command Palette**: `Cmd+K` / `Ctrl+K`, then pick any entry in the contiguous `Crew:` family (`Crew: Open Crew HQ`, `Crew: Live Stage`, `Crew: Team Roster & Dossiers`, `Crew: Watercooler`, `Crew: Shift Handoff Standup`, `Crew: Executive Review & Yearbook`, `Crew: Toggle Floating Stage`, `Crew: Run Chaos Drill`).
-- **Left Bar**: click **Maestro Crew** in the hamburger menu, or click the optional live-status footer chip when a FlashMob is active.
-- **CLI Deep-Link**: `maestro-cli open crew --tab <stage|roster|watercooler> --persona <id>`.
+- **Hotkey**: `Ctrl+Cmd+C` (macOS) or `Ctrl+Win+C` (Windows and Linux). It toggles Crew HQ. It does not take over copy (`Cmd+C` / `Ctrl+C`).
+- **Command Palette** (`Cmd+K` / `Ctrl+K`): `Crew: Open Crew HQ`, `Crew: Live Stage`, `Crew: Team Roster & Dossiers`, `Crew: Watercooler`, `Crew: Shift Handoff Standup`, `Crew: Executive Review & Yearbook`, `Crew: Toggle Floating Stage`, or `Crew: Run Chaos Drill`.
+- **Left Bar**: click **Crew HQ** in the hamburger menu. While a FlashMob runs, the menu item shows how many personas are engaged and how many tasks are active. You can also click the live Crew pill in the Left Bar footer (turn it off with **Ambient Crew Footer Trigger** in settings).
+- **CLI**: `maestro-cli open crew --tab <stage|roster|models|watercooler> [--persona <id>]`. `--persona` opens that persona's dossier.
 
-Press `Escape` (or the **ESC** button in the header) to park Crew HQ. Parking pauses live watcher pushes and SVG animations until you reopen or refocus the window.
+Two more shortcuts have no default keys. Bind them in **Settings > Shortcuts**: **Crew: Open Team Dossiers** and **Crew: Dock / Float Live Stage**.
+
+The Crew HQ header has four tabs (**Live Stage**, **Team Roster**, **Model Efficacy**, **Watercooler**), a **Current Workspace** / **All Workspaces** switch, and buttons for the setup banner, the **Shift Handoff** standup, the **Executive Review & Yearbook**, **Refresh**, and **Pop out**.
+
+**Escape** works in steps. Each press closes the top item first: an open drawer, then a filter, then a selection, then an open dossier. When nothing is left, Escape parks Crew HQ. The **ESC** button in the header parks it at once. A parked Crew HQ keeps its state, and stops live updates and animations until you open it again.
+
+### Floating Pop-Out
+
+Click **Pop out** in the header (or run `Crew: Toggle Floating Stage`) to turn Crew HQ into a floating panel that you can drag anywhere in the Maestro window. You can then type in your agent tab and still watch handoffs and gate results. Click **Dock** to put it back in the center. Maestro remembers the panel position.
 
 ## Live Stage
 
-The **Live Stage** tab gives you an operational view of active and recent Crew FlashMob tasks in the current workspace (or across all workspaces when you explicitly opt into **All Workspaces**).
+The **Live Stage** tab shows active and recent Crew FlashMob tasks in the current workspace. To see all workspaces, select **All Workspaces**. Maestro then shows an enclave notice.
 
-- **Hired / Engaged Roster Strip & Deterministic Persona Color System**: shows active personas with alter-ego labels, icon + text engagement pills (`engaged`, `verifying`, `blocked`, `hired`, `benched`), dual-polarity portraits or deterministic SVG monograms, and stable per-persona color tokens that maintain WCAG AA (`>= 4.5:1`) contrast across all Maestro themes. Built-in personas hold fixed chromatic anchors while custom personas hash deterministically. In **Colorblind Mode**, Maestro uses an 8-color chromatic Wong/Okabe-Ito palette paired with distinct geometric shape glyphs across cards, badges, workload pills, and visual stage stations. Semantic status (`Working`, `Reviewing`, `Blocked`, `Done`, `Failed`) stays strictly separated from persona identity colors.
-- **Transactions & Actions Stream (Color-Coded & 4-Tier Attributed)**: displays all live tool invocations and FlashMob board handoffs in one unified, deterministic stream (`All Crew` default) with 1-click persona filtering. Each row renders a left persona-color rail, single-persona badge or dual-colored handoff pill (`[From] -> [To]`), semantic status icon, wire tag or tool verb, monospace target with tooltip, right-aligned timestamp or `#post` index, and an expandable detail drawer. Shared-tab multi-persona runs attribute invocations via a strict 4-tier resolver: (1) `exact` subagent lineage, (2) `exact` `SKILL.md` / wire-envelope / owned-path match, (3) `inferred` chronological turn cursor, and (4) honest `Coordinator / Shared` fallback with zero cross-persona leakage.
-- **Interactive Stacked Proportional Workload Distribution Strip**: sits directly above the Transactions & Actions feed, showing each active persona's proportional share of actions (with an optional **By Tokens / VV** toggle whenever real non-zero telemetry exists). Clicking any stacked bar segment or legend pill solos that persona across the visual stage and feed; clicking again clears back to `All Crew`.
-- **4 Switchable Visual Choreography Layouts**: declarative SVG stages powered by one unified telemetry model with a **Time-Travel Replay Scrubber**, **Sample Run Preview** for empty sessions, and bidirectional hover/click sync with the Transactions & Actions feed. Your selected layout persists locally and pauses all animations automatically when Crew HQ is hidden, window-blurred, or when reduced motion is enabled:
-  - **Atelier Drafting Table**: architectural cutting mat where the Coordinator shears the master brief into color-banded slice tickets dispatched to specialist drafting desks, verified under an optical loupe, and stamped onto the shipping pedestal.
-  - **Pneumatic Switchboard**: Braun-inspired dispatch console with a rotary huddle drum, vacuum tubes routing work capsules to specialist workbays, an optical verification gate with a red-ink divert loop on pushback, and a mechanical Solari split-flap status board.
-  - **Living Score & Ribbon Loom**: musical staff view mapping each persona to a colored stave with chronological beat noteheads, handoff slur arcs, `D.C. al Revise` pushback loops, an expandable `Tacet / Bench` rail for `> 8` personas, and a `Recent 30 | All` window toggle for long runs.
-  - **Crew Studio Diorama**: 2:1 isometric studio with depth-sorted stations, orthogonal floor rails, desk lamp cones, elevated pushback arcs, and stacked mosaic cubes on the Assembly Pedestal, paired with a **Coordinator Idea Cloud**, collision-free desk sub-slice breakout stacks, isometric floor zone labels (`PLANNING · HUDDLE PLAZA`, `WORKSHOP · EXECUTING`, east verification/shipping zone), a top **Stage Banner** (`1 PLAN > 2 WORK > 3 VERIFY/SHIPPED`) and **Mezzanine Bench** (`N > 8`), non-overlapping floor presets (`Solo`, `Boutique 2x2`, `Full Atelier`), and an interactive per-prompt run selector to scrub individual user prompts from live Maestro sessions.
-- **Segmented Progress Bar & Audit Health Pills**: breaks down per-slice completion with an inline expand drawer, elapsed time, token burn, live 3-gate CrewFlashMob audit pills (`Disjoint Ownership`, `1:4 Verified`, `Idempotent Board`), and a Breach & Gate Ledger badge (`BULLETPROOF`, `FAULT`, or `UNVERIFIED`).
-- **Dual-View Deterministic UML Diagram**: rendered as declarative SVG with no raw HTML injection. Switch between:
-  - **Sequence View**: chronological lifelines and wire-envelope handoffs (`[RAINMAKER-TASK]`, `[PROPELLERHEAD-SPEC]`, `[EDGELORD-REPORT]`, `[CREW-PUSHBACK]`).
-  - **Activity / Swimlane DAG**: parallel disjoint slices, `1:4` verifier gates, and critic-loop bottleneck indicators (2+ review rounds).
-  - **Overview Clustering & Hard Caps**: auto-clusters to `<= 9` visible nodes (`<= 12` connectors) in overview mode, enforces an expanded cap of `32` nodes / `64` edges with a `+N omitted` overflow cluster, supports fullscreen zoom, keyboard navigation, click-to-focus on Maestro AI tabs or Dossiers, and one-click `.svg` / `.mmd` export.
-- **Time-Travel Replay Scrubber**: drag the replay slider (or pass `--at-step <n>` in the CLI) to step backward and forward through every board post and handoff deterministically.
-- **Sanitized Live Board Stream**: tails `.crew/flashmob/<slug>/board.md` with persona filters while stripping raw HTML, external Markdown image URLs, and Unicode bidi overrides.
-- **Interactive `[CREW-PUSHBACK]` Decision Cards**: signal-only cards appear above the UML diagram whenever a persona raises an open pushback (mirrored into Maestro's Notification Center). Approve or Override with a required reason (`<= 500` chars) via the single-writer Crew CLI bridge, with an append-only local decision journal fallback when Crew CLI is absent. `hard-block` / `SafeGate` pushbacks lock and hide Override across both UI and backend. Agent-spawned CLI callers are strictly refused.
-- **Editable Rigor & Autonomy Posture**: compact header controls (`Boardroom | Strategic | Critical Only | Autopilot` and `Off | Lite | Full | Paranoid`) persist workspace and per-persona overrides into Maestro's local `crew-cache.sqlite` (keeping external Crew `ledger.db` strictly read-only) with inline confirmation on autonomy escalation or setting rigor to `Off`.
-- **Token Burn Anomaly & `INV-LLM-07` Watchdog (`[crew-meter]`)**: non-blocking live meter pill tracking billable tokens, optional USD cost (shown as `Unpriced model` when unpriced), 30-day statistical burn spikes (gated at 20+ baseline turns with cooldown), and `INV-LLM-07` retry-churn alerts (more than 3 attempts or stuck over 20 minutes) with per-run Snooze.
-- **Save Completed DAG as Draft Playbook**: completed, passing Crew tasks expose **Save DAG as Draft Playbook**, converting the wave graph into a task-based Auto Run Markdown playbook with strict repository path containment, HTML comment and directive marker stripping, embedded checkbox neutralization, and an `UNTRUSTED REPO SOURCE - REVIEW BEFORE RUNNING` banner. Exported playbooks always open in Draft review mode and never auto-run.
-- **Hosted Remote Peer Mirror (`HOSTED`)**: when federated SSH Maestro hosts are connected, a compact `HOSTED` filter pill lets you inspect remote Crew activity over Maestro's authenticated SSH-forwarded WebSocket transport (size- and rate-capped, memory-only with zero SSHFS mounts and zero local SQLite writes, strict regulated-enclave quarantine, desktop-only, and explicit `Read-Only Mirror` badge disabling all remote mutations).
-- **Floating Pop-Out Mode**: pop Crew HQ out into a free-positioned floating window so you can watch live handoffs and gate verdicts while typing in your agent tab beside it.
+At the top level, Live Stage has these tabs:
 
-## Pre-Flight Squad Draft Picker & Diff Attribution
+- **Sessions**: your Maestro sessions that use Crew, when there are any. Click a session to open its own tabs: **Team Roster**, **Agents & Tabs**, **Workflow & Gates**, and **Board Stream**.
+- **Team Roster**: the personas on the current task and what each one does.
+- **Workflow & Gates**: task progress, faults, open pushbacks, the watchdog, the UML diagram, and **Save DAG as Draft Playbook**.
+- **Board Stream**: the live FlashMob board.
 
-- **Pre-Flight Squad Draft Picker**: available in Maestro's prompt composer toolbar, mobile options sheet, Prompt Composer modal, and Batch Runner modal. Choose a curated preset (`Founding 5`, `Core Build`, `Fast Spike`, `Security Red-Team`, `Ops`, `Growth`, `Custom`) capped at `<= 8` validated persona slugs, review the **Estimated Relative Token Weight** (using historical medians when `n >= 5` or static priors, never fabricated USD quotes), and attach a host-templated `[CREW-DRAFT]` directive to the prompt.
-- **Git Diff Persona Attribution Overlay**: opt-in sibling attribution pills beside each file header (`0px` layout shift) link changed files to owning personas using Tier 1 `Ledger Verified` (commit SHA + path), Tier 2 `Board Slice`, or Tier 3 `Git Trailer (Unverified)` provenance.
+When there is no Crew data yet, click **Sample Run** to see a read-only preview. A sample run never writes to your stats.
 
-## Team Roster & Browseable Agent Dossiers
+### Roster Strip and Persona Colors
 
-The **Team Roster** tab lists all 15 built-in public Crew personas plus any local `$CREW_CONFIG_DIR/registry/personas/*.json` or plugin drop-ins. Filter by squad (`All | Governance | Core Build | Ops | Growth`), search by name or role, toggle grid or table views, and **Hire** or **Bench** personas with one click.
+The roster strip shows the active personas with their alter-ego names, state pills (`engaged`, `verifying`, `blocked`, `hired`, `benched`), and portraits or monograms. Each persona has a stable color that meets WCAG AA contrast (`4.5:1` or more) in every theme. Built-in personas have fixed colors. Custom personas get a color from their name. In **Colorblind Mode**, Maestro uses an 8-color Okabe-Ito palette and adds a shape to each persona color. Status colors (`Working`, `Reviewing`, `Blocked`, `Done`, `Failed`) are separate from persona colors.
 
-Clicking any persona opens its **Agent Dossier**, which works completely standalone with zero Crew Desktop dependency by computing honest audited VV, spotlights, standup digests, and Diorama choreography directly from Maestro live sessions, workspace FlashMob boards and wave telemetry (Tier B), public Crew repos, and local `stats.db` / `crew-cache.sqlite` (Tier C). When an optional Crew Desktop `ledger.db` (Tier A) is present on disk, Maestro fuses it strictly read-only with hierarchical deduplication so tokens and cost are never double-counted.
+### Transactions and Actions Feed
 
-### Audited KPI Strip (`INV-14` Honest Verified Value)
+The feed shows each tool call and each board handoff in one stream. The default filter is **All Crew**. Click a persona to show only that persona. Each row has a persona color bar, a persona badge or a `From -> To` handoff pill, a status icon, the tool or wire tag, the target, and the time. Click a row to see its details.
 
-Dossiers present audited metrics in strict decision order:
+When several personas share one tab, Maestro finds the author of each tool call in this order:
 
-1. **Audited VV**: strictly `0.0 VV` on failed gates, unaccepted work, retry churn, Go Fast runs, rejected/pending team contributions, and unverified Tier C Maestro turns.
-2. **First-Pass Gate Rate (+95% Wilson CI)**: computed per unique slice with sample-size disclosure tiers (`Early Signal n<5`, `Developing n<20`, `Established n>=20`).
-3. **VV/$ & VV/1M Billable Tokens**: cost efficiency with gross-token parity in tooltips and a disclosure pill whenever priced turn coverage drops below `80%`.
-4. **Token Burn & Usage**: billable vs gross tokens, cache hit rate, raw turn latency distribution (`p50`, `IQR`, and `p95` gated at `n >= 20`), specialty impact counters, and `INV-LLM-07` retry-churn alerts.
+1. The subagent that made the call.
+2. A `SKILL.md`, wire envelope, or owned-path match.
+3. The order of turns (marked as inferred).
+4. **Coordinator / Shared**, when Maestro cannot tell. Maestro never guesses a persona.
 
-Persona posture badges (**Rigor** and **Autonomy**) integrate directly with Crew's editable posture controls, alongside alter-ego switching, custom nicknames, 3 Non-Negotiable Gates, and an evidence-grounded **Trophy Case** (5 canonical receipt-backed personal records: `clean_sweep_streak`, `cache_whisperer`, `shield_wall`, `bloat_slayer`, and `personal_best_yield`, strictly Tier A audited VV with zero Go Fast or retry-churn gaming).
+### Workload Bar
 
-### Fleet Analytics (`$0` Local Quadrant & Chemistry Matrix)
+A stacked bar above the feed shows each persona's share of the actions. When there is real token data, you can switch to **By Tokens / VV**. Click a segment or a legend pill to show only that persona in the stage and the feed. Click it again to show **All Crew**.
 
-Under **Team Roster**, switch between `Roster | Quadrant | Chemistry` (`<= 32` personas / `<= 200` scatter points, workspace-scoped by default with explicit enclave notice on All Workspaces):
+### Four Stage Layouts
 
-- **Cost-to-VV Efficiency Quadrant**: interactive scatter plot (with accessible Table toggle) plotting `VV/$` (falling back to `VV / 1M billable tokens` when priced turn coverage is `< 80%`) against First-Pass Gate Rate (`+95%` Wilson CI) with bubble size scaled by audited VV, `n >= 5` verified run gate + Low-Sample Bench tray, and four archetypes (`Surgical Aces`, `Heavy Lifters`, `Volatile Bargains`, `Retry Burners`).
-- **Writer x Verifier Chemistry Matrix**: cross-family (`Writer != Verifier`) NxN grid (default `<= 16x16` UI with Table toggle) pre-aggregating per-slice costs without retry double-counting, showing early signal at `n >= 3`, ranking at `n >= 5`, and flagging `0%` rejection across 15+ approved slices as **Rubber-Stamp Alert** (when downstream defect receipts exist) or **Low-Friction / Check Rigor** (when unobserved).
+The visual stage has four layouts. All four use the same data, a **Time-Travel Replay** slider, and hover and click links to the feed. Maestro remembers your layout. Animations stop when Crew HQ is parked, when the window is not focused, or when reduced motion is on.
+
+- **Atelier** (drafting table): the Coordinator cuts the brief into colored slice tickets, sends them to specialist desks, checks them under a loupe, and stamps them on the shipping pedestal.
+- **Switchboard**: a dispatch console with a huddle drum, tubes that carry work to each workbay, a verification gate with a red return loop for pushback, and a split-flap status board.
+- **Score**: a musical staff with one colored line per persona, notes for each step, arcs for handoffs, and loops for pushback. More than 8 personas go to a **Tacet / Bench** rail. For long runs, switch between **Recent 30** and **All**.
+- **Diorama**: an isometric studio with stations, floor zones (`PLANNING`, `EXECUTING`, verification and shipping), a stage banner (`1 PLAN > 2 WORK > 3 VERIFY/SHIPPED`), a bench for more than 8 personas, floor presets (`Solo`, `Boutique 2x2`, `Full Atelier`), and a selector to replay one user prompt at a time from a live Maestro session.
+
+### Progress, Gates, and the UML Diagram
+
+- **Progress bar and audit pills**: completion per slice, elapsed time, token use, the three CrewFlashMob gates (`Disjoint Ownership`, `1:4 Verified`, `Idempotent Board`), and a result badge (`BULLETPROOF`, `FAULT`, or `UNVERIFIED`).
+- **UML diagram**: drawn as SVG with no raw HTML. Switch between **Sequence View** (lifelines and wire-envelope handoffs such as `[RAINMAKER-TASK]` and `[CREW-PUSHBACK]`) and **Activity / Swimlane DAG** (parallel slices, `1:4` verifier gates, and review loops of 2 or more rounds). The overview groups nodes to show at most 9 nodes and 12 connectors. The expanded view shows at most 32 nodes and 64 edges, plus a `+N omitted` node. You can zoom to full screen, move with the keyboard, click a node to open its Maestro tab or dossier, and export `.svg` or `.mmd`.
+- **Time-Travel Replay**: drag the slider (or use `--at-step <n>` in the CLI) to step through each board post and handoff.
+- **Turn cap reached**: when a persona runs out of turns, the FlashMob board records it, and the progress bar lists each one (persona, turns used against the cap, and the board post). `maestro-cli crew tasks` prints the same lines under the task table, and `--json` returns them as `turnCapAlerts`.
+- **Board Stream**: shows `.crew/flashmob/<slug>/board.md` with persona filters. Maestro removes raw HTML, external image links, and hidden bidirectional text characters.
+
+### Pushback Decisions
+
+When a persona raises a `[CREW-PUSHBACK]`, a decision card shows above the diagram and in the Notification Center. Choose **Approve** or **Override**. Override needs a reason of 500 characters or fewer. Maestro sends the decision through the Crew CLI. When the Crew CLI is not installed, Maestro writes the decision to a local journal. You cannot override a `hard-block` or `SafeGate` pushback. CLI calls made by an agent cannot resolve pushbacks.
+
+### Rigor and Autonomy
+
+The header controls set **Autonomy** (`Boardroom`, `Strategic`, `Critical Only`, `Autopilot`) and **Rigor** (`Off`, `Lite`, `Full`, `Paranoid`) for the workspace or for one persona. Maestro saves them in its own `crew-cache.sqlite` and never changes Crew's own files. Maestro asks you to confirm when you raise autonomy or set rigor to `Off`.
+
+### Token Meter and Watchdog
+
+The `[crew-meter]` pill tracks billable tokens and, when the model has a price, the cost in USD (else it shows `Unpriced model`). The watchdog warns about:
+
+- **Burn spikes**: token use far above your 30-day normal. This needs at least 20 earlier turns, and the alert has a cooldown.
+- **Retry churn**: more than 3 attempts on one slice, or a slice stuck for more than 20 minutes.
+
+Alerts do not block work. You can snooze them for each run.
+
+### Save DAG as Draft Playbook
+
+A completed task that passed its gates shows **Save DAG as Draft Playbook**. Maestro turns the wave graph into an Auto Run playbook. The file stays inside the repository, HTML comments and Auto Run markers are removed, checkboxes copied from the board are made inactive, and the document starts with an `UNTRUSTED REPO SOURCE - REVIEW BEFORE RUNNING` banner. The playbook opens for review and never runs by itself.
+
+### Hosted Peers (Federation)
+
+When [Federation](/federation) hosts are connected, a **HOSTED** pill lets you look at Crew activity on a remote host. Maestro reads it over the authenticated, SSH-forwarded Federation link. It keeps the data in memory only, with size and rate limits, and does not mount remote folders or write local databases. Regulated enclaves on the host stay hidden. The view has a **Read-Only Mirror** badge, and every action that would change something is turned off. The hosted view is available in the desktop app only.
+
+## Squad Draft Picker and Diff Attribution
+
+- **Squad Draft Picker**: in the composer toolbar, the phone composer options sheet, the Prompt Composer, and the Batch Runner. Pick a preset (**Auto (Crew Picks Team)**, **Fast Spike**, **Core Build**, **Founding 5**, **Security Red-Team**, **Ops Squad**, **Growth Squad**, **All Core (8)**) or pick up to 8 personas yourself. The picker shows an **Estimated Relative Token Weight**. It uses your own medians when there are 5 or more earlier runs, and fixed estimates when there are fewer. It never shows a made-up price. Maestro attaches a short `[CREW-DRAFT]` directive when you send. The directive is not pasted into your message.
+- **Git Diff Persona Attribution**: in the Git diff viewer, a pill beside each file header shows which persona changed the file, and how Maestro knows: `Board Slice` (from the FlashMob plan or board) or `Git Trailer (Unverified)`. The pills do not move the layout.
+
+## Team Roster and Dossiers
+
+The **Team Roster** tab lists the 15 built-in Crew personas, plus local personas in `$CREW_CONFIG_DIR/registry/personas/*.json` and personas from plugins. Filter by squad (**All**, **Governance**, **Core Build**, **Ops**, **Growth**), search by name or role, switch between **Card Grid** and **Comparison Table**, and **Hire** or **Bench** a persona.
+
+Click a persona to open its **Dossier**. A dossier needs no other Crew app. Maestro computes it from your live Maestro sessions, the FlashMob boards and wave telemetry in your workspaces, the public Crew repos, and Maestro's own `stats.db` and `crew-cache.sqlite`.
+
+### Audited KPIs
+
+A dossier shows these numbers, in this order:
+
+1. **Audited VV** (Verified Value). It is `0.0` for failed gates, work that was not accepted, retry churn, Go Fast runs, team contributions that are rejected or pending, and Maestro turns that were not verified.
+2. **First-Pass Gate Rate**, with a 95% Wilson confidence interval and a sample-size label (`Early Signal` below 5, `Developing` below 20, `Established` at 20 or more).
+3. **VV/$** and **VV per 1M billable tokens**. A pill warns when fewer than 80% of turns have a price.
+4. **Token use**: billable and gross tokens, cache hit rate, and turn latency (`p50`, `IQR`, and `p95` when there are 20 or more turns).
+
+A dossier also shows the persona's **Rigor** and **Autonomy** badges, alter-ego switch, nickname, three non-negotiable gates, and a **Trophy Case** earned from the persona's FlashMob runs: `clean_sweep_streak` (10 slices in a row that passed their gates on the first try and were accepted) and `personal_best_yield` (the best single run's verified value per 1M billable tokens). Trophies count only audited VV, and never Go Fast runs or retry churn.
+
+The **Export** button copies the dossier as Markdown to the clipboard. Watercooler banter and kudos are not included. Turn on **Sanitized Share Mode** in Crew settings (or run `maestro-cli crew settings set sanitizedShareMode true`) and the button becomes **Export Sanitized**: project names become codenames and secrets are removed. For a one-off sanitized share card, use `maestro-cli crew dossier export <persona> --sanitized`.
+
+### Most Important Contribution Spotlight
+
+Each dossier shows the persona's most important contribution for five time spans:
+
+- **Spans**: `1D`, `1W`, `1M`, `1Q`, and `1Y`.
+- **Window modes**: `Rolling` (the default: the last 1, 7, 30, 90, or 365 days) or `Calendar` (in your local time zone).
+- **Score**: a contribution score from 0 to 100. More verified value never lowers a score.
+- **Receipts**: the winning spotlight expands to show its evidence (effort title, workspace folder name, run or board reference, VV, billable tokens, and cost), and the second and third places. **Pin as Top** lets you choose a different winner. Pinning does not change any VV.
+- **Honest empty states**: a span with no verified runs shows `No Verified Activity` or `Unverified Activity Only` and points to the nearest span that has verified work.
+- **AI polish (opt-in)**: summaries are free and use no tokens by default. When **Opt-in AI Spotlight & Banter Polish** is on in settings, **Polish Summary (AI)** (or `--refresh --ai`) writes a summary with tools turned off, in an empty temporary folder. Maestro checks that the numbers match the receipt. Providers that cannot run without tools use the free summary.
+
+### Quadrant and Chemistry
+
+Under **Team Roster**, switch between **Roster**, **Quadrant**, and **Chemistry**. Both views are free, run locally, show at most 32 personas, and use the current workspace unless you select All Workspaces.
+
+- **Quadrant**: a scatter plot (with a **Table** option) of `VV/$` against First-Pass Gate Rate. When fewer than 80% of turns have a price, it uses `VV per 1M billable tokens` instead. Bubble size is audited VV. Personas with fewer than 5 verified runs go to a **Low-Sample Bench**. The four corners are **Surgical Aces**, **Heavy Lifters**, **Volatile Bargains**, and **Retry Burners**.
+- **Chemistry**: a grid of writer persona against verifier persona (a persona never verifies itself), up to 16 by 16, with a **Table** option. Cells show early signal at 3 slices and a rank at 5. When a verifier approved 15 or more slices and rejected none, the cell shows **Rubber-Stamp Alert** (when later defects exist) or **Low-Friction / Check Rigor**.
 
 ## Model Efficacy
 
-The top-level **Model Efficacy** tab (`Live Stage | Team Roster | Model Efficacy | Watercooler`) makes it effortless to see which AI models excel at which types of work, where they struggle, and which orchestration topology and cross-family verifier pairing perform best.
+The **Model Efficacy** tab shows which AI models do well at which kinds of work, where they are weak, and which team shape and verifier pairing work best. It is free and runs locally. It reads, and never writes:
 
-It runs `$0` locally with zero Crew Desktop `ledger.db` dependency, reading strictly read-only from `$CREW_CONFIG_DIR/telemetry/crew-hq.sqlite` (supporting both legacy 26-column and extended 37-column schemas, with JSON fallbacks `model-runs.json` and `sessions-cache.json`), `$CREW_CONFIG_DIR/model-profiles.json`, and workspace `.local/wave-telemetry.sqlite`.
+- `$CREW_CONFIG_DIR/telemetry/crew-hq.sqlite` (with `model-runs.json` and `sessions-cache.json` as fallbacks).
+- `$CREW_CONFIG_DIR/model-profiles.json`.
+- Each workspace's `.local/wave-telemetry.sqlite`.
+- Live FlashMob and Maestro session data. A **live** pill shows how many live runs are included. Runs still in progress do not count toward pass rates until they finish.
 
-### Lenses, Controls & Quick Pick
+### Toolbar and Quick Pick
 
-- **Work Domain Lens (Default)**: groups runs by human work discipline mapped naturally to Crew personas (`Software Dev`, `UI / UX`, `Security & QA`, `Architecture & Product`, `Marketing & Comms`, `Research & Strategy`, `Ops & Docs`, plus any custom open-string domains such as `domaincraft-quant`), with `Untagged` pinned rightmost behind a vertical divider when present.
-- **Task Shape Lens**: switchable secondary lens grouping runs by granular `CrewFlashMob` `task_type` slices (`single-slice-bugfix`, `single-slice-feature`, `multi-slice-feature`, `security-audit`, `refactor`, `ux-polish`, `research`, `custom`).
-- **Persistent Toolbar Controls**: toggle `Lens` (`Work Domain | Task Shape`), `Versions` (`Grouped` merges inconsistent version tags with expandable inline breakdowns vs. `Split` showing each version tag separately), time horizon (`1W | 1M | 1Q | 1Y | All`), and the on-demand **Tuning (N)** button opening the **Harness Profile Diff Drawer**.
-- **Collapsible Quick Pick Bar**: select a Work Domain chip and priority (`Quality | Fastest | Value`) to surface a Recommended Worker, Cross-Family Verifier, Suggested Topology, Confidence pill, **Inspect Runs**, and **Diff Profile** shortcuts.
+- **Lens**: **Work Domain** (the default) groups runs by kind of work: `Software Dev`, `UI / UX`, `Security & QA`, `Architecture & Product`, `Marketing & Comms`, `Research & Strategy`, `Ops & Docs`, and any custom domain. `Untagged` is always last. **Task Shape** groups runs by CrewFlashMob task type (`single-slice-bugfix`, `single-slice-feature`, `multi-slice-feature`, `security-audit`, `refactor`, `ux-polish`, `research`, `custom`).
+- **Versions**: **Grouped** puts all version tags of a model on one row. **Split** shows each version on its own row.
+- **Time span**: `1W`, `1M`, `1Q`, or `All`. The CLI also accepts `1y`.
+- **Tuning (N)**: opens the **Harness Profile** drawer. `N` is the number of suggested changes.
+- **Quick Pick**: pick a work domain and a priority (`Quality`, `Fastest`, or `Value`). Maestro suggests a worker model, a verifier from a different model family, a team shape, and a confidence level, with **Inspect Runs** and **Diff Profile** shortcuts.
 
-### 5 Model Efficacy Sub-Views
+### Five Views
 
-1. **Strengths & Weaknesses** _(Default Hero)_: pairs a declarative Multi-Model 7-Axis **Capability Radar** (overlay up to 3 model silhouettes with distinct dash patterns against the dashed Fleet Average) with a focused **Diverging "Good At vs. Weak At" Bar Chart** (delta vs. Fleet Average) and bottom **Model Capability Cards** featuring inline 7-bar domain profiles and `Good At` / `Weak At` badges. Clicking any capability card focuses that model across the Diverging Chart and Radar.
-2. **By Work Type**: full-width `0 -> 100` dot-strip tracks per Work Domain or Task Shape with Risk (`< 50`) and Strong (`>= 80`) bands, distinct geometric provider shapes (`circle`, `diamond`, `square`, `triangle`, `hex`) for zero color-only encoding, a `Best` / `Caution` leader column, and an interactive **Model Zig-Zag Trace Polyline**.
-3. **Matrix**: dense Model x Work-Type **Heatmap** (`>= 44px` hit targets) with a sortable **Table** toggle, expandable multi-version tag sub-rows when `Versions: Grouped` is active, small-sample visual grammar (`n=0` muted dot, `n=1..2` dashed border + `k/n` fraction + diagonal hatch in colorblind mode, `n=3..4` dotted border, `n>=5` solid border + column leader crown), **`Verified Pass %` default** (never raw check score), and a **`Check Score*` Timeout Guardrail** that marks any cell containing a timeout or failed run with `*` + warning badge and bars solid green styling.
-4. **Efficiency**: declarative SVG **Pareto Frontier** scatter plot (switchable X-axis: `Cost / Pass | VVU / $ | Median Speed | VVU / 1M Tok`, Y-axis `Verified Pass %` or `1st-Pass %`) paired with the **Unpriced & Zero-Pass Bench** tray that quarantines `$0` unpriced harnesses (e.g., local Ollama/MLX or unpriced OAuth runs) and `0%`-pass timed-out models instead of plotting them dishonestly at `$0`.
-5. **Orchestration & Pairings**: inner view switcher across:
-   - **Topology & Slice Size**: dumbbell shootout comparing `Single` vs. `FlashMob-Lean` vs. `FlashMob-Guided` (or `Lean` vs. `Guided` prompt weight) beside a `1-2`, `3-4`, `5+` slice-size degradation grid annotated with each model's single-agent slice threshold from `model-profiles.json`.
-   - **Cross-Family Verifiers**: Worker Model Family x Verifier Model Family heatmap with `-- Self N/A` diagonal markers, `RS!` rubber-stamp / correlated blind-spot detection, and a Cross-Family Lift callout.
-   - **Persona Lanes & Volume**: sortable `Crew Persona x Lane x Model Family` table with deterministic persona glyphs plus a bottom **Live Multi-Harness Volume & Cache Savings** strip aggregated from local session caches with zero raw file paths or session IDs.
+1. **Strengths & Weaknesses** (the default): a 7-axis radar that overlays up to 3 models against the fleet average, a bar chart of how far each model is above or below the average, and a card for each model with **Good At** and **Weak At** badges. Click a card to focus that model.
+2. **By Work Type**: one track from 0 to 100 for each domain or task shape, with a risk band (below 50) and a strong band (80 or more). Each provider has its own marker shape, so color is never the only cue. A column shows the **Best** and **Caution** model for each row.
+3. **Matrix**: a model by work-type heatmap with a sortable **Table** option. The default value is **Verified Pass %**. The cell border shows the sample size (none, 1 to 2, 3 to 4, or 5 and more). A cell that includes a timeout or a failed run gets a `*` and a warning badge.
+4. **Efficiency**: a Pareto frontier scatter plot. The X axis is `Cost / Pass`, `VVU / $`, `Median Speed`, or `VVU / 1M Tok`. The Y axis is `Verified Pass %` or `1st-Pass %`. Models with no price (for example local Ollama or MLX runs) and models with 0% pass go to a separate **Unpriced & Zero-Pass Bench** and are not plotted at `$0`.
+5. **Orchestration & Pairings**:
+   - **Topology & Slice Size**: compares a single agent with lean and guided FlashMobs, and shows how results change at 1-2, 3-4, and 5 or more slices.
+   - **Cross-Family Verifiers**: a heatmap of worker model family against verifier model family. The diagonal is marked `Self N/A`. `RS!` marks a likely rubber stamp.
+   - **Persona Lanes & Volume**: a table of persona, lane, and model family, plus a strip with run volume and cache savings for each provider. It shows no file paths or session IDs.
 
-### Slide-Over Evidence & Harness Profile Diff Drawers
+### Evidence and Harness Profile Drawers
 
-Press `Escape` to close either slide-over drawer cleanly:
+Press **Escape** to close a drawer.
 
-- **Cell Evidence Drawer**: opens from any cell, track dot, or scatter point to show the 3-way outcome breakdown (`1st-Pass` / `Retried Pass` / `Fail-TO`), Wilson 95% CI, Retry Tax readout, Cost/Pass (with `priced/total` count), Median Speed, VVU, and DLP-scrubbed run receipts.
-- **Harness Profile Diff Drawer (`model-profiles.json`)**: shows line-by-line JSON diffs against `$CREW_CONFIG_DIR/model-profiles.json`, supporting evidence and sample sizes (never recommending a `0%`-pass or timed-out topology as a winner), **Copy Patch**, and desktop-only **Apply** with an **Undo** toast.
+- **Evidence drawer**: click a cell, track dot, or scatter point to see first-pass, retried-pass, and failed or timed-out counts, the 95% confidence interval, the retry cost, cost per pass, median speed, VVU, and the run receipts (with secrets removed).
+- **Harness Profile drawer**: shows a line-by-line diff for `$CREW_CONFIG_DIR/model-profiles.json`, with the evidence and sample size behind each change. It never suggests a setup with 0% pass or timeouts. Use **Copy Patch**, or **Apply Patch** (desktop app only) and then **Undo** from the toast.
 
-## Shift Handoff Standup, Executive Review & Crew Yearbook
+A profile key can be `default`, a model family, or one model ID. When more than one matches, Maestro merges them: the model ID wins over the family, and the family wins over `default`. Prompt weight is `auto`, `lean`, `guided`, or `strict`.
 
-- **Shift Handoff / Crew Standup Digest**: renders a `$0` deterministic standup card inside **Director's Notes** (and a standalone drawer in Crew HQ) summarizing completed efforts, open `[CREW-PUSHBACK]` items, audited VV delta, watchdog flags, and queued next-up slices. Optional **Polish (AI)** runs fail-closed with tools disabled inside an isolated temporary directory using strict untrusted-data fencing and DLP scrubbing.
-- **Executive Impact Review & Crew Yearbook (`1W | 1M | 1Q | 1Y`)**: open from Crew HQ or Command Palette (`Crew: Executive Review & Yearbook`) to export audited Markdown/JSON Executive Reviews or single-page SVG/Markdown/JSON Yearbook Cards:
-  - Period-over-period / QoQ deltas require at least 5 scored slices in BOTH periods (otherwise labeled `Insufficient Baseline`).
-  - Audited Hall of Fame (_Team MVP_, _Most Important Contribution_, _Biggest Scope Cut_, _Most Brutal Save_ excluding Go Fast runs) stays strictly separated from the factual **Blooper Award**, which is always badged `Watercooler · Non-VV` (`INV-CREW-FUN-01`).
-  - Yearbook exports default to `--sanitized` with deterministic codenames, regulated enclave exclusion, and `REDACTION VERIFIED` watermark.
+## Shift Handoff, Executive Review, and Yearbook
 
-## Tier-0 Community Persona Flavor Packs
+- **Shift Handoff (Crew Standup)**: a free standup card in [Director's Notes](/director-notes) and in a drawer in Crew HQ (header button or `Crew: Shift Handoff Standup`). It lists completed work, open pushbacks, the change in audited VV, watchdog alerts, and the next slices in the queue. **Polish (AI)** is opt-in and runs with tools off, in an empty temporary folder, with secrets removed.
+- **Executive Review & Yearbook** (`1W`, `1M`, `1Q`, `1Y`): open it from the Crew HQ header or `Crew: Executive Review & Yearbook`. Export an Executive Review as Markdown or JSON, or a one-page Yearbook card as SVG, Markdown, or JSON.
+  - A period-over-period change needs at least 5 scored slices in both periods. Else it shows `Insufficient Baseline`.
+  - The Hall of Fame (**Team MVP**, **Most Important Contribution**, **Biggest Scope Cut**, **Most Brutal Save**) counts only audited work and never Go Fast runs. The **Blooper Award** is separate and always marked `Watercooler · Non-VV`.
+  - Yearbook exports are sanitized by default: project names become codenames, regulated enclaves are left out, and the card is stamped `REDACTION VERIFIED`. Clear **Sanitized Export** in the dialog (or pass `--unsanitized`) to keep real names for a local review.
 
-Community plugins (`tier: 0`, zero code execution, zero capabilities) can declare `contributes.crewPersonaPacks` to add custom persona badges and optional plain-text banter templates:
+## Watercooler
 
-- **Explicit Opt-In Gate & Provenance**: unsigned or untrusted Tier-0 plugins declaring `crewPersonaPacks` never auto-enable into Crew Composer or banter. Review the SVG preview in **Settings -> Encore -> Extensions** (badged `Community / Unverified` and `Built-In Precedence Locked`) and toggle **Opt In**, or manage via `maestro-cli crew packs list|opt-in|opt-out`.
-- **Hard Containment Caps**: built-in and `$CREW_CONFIG_DIR` personas always win; all 15 built-in Crew slugs are permanently reserved (no shadowing or flavor overlays on built-ins); strict caps bound manifest size (`<= 64 KB`), persona count (`<= 24`/pack), banter templates (`<= 16`/persona), SVG path complexity, `#rrggbb` colors only, plain-text banter (`<= 280` chars with `{persona}`, `{count}`, `{streak}` placeholders only), and reject any prompt, skill, command, VV, or forged badge fields.
+The **Watercooler** tab adds light, work-safe personality. Nothing here changes audited VV or contribution scores.
 
-### 5-Horizon Most Important Contribution Spotlights
+- **Banter level**: `Off`, `Playful`, or `Unhinged-Lite`, for all personas or for one. Banter uses free templates by default. It stops while there are active errors or open pushback decisions.
+- **Interactions**: **Desk Poke / Vibe Check**, **Roast My Diff / Roast a Teammate**, **Mock 1-on-1 PIP Card**, **Coffee Run / Pep Talk**, and **Manager Stamp & Kudos** (`MVP`, `Needs Coffee`, `On Watch`, `Promoted`, with a note and an optional linked task).
+- **Chat with a persona**: type a message, or pick a suggested question (**Introduce yourself**, **What triggers your pushback?**, **How to pass Round 1**, **Who do you clash with?**). The persona answers in character. From the CLI, use `crew banter <persona> --message "<text>"`.
+- **Reward signal**: when kudos are linked to a task, Maestro sends a reward signal to the persona's own local learning hook in the Crew repos. This runs in a separate Node process without a shell, with a 4-second limit, a limited environment, and a check of the module before it loads. It never changes VV or scores. If the Crew repos are not installed, the kudos are still saved and the result is `not_installed`.
+- Every Watercooler card and kudos entry has a **Non-VV** badge. Dossier exports leave them out unless you pass `--include-banter`.
 
-Every Dossier includes a **Most Important Contribution Spotlight** across five time horizons:
+## Crew-Compatible Auto Run Playbooks
 
-- **Horizons**: `1D` (Day), `1W` (Week), `1M` (Month), `1Q` (Quarter), and `1Y` (Year)
-- **Window Modes**: `Rolling` (default `1d/7d/30d/90d/365d`) or local-timezone `Calendar`
-- **Monotonic Bounded `CIS` (`0..100`)**: evaluates both standard delivery and gate specialist profiles and takes the higher score with saturating anti-farming leverage so additional Verified Value never lowers a candidate's score.
-- **Verifiable Receipts & Runners-Up**: every winning spotlight expands to show its `INV-13` evidence receipt (effort title, basename workspace label, run/stat/board post reference, VV awarded, billable tokens, cost), plus expandable `#2` and `#3` runners-up and a non-VV-altering **Pin as Top** override.
-- **Honest Empty States**: windows with no verified runs report `No Verified Activity` or `Unverified Activity Only` (pointing to the nearest verified horizon) rather than fabricating a highlight.
-- **`$0` Deterministic Default + Opt-In AI Polish**: Stage 1 summaries burn zero tokens. Clicking **Polish Summary (AI)** (or passing `--refresh --ai`) runs a cached, fail-closed zero-tool synthesis inside an isolated empty temporary directory with untrusted-data fencing and strict numeric fidelity verification against the Stage 1 receipt. Providers that do not support tool-less execution fall back cleanly to Stage 1.
+When Maestro Crew is on, the playbook wizards can write playbooks that use Crew personas. Turn on **Crew-compatible Auto Run Playbook** in one of these places:
 
-## Team Management & Watercooler Banter
+- The [Onboarding Wizard](/getting-started): on the directory step, and as the **Crew Playbook** pill on the conversation screen.
+- The [Inline Wizard](/autorun-playbooks#inline-wizard) (`/wizard`): on the mode prompt, and as the **Crew Playbook** pill in the wizard's input area.
 
-The **Watercooler** tab adds lightweight, work-safe studio personality strictly isolated from audited VV (`INV-CREW-FUN-01`):
+With the toggle on, the wizard asks about scope, risks, and the specialist areas involved. It then writes Auto Run documents with these phases:
 
-- **Banter Level**: `Off | Playful | Unhinged-Lite` (configurable globally or per persona; `$0` deterministic templates by default; automatically suppressed during active errors or `[CREW-PUSHBACK]` decisions).
-- **Playful Interactions**: **Desk Poke / Vibe Check**, **Roast My Diff / Roast a Teammate**, **Mock 1-on-1 PIP Card**, **Coffee Run / Pep Talk**, and **Manager Stamp & Kudos** (`MVP`, `Needs Coffee`, `On Watch`, `Promoted` + sticky note and optional linked task).
-- **Reward Reinforcement Bridge**: when a Manager Award / Kudos is linked to a task, Maestro forwards a non-blocking reinforcement signal to the persona's existing local self-learning engine (`<reposDir>/<Persona>/hooks/memory.js` GRPO + `verified-human` memory, or `engine/memory.js` enclave pin for security personas) without ever mutating VV, CIS, or audited run metrics (`INV-CREW-FUN-01`). Reinforcement runs inside an async isolated Node process (`4s` timeout, no shell) with a strictly allowlisted environment, symlink-safe repository path validation, digest verification before loading the persona module, and DLP-scrubbed receipts. If local Crew repos are absent, awards still succeed and report `not_installed`.
-- Every Watercooler card and Manager Kudos entry carries a **Non-VV** badge and is excluded from executive dossier exports unless you explicitly pass `--include-banter`.
+1. **Crew Planning & Decomposition**: RainMaker sets the scope, PropellerHead splits the work into slices with separate file ownership, and Hipster writes UI specs when there is UI work. A task writes `.crew/flashmob/<slug>/plan.json` and starts `.crew/flashmob/<slug>/board.md`.
+2. **Implementation waves**: tasks for the engineering personas (NeckBeard, Hipster, InfraSmith, CipherPunk, StoryTeller). Planning and review personas never change source code. Each task adds a post to the board so Crew HQ can show the run.
+3. **Validation & Adversarial Verification**: EdgeLord, TinFoil, MeasureUp, and UserChamp check the work. A final gate task runs `crew-flashmob board audit` (when the CLI is installed) and the project's tests, type check, and lint.
 
-## Security, Privacy, `--sanitized` Share Cards & `chaos-drill`
+Every step is a `- [ ]` task that an agent can do alone. Steps that need a person go in a separate **Manual Follow-Up** section that Auto Run does not run.
 
-Maestro Crew enforces five non-negotiable security and privacy floors:
+## Community Persona Packs
 
-- **Read-Only Crew WAL Access**: opens optional `ledger.db` and `$CREW_CONFIG_DIR/telemetry/crew-hq.sqlite` strictly read-only with bounded queries, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
-- **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in, displaying the verbatim Enclave Notice whenever `All Workspaces` is selected). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `itar`, `cui`, `fedramp`, `airgap`, `govcloud`, `regulated_custom`, or any non-empty enclave ID) are strictly isolated from commercial rollups. Raw canonical workspace root paths are never emitted in API or CLI responses.
-- **Desktop-Only Trust Boundaries & Agent Mutation Floor**: path overrides, installer actions, and harness profile writes (`$CREW_CONFIG_DIR/model-profiles.json`, written atomically with `0o600` POSIX permissions and strict allowlist validation) are strictly desktop-only and unavailable from web-desktop clients. External child processes (installer, reward reinforcement, CLI bridges) run without a shell and with strictly allowlisted environments. Agent-spawned CLI callers are refused (`403 / POLICY_DENIED`) across mutation, setup, settings, roster, and harness profile actions (both over the WebSocket bridge and in offline CLI mode).
-- **Shared DLP Redaction & `--sanitized` Share Cards**: every response, CLI output, banter line, spotlight, standup, federation mirror, and export passes through Crew's DLP scrubber (stripping cloud keys, GitHub/Anthropic tokens, Luhn-valid payment cards, SSNs, emails, `CUI//`, `PHI:`, `ITAR` markers, and raw user home paths). Enabling **Sanitized Share Mode** (or `--sanitized`) replaces project labels with deterministic codenames (`Project-Cobalt`, `Project-Cedar`, etc.) and stamps exports with `REDACTION VERIFIED`.
-- **Chaos Drill Self-Test**: run **Run Chaos Drill** in **Settings -> Encore -> Maestro Crew** (or `maestro-cli crew chaos-drill`) to execute an ephemeral in-memory/temp-dir adversarial suite verifying WAL read-only isolation, symlink rejection, DLP scrubbing, XSS neutralization, and zero-tool prompt-injection fencing (`BULLETPROOF` or `FAULT` receipt).
+A community plugin with no code (`tier: 0`) can add persona badges and plain-text banter through `contributes.crewPersonaPacks`.
+
+- **Opt in first**: a pack from an unsigned or untrusted plugin is never turned on by itself. Open the plugin's details in **Settings > Plugins**, check the preview (marked `Community / Unverified`), and click **Opt In**. Or use `maestro-cli crew packs list|opt-in|opt-out`.
+- **Limits**: built-in personas and personas in `$CREW_CONFIG_DIR` always win, and a pack cannot replace or restyle any of the 15 built-in personas. A pack manifest is at most 64 KB, with at most 24 personas and 16 banter lines per persona. Colors must be `#rrggbb`. Banter is plain text of 280 characters or fewer and can use only `{persona}`, `{count}`, and `{streak}`. Maestro refuses packs that contain prompts, skills, commands, VV values, or badges that look official.
+
+## Crew Settings
+
+Open **Settings > Plugins > Maestro Crew > Settings**. The section holds:
+
+- **Crew Setup Card**: readiness, install, update, validate, and **Show Banner in Crew HQ**. It also shows the Crew config folder (read-only).
+- **Default Workspace Scope**: **Current Workspace** or **All Workspaces**.
+- **Watercooler Banter Level**: **Off**, **Playful**, or **Unhinged-Lite**.
+- **Opt-in AI Spotlight & Banter Polish**: off by default. When on, **Polish** buttons can call an AI provider with tools off.
+- **Local Inference & AI Synthesis Provider**: send AI polish to a local server (**Local Inference ($0)**) or to a Maestro CLI agent (**CLI Agent**).
+  - Local server: pick **Ollama** (default `http://127.0.0.1:11434`) or **OpenAI-Compatible** (default `http://127.0.0.1:1234`), set the endpoint and model, and click **Test & Detect Models**. Only loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) are allowed.
+  - CLI agent: **Auto (first zero-tool provider)**, **Claude Code**, **Antigravity**, **Pi**, or **Oh My Pi**. A provider that cannot run without tools falls back to the free templates.
+- **Power User Mode (Crew Prompt Customization)**: edit the short directive that Crew adds when you send with a squad draft. The template is at most 3 lines, 320 characters, and about 85 tokens, and can use `{{personas}}`, `{{autonomy}}`, `{{verify}}`, `{{preset}}`, `{{waves}}`, and `{{mode}}`. Use **Save Directive** or **Reset Default**.
+- **CrewFlashMob Runtime Controls**: edit the CrewFlashMob runtime files in `$CREW_CONFIG_DIR`, then click **Save CrewFlashMob Config**:
+  - **Turn-Cap Policy** (`turn-cap.json`): **Stop and checkpoint on timeout** (stop cleanly instead of raising the cap), **Prompt timeout (s)** (1-600, default 60), **Raise step (turns)** (5-100, default 30), and **Max turn cap** (20-500, default 500).
+  - **CLI & Persona Auto-Update** (`auto-update.json`): **Enable 8-hour CLI auto-update**, **Auto-update installed Crew personas**, and **Check interval (hours)** (1-168, default 8). These are blocked when `CREW_ENCLAVE` or an offline policy is set.
+  - **User Style & Thinking Profile** (`user-style.json`): **Enable zero-token style directives**, **Max directive bytes** (160-1024, default 480), **Thinking scope**, **Voice scope**, **Depth** (`concise`, `balanced`, `deep`), **Skepticism** (`low`, `medium`, `high`), **Tone**, **Avoid phrases**, and switches for contractions, bullets, and emoji.
+
+  Maestro keeps the status and learned fields in these files when it saves. `maestro-cli crew flashmob-config get` prints every control, and `maestro-cli crew flashmob-config set <key> <value>` changes one (for example `turnCap.maxCapTurns 300`; an unknown key lists every allowed key).
+
+- **Sanitized Share Mode**: off by default. When on, the dossier **Export** button becomes **Export Sanitized**, which replaces project names with codenames and removes secrets. `maestro-cli crew settings set sanitizedShareMode true` does the same.
+- **Ambient Crew Footer Trigger**: show the live Crew pill in the Left Bar footer while FlashMobs run (on by default).
+- **Chaos Drill Security Self-Test**: **Run Chaos Drill**. See below.
+
+## Security and Privacy
+
+- **Read-only access to Crew data**: Maestro opens Crew's databases (such as `crew-hq.sqlite` and `wave-telemetry.sqlite`) read-only, with bounded queries. It refuses symlinked database files, never checkpoints or deletes `-wal` and `-shm` files, and closes every handle when you turn Crew off. Maestro writes only to its own `crew-cache.sqlite`, and to `model-profiles.json` and the CrewFlashMob runtime files when you save them.
+- **Workspace scope and enclaves**: Crew shows the current workspace unless you select **All Workspaces**. Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `itar`, `cui`, `fedramp`, `airgap`, `govcloud`, `regulated_custom`, or any other enclave ID) never mix into other totals. Responses and CLI output never include full workspace paths.
+- **Desktop-only and person-only actions**: path overrides, installs, harness profile writes, and runtime config writes work only from the desktop app or a CLI run by a person. The browser client cannot do them. CLI calls made by an agent are refused with `POLICY_DENIED` for setup, settings, roster changes, pushbacks, posture, watchdog acknowledgements, playbook export, persona packs, harness profiles, runtime config, and the chaos drill, both through the running app and when the app is closed. Outside programs (the installer, the reward hook, the Crew CLI) run without a shell and with a limited environment. `model-profiles.json` is written atomically with owner-only permissions.
+- **Secret removal and sanitized exports**: every response, CLI output, banter line, spotlight, standup, hosted mirror, and export passes through a scrubber. It removes cloud keys, GitHub and Anthropic tokens, payment card numbers, SSNs, email addresses, `CUI//`, `PHI:`, and `ITAR` markers, and home folder paths. `--sanitized` also replaces project names with codenames (`Project-Cobalt`, `Project-Cedar`, and so on) and stamps exports `REDACTION VERIFIED`.
+- **Chaos Drill**: **Run Chaos Drill** in settings, `Crew: Run Chaos Drill`, or `maestro-cli crew chaos-drill` runs a short self-test in memory and a temporary folder. It checks read-only database access, symlink refusal, secret removal, HTML injection blocking, prompt-injection fencing, and graph limits, and reports `BULLETPROOF` or `FAULT`.
+
+`maestro-cli crew chaos-drill` runs inside the desktop app when it is running, and on its own when the app is closed. The browser client cannot start it.
 
 ## CLI Reference (`maestro-cli crew`)
 
-Every UI action is backed by the same standalone Crew backend over the live WebSocket bridge (falling back cleanly to offline read/setup mode when Maestro Desktop is closed). Commands respect `--workspace <id>`, `--all-workspaces`, `--sanitized`, and `--json`.
+The CLI uses the same Crew backend as the app. When the desktop app is running, commands go through it. When it is closed, read and setup commands run on their own. Most commands accept `--workspace <id>`, `--all-workspaces`, `--sanitized`, and `--json`. For every flag, see the [CLI reference](/cli-reference).
 
-### Setup, Validation & Diagnostics
+### Setup and Diagnostics
 
 ```bash
-# Check readiness and list any missing Crew components (read-only, zero network)
+# Check readiness and list missing components (read-only, no network)
 maestro-cli crew setup status --json
 
-# Preview a One-Click Install without touching disk (Antigravity 1x skills-only default)
+# Preview an install without writing anything
 maestro-cli crew setup install --preset all --antigravity-mode skills --dry-run
 
-# Install CrewFlashMob, personas, and sync detected harnesses
+# Install CrewFlashMob and personas, and set up the named providers
 maestro-cli crew setup install --preset founding-5 --harness claude,codex,antigravity
 
-# Fast-forward update local CrewFlashMob checkout and re-sync harnesses
+# Update the local CrewFlashMob checkout and set up the providers again
 maestro-cli crew setup update --all-harnesses --antigravity-mode skills
 
-# Run doctor, status, deterministic plan smoke check, and Maestro chaos-drill
+# Run doctor, status, a plan smoke check, and the chaos drill
 maestro-cli crew setup validate
 
-# Cancel an in-flight setup install or update
+# Stop an install or update that is running
 maestro-cli crew setup cancel
 
-# Run the standalone adversarial security self-test
+# Run the security self-test (desktop app must be closed)
 maestro-cli crew chaos-drill
 ```
 
-### Live Stage, UML Diagrams & Replay
+### Live Stage, Diagrams, and Replay
 
 ```bash
-# Overview status, readiness, and reconciled VV totals
+# Status, readiness, and VV totals
 maestro-cli crew status
 
-# List discovered Crew / FlashMob tasks (active only)
+# List Crew / FlashMob tasks that are still running
 maestro-cli crew tasks --active-only
 
-# Export a Sequence or Activity UML diagram (with optional time-travel replay & Share Card sanitization)
+# Export a Sequence or Activity diagram (optionally at a replay step, sanitized)
 maestro-cli crew diagram <task-id> --view sequence --at-step 6 --format svg --sanitized --output ./stage.svg
 maestro-cli crew diagram <task-id> --view activity --format mermaid --output ./stage.mmd
 
-# Deep-link straight into Crew HQ inside Maestro Desktop
+# Open Crew HQ in the desktop app
 maestro-cli open crew --tab stage
+maestro-cli open crew --tab models
 maestro-cli open crew --tab roster --persona edgelord
 ```
 
-### Roster, Dossiers & 5-Horizon Spotlights
+### Roster, Dossiers, and Spotlights
 
 ```bash
-# List personas (filter by squad or locally installed only)
+# List personas (by squad, or only installed ones)
 maestro-cli crew roster --squad build --installed-only
 
-# Inspect an audited Agent Dossier and export a --sanitized Share Card
+# Show a dossier, and export a sanitized share card
 maestro-cli crew dossier edgelord --horizon month --mode rolling
 maestro-cli crew dossier export edgelord --sanitized --output ./edgelord-share-card.md
 
-# Query, refresh, or pin 5-horizon Most Important Contribution spotlights
+# Show, refresh, or pin a spotlight
 maestro-cli crew highlight edgelord --horizon 1m --mode calendar
 maestro-cli crew highlight edgelord --horizon week --refresh --ai
 maestro-cli crew pin-highlight edgelord month <candidate-id>
 maestro-cli crew pin-highlight edgelord month clear
 
-# Manage roster state, alter-egos, and nicknames
+# Hire, bench, alter-ego, and nickname
 maestro-cli crew hire propellerhead
 maestro-cli crew bench cloutchaser
 maestro-cli crew alter-ego edgelord ruckus-ronica
 maestro-cli crew nickname edgelord "Gatekeeper"
 ```
 
-### Watercooler, Kudos & Settings
+### Watercooler, Kudos, and Settings
 
 ```bash
-# Record Non-VV manager kudos with an optional stamp and task link (triggers local reward reinforcement)
+# Give kudos with a stamp and a linked task (sends the reward signal)
 maestro-cli crew kudos edgelord "Caught the WAL symlink attack before release" --stamp mvp --task TASK-42 --task-title "WAL symlink guard"
 
-# Trigger in-character deterministic banter or read the Watercooler feed
+# Banter, chat with a persona, read the feed, set the banter level
 maestro-cli crew banter edgelord --kind roast --target hipster
+maestro-cli crew banter edgelord --message "What triggers your pushback?"
 maestro-cli crew watercooler --limit 15
 maestro-cli crew banter-level playful
 
-# Inspect or update mutable Crew settings and force a fresh snapshot
+# Read or change settings, and force a fresh snapshot
 maestro-cli crew settings get --json
 maestro-cli crew settings set workspaceScope current
+maestro-cli crew settings set sanitizedShareMode true
 maestro-cli crew refresh
+
+# Read or change the CrewFlashMob runtime controls (turn cap, auto-update, writing style)
+maestro-cli crew flashmob-config get --json
+maestro-cli crew flashmob-config set turnCap.maxCapTurns 300
 ```
 
-### Control Loop, Analytics, Exports, Federation Mirror & Packs
+`crew settings set` accepts these keys: `workspaceScope`, `defaultWindowMode`, `defaultBanterLevel`, `banterMode`, `spotlightAiPolishEnabled`, `spotlightProvider`, `powerUserMode`, `customDraftDirectiveTemplate`, `localInference` (JSON), `localInference.enabled`, `localInference.protocol`, `localInference.endpoint`, `localInference.model`, `showLiveStatusBarChip`, `notifyOnGateRejection`, `sanitizedShareMode`, `configDirOverride`, and `reposDirOverride`. To change autonomy, use `crew posture set`.
+
+`crew flashmob-config set` accepts `turnCap.default_quit`, `turnCap.promptTimeoutSeconds`, `turnCap.raiseStepTurns`, `turnCap.maxCapTurns`, `autoUpdate.enabled`, `autoUpdate.updatePersonas`, `autoUpdate.intervalHours`, `userStyle.enabled`, `userStyle.scope.thinking`, `userStyle.scope.voice`, `userStyle.maxDirectiveBytes`, `userStyle.thinkingStyle.depth`, `userStyle.thinkingStyle.skepticism`, `userStyle.writingVoice.tone`, `userStyle.writingVoice.avoid` (comma-separated), `userStyle.writingVoice.useContractions`, `userStyle.writingVoice.useBullets`, and `userStyle.writingVoice.useEmoji`. Values outside the ranges shown in settings are refused.
+
+### Control Loop, Analytics, Exports, Hosted Peers, and Packs
 
 ```bash
-# Pre-flight Squad Draft & relative token weight estimate
+# Squad draft and relative token weight
 maestro-cli crew draft --preset founding-5 --waves 3 --autonomy critical-only --json
 
-# List and resolve [CREW-PUSHBACK] decision cards (SafeGate hard-blocks locked)
+# List and resolve pushbacks
 maestro-cli crew pushback list --json
 maestro-cli crew pushback approve PB-01
 maestro-cli crew pushback override PB-02 --reason "Approved hotfix exception"
 maestro-cli crew pushback guidance PB-03 --reason "Keep read-only fallback when offline"
 
-# Inspect or update Rigor & Autonomy posture overrides
+# Read or set Rigor and Autonomy
 maestro-cli crew posture get --json
 maestro-cli crew posture set --rigor paranoid --autonomy strategic
 
-# Inspect live [crew-meter] burn projections & acknowledge Watchdog alerts
+# Token meter (add --watch to follow it) and watchdog alerts
 maestro-cli crew meter --json
 maestro-cli crew watchdog ack alert-01 --persona edgelord
 
-# Resolve git diff-to-persona attribution provenance
+# Which persona changed which file
 maestro-cli crew diff-attribution --ref HEAD~1..HEAD --json
 
-# $0 Local Quadrant, Chemistry Matrix & Trophy Case
+# Quadrant, Chemistry, and Trophy Case
 maestro-cli crew analytics quadrant --horizon 1m --json
 maestro-cli crew analytics chemistry --horizon 1q --json
 maestro-cli crew trophies edgelord --json
 
-# Shift Handoff Standup, DAG-to-Playbook Draft Export, Executive Review & Yearbook
+# Standup, draft playbook export, Executive Review, and Yearbook
 maestro-cli crew standup --days 7 --sanitized
 maestro-cli crew standup --days 7 --ai-polish
 maestro-cli crew export-playbook <task-id> --output ./draft-playbook.md --dry-run
 maestro-cli crew export review --horizon 1q --format md --output ./q-review.md --sanitized
-maestro-cli crew export yearbook --horizon 1q --format svg --output ./yearbook.svg --sanitized
+maestro-cli crew export yearbook --horizon 1q --format svg --output ./yearbook.svg
 
-# Read-only Hosted Remote Peer Crew Mirror
+# Hosted Crew on Federation peers (read-only)
 maestro-cli crew federation peers --json
 maestro-cli crew status --remote studio-mac --json
 
-# Tier-0 Community Persona Flavor Packs (explicit opt-in)
+# Community persona packs
 maestro-cli crew packs list --json
 maestro-cli crew packs opt-in com.community.arcade/retro --json
 maestro-cli crew packs opt-out com.community.arcade/retro --json
 ```
 
-### Model Efficacy & Harness Profiles
+### Model Efficacy and Harness Profiles
 
-`profile-set` and `profile-reset` are strictly desktop/human-CLI-only: web-desktop clients and agent-spawned CLI callers are refused fail-closed (`403 / POLICY_DENIED`) both over the WebSocket bridge and in offline CLI mode.
+`profile-set` and `profile-reset` work only from a CLI run by a person. The browser client and CLI calls made by an agent are refused with `POLICY_DENIED`.
 
 ```bash
-# Inspect $0 local Model Efficacy summary (Work Domain lens by default, or --lens taskShape)
+# Model Efficacy summary (Work Domain lens by default)
 maestro-cli crew models
 maestro-cli crew models summary --lens domain --horizon all --json
 maestro-cli crew models summary --lens taskShape --horizon 1m --split-versions --all-workspaces --json
 
-# Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.json (human CLI only)
+# Set a harness profile in $CREW_CONFIG_DIR/model-profiles.json
+# (the key is "default", a model family, or a model ID)
 maestro-cli crew models profile-set claude-sonnet-4-6 \
   --prompt-weight lean \
   --prefer-single-below 3 \
@@ -333,6 +451,6 @@ maestro-cli crew models profile-set claude-sonnet-4-6 \
   --custom-guidance "Keep slices disjoint and verify cross-family" \
   --json
 
-# Atomically remove a custom harness tuning override (human CLI only)
+# Remove a harness profile
 maestro-cli crew models profile-reset claude-sonnet-4-6 --json
 ```

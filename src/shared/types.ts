@@ -9,6 +9,7 @@ import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import type { NativeSessionBinding } from './maestro-lib/agents/providerSwap';
 import type { AutoRunProgrammeRecord } from './autoRunProgramme';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 
 /**
  * Union type of all valid agent IDs.
@@ -420,6 +421,12 @@ export interface SessionInfo {
 	 * is opt-in. See `shouldAutoSpendCredit` in shared/codexResetCredits.
 	 */
 	codexAutoResetOnExhaustion?: boolean;
+	/**
+	 * Codex only: the Cyber access program (Daybreak) every turn requests, sent
+	 * as `--cyber-access-program`. Unset is Off (server default). Only some
+	 * models accept a program; see shared/codexCyberAccess.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
 	/** Runtime SSH target persisted by older desktop agents. */

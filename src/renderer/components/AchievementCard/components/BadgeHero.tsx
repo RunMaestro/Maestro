@@ -13,7 +13,7 @@ const RING_SIZE = 96;
 const PORTRAIT_INSET = 7;
 const PORTRAIT_SIZE = RING_SIZE - PORTRAIT_INSET * 2;
 const PORTRAIT_BORDER = 2;
-/** The theatre's portrait, gold ring included, px. */
+/** The theatre's medallion (portrait and gold ring) at its smallest, px. */
 const THEATRE_PORTRAIT_SIZE = 88;
 const THEATRE_RING = 3;
 
@@ -21,32 +21,45 @@ interface BadgeHeroProps {
 	currentBadge: ConductorBadge | null;
 	currentLevel: number;
 	theme: Theme;
-	/** Rendered under the badge name, beside the portrait (the progress to the next level). */
+	/** Rendered under the badge name (the progress to the next level). */
 	children?: ReactNode;
 	variant?: AchievementCardVariant;
+	/** Theatre only: the medallion's size, px. */
+	portraitSize?: number;
 }
 
 /**
- * About Maestro's hero: the portrait in a solid gold ring (the level pips
- * below the hero carry the progress the standard ring shows), and the level as
- * a "Now conducting" line in gilt over the name.
+ * About Maestro's hero, set like a playbill: the portrait as a gold medallion
+ * centered on the card's top edge (its top half hangs over the hall above),
+ * with the level as a "Now conducting" line in gilt, the name, and the
+ * progress centered under it. The level pips below carry the progress the
+ * standard ring shows. Nothing here animates its size: About measures the card
+ * to fit the medallion to the window.
  */
-function TheatreBadgeHero({ currentBadge, currentLevel, theme, children }: BadgeHeroProps) {
+function TheatreBadgeHero({
+	currentBadge,
+	currentLevel,
+	theme,
+	children,
+	portraitSize = THEATRE_PORTRAIT_SIZE,
+}: BadgeHeroProps) {
 	const hasBadge = currentLevel > 0;
-	const inner = THEATRE_PORTRAIT_SIZE - THEATRE_RING * 2;
+	const inner = portraitSize - THEATRE_RING * 2;
 	return (
-		<div className="flex items-center gap-4 mb-3 pr-8">
+		<div className="flex flex-col items-center text-center mb-3">
 			<div
 				className="relative flex-shrink-0 rounded-full overflow-hidden"
 				style={{
-					width: THEATRE_PORTRAIT_SIZE,
-					height: THEATRE_PORTRAIT_SIZE,
+					width: portraitSize,
+					height: portraitSize,
+					marginTop: -portraitSize / 2,
 					border: `${THEATRE_RING}px solid ${THEATRE_COLORS.gold}`,
 					outline: '2px solid #6b4a0c',
 					boxShadow: hasBadge
 						? `0 0 0 5px ${THEATRE_COLORS.goldBright}55, 0 0 26px ${THEATRE_COLORS.goldBright}55`
 						: `0 0 0 5px ${THEATRE_COLORS.goldBright}22`,
 				}}
+				data-testid="badge-hero-medallion"
 			>
 				{/* The current level's painting fills the ring; level 0 paints the empty orchestra at full strength (the faded silhouette is only its load-error fallback). */}
 				<ConductorPortrait
@@ -57,33 +70,31 @@ function TheatreBadgeHero({ currentBadge, currentLevel, theme, children }: Badge
 				/>
 			</div>
 
-			<div className="flex-1 min-w-0">
-				<div
-					className="font-mono uppercase text-2xs font-bold truncate"
-					style={{ color: theatreGoldOn(theme.colors.bgActivity), letterSpacing: '0.28em' }}
-					data-testid={hasBadge ? 'badge-hero-level' : undefined}
-				>
-					{hasBadge ? `Now conducting · Level ${currentLevel} of 11` : 'Level 0 of 11'}
-				</div>
-				{currentBadge ? (
-					<div
-						className="text-lg font-bold truncate mt-0.5"
-						style={{ color: theme.colors.textMain }}
-					>
-						{currentBadge.name}
-					</div>
-				) : (
-					<>
-						<div className="text-lg font-bold mt-0.5" style={{ color: theme.colors.textDim }}>
-							No Badge Yet
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Complete 15 minutes of AutoRun to unlock
-						</div>
-					</>
-				)}
-				{children}
+			<div
+				className="font-mono uppercase text-2xs font-bold max-w-full truncate mt-3.5"
+				style={{ color: theatreGoldOn(theme.colors.bgActivity), letterSpacing: '0.28em' }}
+				data-testid={hasBadge ? 'badge-hero-level' : undefined}
+			>
+				{hasBadge ? `Now conducting · Level ${currentLevel} of 11` : 'Level 0 of 11'}
 			</div>
+			{currentBadge ? (
+				<div
+					className="text-2xl font-bold max-w-full truncate mt-0.5"
+					style={{ color: theme.colors.textMain }}
+				>
+					{currentBadge.name}
+				</div>
+			) : (
+				<>
+					<div className="text-2xl font-bold mt-0.5" style={{ color: theme.colors.textDim }}>
+						No Badge Yet
+					</div>
+					<div className="text-xs" style={{ color: theme.colors.textDim }}>
+						Complete 15 minutes of AutoRun to unlock
+					</div>
+				</>
+			)}
+			{children && <div className="w-full max-w-md text-left">{children}</div>}
 		</div>
 	);
 }

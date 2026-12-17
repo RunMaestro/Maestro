@@ -18,7 +18,8 @@ import {
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
-import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
+import { generateId } from '../../utils/ids';
+import { broadcastUserInput } from '../../services/userInputBroadcast';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
@@ -30,6 +31,7 @@ import {
 } from '../../utils/studioThreads';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 import { captureException } from '../../utils/sentry';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -284,25 +286,6 @@ function createSystemErrorLog(prefix: string, error: unknown): LogEntry {
 		source: 'system',
 		text: `Error: ${prefix} - ${(error as Error).message}`,
 	};
-}
-
-function broadcastUserInputToProcess(
-	payload: {
-		sessionId: string;
-		tabId: string | undefined;
-		inputMode: 'ai' | 'terminal';
-		entry: LogEntry & { source: 'user' };
-	},
-	errorLabel: string
-): void {
-	window.maestro.process
-		.broadcastUserInput({
-			originId: getInputBroadcastOriginId(),
-			...payload,
-		})
-		.catch((error) => {
-			logger.error(errorLabel, undefined, error);
-		});
 }
 
 /** Handle OMP Workbench interactive slash commands when `encoreFeatures.ompWorkbench` is on. */
@@ -1443,7 +1426,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					};
 				});
 
-				broadcastUserInputToProcess(
+				broadcastUserInput(
 					{
 						sessionId: activeSession.id,
 						tabId: sourceTab?.id,
@@ -1698,7 +1681,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				};
 			});
 
-			if (cwdChanged || remoteCwdChanged) {
+			if ((cwdChanged || remoteCwdChanged) && !isPairedStationSession(activeSession)) {
 				(async () => {
 					const cwdToCheck = remoteCwdChanged && newRemoteCwd ? newRemoteCwd : newShellCwd;
 					const isGitRepo = await gitService.isRepo(cwdToCheck, getSessionSshId(activeSession));
@@ -1728,7 +1711,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: promptWithCrew;
 			const capturedImages = [...effectiveImages];
 
-			broadcastUserInputToProcess(
+			broadcastUserInput(
 				{
 					sessionId: activeSession.id,
 					tabId: activeTabForEntry?.id,
@@ -1918,6 +1901,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomEnvVars: freshSession.customEnvVars,
 							sessionCustomModel: freshActiveTab.customModel ?? freshSession.customModel,
 							sessionCustomEffort: freshActiveTab.customEffort ?? freshSession.customEffort,
+							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 							codexTransport: freshSession.codexTransport,

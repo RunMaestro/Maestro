@@ -2,6 +2,7 @@ import { ChildProcess, spawn, execFileSync } from 'child_process';
 import { logger } from './utils/logger';
 import { getCloudflaredPath, isCloudflaredInstalled, getExpandedEnv } from './utils/cliDetection';
 import { isWindows } from '../shared/platformDetection';
+import { isTunnelToken, type NamedTunnelConfig } from '../shared/liveMode';
 
 export interface TunnelStatus {
 	isRunning: boolean;
@@ -25,6 +26,68 @@ const MAX_BACKOFF_MS = 30000;
 const MAX_CONSECUTIVE_FAILURES = 6;
 const STARTUP_TIMEOUT_MS = 30000;
 
+/** A quick tunnel prints its address; this pulls it out of cloudflared's log. */
+const QUICK_TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+
+/**
+ * A named tunnel prints no address (the hostname is routed in Cloudflare), so
+ * the first registered edge connection is the signal that it is up.
+ */
+const NAMED_TUNNEL_CONNECTED_PATTERN = /Registered tunnel connection/i;
+
+/**
+ * cloudflared output that no retry can fix: a wrong token, a deleted tunnel, or
+ * missing credentials. Supervision stops on these instead of spending its
+ * retries. A token that parses but names no live tunnel never exits on its own
+ * (cloudflared retries forever with "Register tunnel error from server side"),
+ * so the first match also ends the process.
+ */
+const NAMED_TUNNEL_FATAL_PATTERNS: Array<{ pattern: RegExp; message: string }> = [
+	{
+		pattern: /tunnel token is not valid|invalid tunnel secret|Unauthorized/i,
+		message: 'Cloudflare rejected the tunnel token. Copy it again from the Cloudflare dashboard.',
+	},
+	{
+		pattern: /Register tunnel error from server side/i,
+		message:
+			'Cloudflare refused this tunnel: it was deleted, or the token is wrong. Copy the token again from the Cloudflare dashboard.',
+	},
+	{
+		pattern: /credentials file .*(doesn't exist|not found)|Tunnel credentials file/i,
+		message:
+			'No credentials for this tunnel on this machine. Run `cloudflared tunnel create <name>` here, or use a tunnel token.',
+	},
+	{
+		pattern: /Cannot determine default origin certificate|tunnel .* not found/i,
+		message:
+			'cloudflared cannot find that tunnel. Run `cloudflared tunnel login`, or use a tunnel token.',
+	},
+];
+
+/**
+ * The cloudflared command line and environment for a tunnel to `port`. The
+ * token goes in TUNNEL_TOKEN, never on the command line, where any local user
+ * could read it with `ps`.
+ */
+export function buildCloudflaredInvocation(
+	port: number,
+	named: NamedTunnelConfig | null,
+	baseEnv: NodeJS.ProcessEnv
+): { args: string[]; env: NodeJS.ProcessEnv } {
+	// 127.0.0.1, not `localhost`: the web server listens on IPv4 only, and
+	// `localhost` can resolve to ::1 first.
+	const origin = `http://127.0.0.1:${port}`;
+	if (!named) {
+		return { args: ['tunnel', '--url', origin, '--protocol', 'http2'], env: baseEnv };
+	}
+	const tunnel = named.tunnel.trim();
+	const runArgs = ['tunnel', '--protocol', 'http2', 'run', '--url', origin];
+	if (isTunnelToken(tunnel)) {
+		return { args: runArgs, env: { ...baseEnv, TUNNEL_TOKEN: tunnel } };
+	}
+	return { args: [...runArgs, tunnel], env: baseEnv };
+}
+
 class TunnelManager {
 	private process: ChildProcess | null = null;
 	private url: string | null = null;
@@ -36,11 +99,30 @@ class TunnelManager {
 	// stays stopped.
 	private supervise = false;
 	private supervisedPort: number | null = null;
+	// The user's own tunnel for this run, or null for a quick tunnel.
+	private named: NamedTunnelConfig | null = null;
 	private restartTimer: NodeJS.Timeout | null = null;
 	private backoffMs = INITIAL_BACKOFF_MS;
 	private consecutiveFailures = 0;
 
-	async start(port: number): Promise<TunnelResult> {
+	// Bumped by stop(). A start that sees a different value after an await was
+	// stopped while it waited, so it must not spawn or report success.
+	private generation = 0;
+	private establishedListeners = new Set<(url: string) => void>();
+
+	/** Call `listener` with the URL each time a tunnel connects, including supervised reconnects. */
+	onEstablished(listener: (url: string) => void): () => void {
+		this.establishedListeners.add(listener);
+		return () => {
+			this.establishedListeners.delete(listener);
+		};
+	}
+
+	/**
+	 * Start a tunnel to `port`: a quick tunnel (new trycloudflare.com address)
+	 * or, with `named`, the user's own tunnel on its fixed hostname.
+	 */
+	async start(port: number, named: NamedTunnelConfig | null = null): Promise<TunnelResult> {
 		// Validate port number
 		if (!Number.isInteger(port) || port < 1 || port > 65535) {
 			return { success: false, error: `Invalid port number: ${port}` };
@@ -48,9 +130,13 @@ class TunnelManager {
 
 		// Stop any existing tunnel first (also cancels supervision + timers)
 		await this.stop();
+		const generation = this.generation;
 
 		// Ensure cloudflared is installed and get its path
 		const installed = await isCloudflaredInstalled();
+		if (generation !== this.generation) {
+			return { success: false, error: 'Tunnel start was cancelled' };
+		}
 		if (!installed) {
 			return { success: false, error: 'cloudflared is not installed' };
 		}
@@ -59,6 +145,7 @@ class TunnelManager {
 		// death (network flap during startup) is retried rather than left dead.
 		this.supervise = true;
 		this.supervisedPort = port;
+		this.named = named;
 		this.backoffMs = INITIAL_BACKOFF_MS;
 		this.consecutiveFailures = 0;
 
@@ -66,35 +153,38 @@ class TunnelManager {
 	}
 
 	/**
-	 * Spawn a single cloudflared quick tunnel for `port`. Resolves once the
-	 * trycloudflare.com URL is parsed (success) or on timeout/early-exit
-	 * (failure). Unexpected exits while supervising trigger an automatic
-	 * restart via the exit handler; the returned promise reflects only this
-	 * individual attempt.
+	 * Spawn a single cloudflared tunnel for `port`. Resolves once the tunnel is
+	 * up (a quick tunnel's trycloudflare.com URL is parsed, or a named tunnel
+	 * registers its first connection) or on timeout/early-exit (failure).
+	 * Unexpected exits while supervising trigger an automatic restart via the
+	 * exit handler; the returned promise reflects only this individual attempt.
 	 */
 	private spawnTunnel(port: number): Promise<TunnelResult> {
 		const cloudflaredBinary = getCloudflaredPath() || 'cloudflared';
+		const named = this.named;
 
 		return new Promise((resolve) => {
 			this.stopping = false;
+			// stop() bumps this. A URL this process prints after a stop (during
+			// the SIGTERM wait) must not count as a connection.
+			const generation = this.generation;
 			logger.info(
-				`Starting cloudflared tunnel for port ${port} using ${cloudflaredBinary}`,
+				named
+					? `Starting cloudflared named tunnel for ${named.hostname} -> port ${port} using ${cloudflaredBinary}`
+					: `Starting cloudflared tunnel for port ${port} using ${cloudflaredBinary}`,
 				'TunnelManager'
 			);
 
 			// Pass the expanded env so the fallback bare 'cloudflared' name resolves
 			// even when the app was launched from the Dock (no shell PATH). The
 			// absolute path from detection already works; this is belt-and-braces.
-			// 127.0.0.1, not `localhost`: the web server listens on IPv4 only, and
-			// `localhost` can resolve to ::1 first.
-			this.process = spawn(
-				cloudflaredBinary,
-				['tunnel', '--url', `http://127.0.0.1:${port}`, '--protocol', 'http2'],
-				{ env: getExpandedEnv() }
-			);
+			const { args, env } = buildCloudflaredInvocation(port, named, getExpandedEnv());
+			this.process = spawn(cloudflaredBinary, args, { env });
 
 			let resolved = false;
 			let outputBuffer = '';
+			// Set when cloudflared reports a problem no restart can fix.
+			let fatalError: string | null = null;
 
 			// Timeout after STARTUP_TIMEOUT_MS
 			const timeout = setTimeout(() => {
@@ -114,10 +204,34 @@ class TunnelManager {
 				outputBuffer += output;
 				logger.info(`cloudflared output: ${output}`, 'TunnelManager');
 
-				// Look for the trycloudflare.com URL in accumulated buffer
-				const urlMatch = outputBuffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-				if (urlMatch && !resolved) {
-					this.url = urlMatch[0];
+				if (named && !fatalError) {
+					fatalError =
+						NAMED_TUNNEL_FATAL_PATTERNS.find(({ pattern }) => pattern.test(outputBuffer))
+							?.message ?? null;
+					if (fatalError && !resolved && generation === this.generation) {
+						// Fail now rather than at the 30s timeout, and do not retry: the
+						// next attempt would hit the same refusal.
+						resolved = true;
+						clearTimeout(timeout);
+						this.error = fatalError;
+						this.supervise = false;
+						this.supervisedPort = null;
+						logger.error(`Named tunnel cannot start: ${fatalError}`, 'TunnelManager');
+						this.killCurrentProcess();
+						resolve({ success: false, error: fatalError });
+						return;
+					}
+				}
+
+				// A quick tunnel's address is in the log; a named tunnel's is the
+				// hostname the user routed, confirmed by its first registered connection.
+				const establishedUrl = named
+					? NAMED_TUNNEL_CONNECTED_PATTERN.test(outputBuffer)
+						? `https://${named.hostname}`
+						: null
+					: (outputBuffer.match(QUICK_TUNNEL_URL_PATTERN)?.[0] ?? null);
+				if (establishedUrl && !resolved && !this.stopping && generation === this.generation) {
+					this.url = establishedUrl;
 					this.error = null;
 					// A fresh URL means the tunnel established - reset backoff so a
 					// later drop recovers quickly instead of inheriting stale delay.
@@ -128,6 +242,7 @@ class TunnelManager {
 					this.process?.stderr?.off('data', handleOutput);
 					this.process?.stdout?.off('data', handleOutput);
 					logger.info(`Tunnel established: ${this.url}`, 'TunnelManager');
+					for (const listener of this.establishedListeners) listener(establishedUrl);
 					resolve({ success: true, url: this.url });
 				}
 			};
@@ -149,13 +264,14 @@ class TunnelManager {
 
 			this.process.on('exit', (code) => {
 				logger.info(`cloudflared exited with code ${code}`, 'TunnelManager');
+				const exitError = fatalError ?? `cloudflared exited unexpectedly (code ${code})`;
 				if (!resolved) {
 					resolved = true;
 					clearTimeout(timeout);
-					this.error = `cloudflared exited unexpectedly (code ${code})`;
+					this.error = exitError;
 					resolve({ success: false, error: this.error });
 				} else if (!this.stopping) {
-					this.error = `cloudflared exited unexpectedly (code ${code})`;
+					this.error = exitError;
 					logger.error(this.error, 'TunnelManager');
 				}
 
@@ -228,9 +344,11 @@ class TunnelManager {
 	}
 
 	async stop(): Promise<void> {
+		this.generation++;
 		// Cancel supervision first so the impending exit is treated as intentional.
 		this.supervise = false;
 		this.supervisedPort = null;
+		this.named = null;
 		this.backoffMs = INITIAL_BACKOFF_MS;
 		this.consecutiveFailures = 0;
 		if (this.restartTimer) {

@@ -1442,7 +1442,7 @@ describe('app-lifecycle/window-manager', () => {
 
 				// MAESTRO-164/165: a renderer that cannot launch dies on every reload.
 				// The uncapped reload looped forever, one fatal Sentry event per pass.
-				it('stops reloading a renderer that keeps failing to launch', async () => {
+				it('stops the quick reloads of a renderer that keeps failing to launch', async () => {
 					const { MAX_RENDERER_RELOADS } =
 						await import('../../../main/app-lifecycle/window-crash-handlers');
 					await fireRenderProcessGone('launch-failed', 1002, () => false);
@@ -1501,6 +1501,113 @@ describe('app-lifecycle/window-manager', () => {
 					}
 					vi.advanceTimersByTime(1000);
 					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 3);
+				});
+
+				// A headless host never sees the dead window, so giving up for good left
+				// Maestro looking connected while every renderer request timed out.
+				describe('recovery after the crash-loop give-up', () => {
+					const messagesFor = (text: string) =>
+						(sentryCaptureMessageMock.mock.calls as unknown[][]).filter(([m]) => m === text);
+
+					// Drives a launch-failed crash loop to the give-up. Returns the handler;
+					// the clock ends 10 s after the first exit, 7 s after the give-up.
+					async function driveCrashLoop(getIsQuitting: () => boolean = () => false) {
+						await fireRenderProcessGone('launch-failed', 1002, getIsQuitting);
+						// Let the lazily imported Sentry module load before the burst.
+						await vi.waitFor(() => expect(sentryCaptureMessageMock).toHaveBeenCalled());
+						const handler = webContentsEventHandlers.get('render-process-gone')!;
+						for (let i = 0; i < 10; i++) {
+							vi.advanceTimersByTime(1000);
+							handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						}
+						return handler;
+					}
+
+					it('retries the reload on a doubling backoff', async () => {
+						const { MAX_RENDERER_RELOADS, RENDERER_RECOVERY_BASE_DELAY_MS } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+
+						// First retry lands one base delay after the give-up.
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS - 10_000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+						vi.advanceTimersByTime(10_000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+
+						// That reload dies too: the next retry waits twice as long.
+						handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						vi.advanceTimersByTime(2 * RENDERER_RECOVERY_BASE_DELAY_MS - 1);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+						vi.advanceTimersByTime(1);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 2);
+					});
+
+					// MAESTRO-164/165: the give-up is reported once; retries add no events.
+					it('sends no Sentry event for a failed retry', async () => {
+						const { MAX_RENDERER_RELOADS, rendererRecoveryDelayMs } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						// Each retry's reload dies as soon as it runs.
+						for (let i = 0; i < 5; i++) {
+							vi.advanceTimersByTime(rendererRecoveryDelayMs(i));
+							handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						}
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 5);
+						await Promise.resolve();
+
+						expect(
+							messagesFor('Renderer crash loop, stopped reloading: launch-failed')
+						).toHaveLength(1);
+						expect(messagesFor('Renderer process gone: launch-failed')).toHaveLength(
+							MAX_RENDERER_RELOADS
+						);
+					});
+
+					it('treats a crash after the renderer recovered as a new crash', async () => {
+						const {
+							MAX_RENDERER_RELOADS,
+							RENDERER_RECOVERY_BASE_DELAY_MS,
+							RENDERER_RELOAD_WINDOW_MS,
+						} = await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+
+						// The recovered renderer stays up a full window, then crashes.
+						vi.advanceTimersByTime(RENDERER_RELOAD_WINDOW_MS);
+						handler({}, { reason: 'crashed', exitCode: 139 });
+						vi.advanceTimersByTime(1000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 2);
+						await vi.waitFor(() =>
+							expect(messagesFor('Renderer process gone: crashed')).toHaveLength(1)
+						);
+					});
+
+					it('does not run a recovery reload once the app is quitting', async () => {
+						const { MAX_RENDERER_RELOADS, RENDERER_RECOVERY_BASE_DELAY_MS } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						let quitting = false;
+						await driveCrashLoop(() => quitting);
+						quitting = true;
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+					});
+
+					it('caps the backoff at one hour', async () => {
+						const {
+							rendererRecoveryDelayMs,
+							RENDERER_RECOVERY_BASE_DELAY_MS,
+							RENDERER_RECOVERY_MAX_DELAY_MS,
+						} = await import('../../../main/app-lifecycle/window-crash-handlers');
+						expect(RENDERER_RECOVERY_BASE_DELAY_MS).toBe(5 * 60_000);
+						expect(RENDERER_RECOVERY_MAX_DELAY_MS).toBe(60 * 60_000);
+						expect(rendererRecoveryDelayMs(0)).toBe(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(1)).toBe(2 * RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(3)).toBe(8 * RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(4)).toBe(RENDERER_RECOVERY_MAX_DELAY_MS);
+						expect(rendererRecoveryDelayMs(40)).toBe(RENDERER_RECOVERY_MAX_DELAY_MS);
+					});
 				});
 			});
 
@@ -2003,6 +2110,65 @@ describe('app-lifecycle/window-manager', () => {
 			windowManager.createSecondaryWindow(['agent-1']);
 
 			expect(mockInitAutoUpdater).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('window-shell-first creation (createWindowShell + loadWindow)', () => {
+		it('creates and hardens the primary dark shell without calling loadURL until loadWindow()', async () => {
+			const { WindowRegistry } = await import('../../../main/window-registry');
+			const registry = new WindowRegistry();
+			const windowManager = await makeWindowManager({ windowRegistry: registry });
+
+			const shell = windowManager.createWindowShell({
+				sessionIds: ['agent-1'],
+				bounds: { id: 'win-primary', x: 120, y: 140, width: 1300, height: 850 },
+			});
+
+			expect(shell.windowId).toBe('win-primary');
+			expect(shell.isMain).toBe(true);
+			expect(lastBrowserWindowOptions).toMatchObject({
+				x: 120,
+				y: 140,
+				width: 1300,
+				height: 850,
+				backgroundColor: '#0b0b0d',
+			});
+			// Security and lifecycle guards are wired immediately on shell creation.
+			expect(webContentsEventHandlers.has('will-attach-webview')).toBe(true);
+			expect(webContentsEventHandlers.has('will-navigate')).toBe(true);
+			// Registry knows about the primary immediately.
+			expect(registry.getPrimary()?.id).toBe('win-primary');
+			// Neither loadURL nor auto-updater has fired yet.
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+			expect(mockInitAutoUpdater).not.toHaveBeenCalled();
+
+			// Calling loadWindow() triggers loadURL once; repeated calls are idempotent.
+			windowManager.loadWindow(shell);
+			windowManager.loadWindow(shell);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith('app://app/index.html');
+		});
+
+		it('preserves showInactive demo behavior in createWindowShell()', async () => {
+			mockWindowStateStore.store.isMaximized = true;
+			const windowManager = await makeWindowManager({ showInactive: true });
+
+			windowManager.createWindowShell();
+
+			expect(lastBrowserWindowOptions?.show).toBe(false);
+			expect(mockWindowInstance.showInactive).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.maximize).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+		});
+
+		it('skips loadURL when the window shell was destroyed before loadWindow()', async () => {
+			const windowManager = await makeWindowManager();
+			const shell = windowManager.createWindowShell();
+			mockWindowInstance.isDestroyed.mockReturnValue(true);
+
+			windowManager.loadWindow(shell);
+
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
 		});
 	});
 

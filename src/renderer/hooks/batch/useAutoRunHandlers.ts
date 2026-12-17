@@ -14,7 +14,11 @@ import { logger } from '../../utils/logger';
 import { useBatchStore } from '../../stores/batchStore';
 import { readTaskCountsAndContent } from './useAutoRunDocumentLoader';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../utils/sessionHelpers';
 import { pathPickerRemoteId, pickDirectory } from '../../services/pathPicker';
 import { useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -22,6 +26,7 @@ import {
 	releaseGoalRunLaunch,
 	waitForGoalRunStart,
 } from '../remote/goalRunLaunch';
+import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
 
 /**
  * Tree node structure for Auto Run document tree
@@ -140,13 +145,21 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			const target = sessionId ? selectSessionById(sessionId)(state) : selectActiveSession(state);
 			// The agent that opened the picker was removed while it was open: nothing to apply to.
 			if (!target) return;
+			if (isPairedStationSession(target)) {
+				notifyToast({
+					color: 'orange',
+					title: 'Unavailable for paired station',
+					message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+				});
+				return;
+			}
 			// The document list, the Right Bar, and the setup modal show the active agent. When the
 			// user has moved to another agent, only the target's own record changes; its documents
 			// load when the user returns to it.
 			const isShown = () => selectActiveSession(useSessionStore.getState())?.id === target.id;
 
 			const sshRemoteId = getSessionSshRemoteId(target);
-			let result: { success: boolean; files?: string[]; tree?: AutoRunTreeNode[] } | null = null;
+			let result: Awaited<ReturnType<typeof window.maestro.autorun.listDocs>> | null = null;
 
 			try {
 				// Load the document list from the folder (use SSH if remote session)
@@ -159,6 +172,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				if (isShown()) {
 					setAutoRunDocumentList(result.files || []);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 				}
 				// Auto-select first document if available
 				const firstFile = result.files?.[0];
@@ -185,6 +199,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				if (isShown()) {
 					setAutoRunDocumentList([]);
 					setAutoRunDocumentTree([]);
+					useBatchStore.getState().setDocumentListTruncation(null);
 				}
 				patchSession(target.id, (s) => ({
 					...s,
@@ -370,7 +385,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	// Memoized function to get task count for a document (used by BatchRunnerModal)
 	const getDocumentTaskCount = useCallback(async (filename: string) => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
-		if (!activeSession?.autoRunFolderPath) return 0;
+		if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return 0;
 		const sshRemoteId = getSessionSshRemoteId(activeSession);
 		const result = await window.maestro.autorun.readDoc(
 			activeSession.autoRunFolderPath,
@@ -427,7 +442,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunSelectDocument = useCallback(
 		async (filename: string) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return;
 
 			const sshRemoteId = getSessionSshRemoteId(activeSession);
 			const result = await window.maestro.autorun.readDoc(
@@ -456,7 +471,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunRefresh = useCallback(
 		async (options?: { silent?: boolean }) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return;
 			const silent = options?.silent === true;
 			const sessionId = activeSession.id;
 			const folderPath = activeSession.autoRunFolderPath;
@@ -478,6 +493,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					const newFiles = result.files || [];
 					setAutoRunDocumentList(newFiles);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 					// The per-document task counts are cached in the batch store and
 					// only (re)computed by the Batch Runner for documents missing from
 					// that cache, so a document edited on disk kept its stale count
@@ -526,6 +542,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	// If folder exists, open modal to allow changing it
 	const handleAutoRunOpenSetup = useCallback(async () => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
+		if (isPairedStationSession(activeSession)) {
+			notifyToast({
+				color: 'orange',
+				title: 'Unavailable for paired station',
+				message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			});
+			return;
+		}
 		if (activeSession?.autoRunFolderPath) {
 			// Folder exists - open modal to change it
 			setAutoRunSetupModalOpen(true);
@@ -548,7 +572,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunCreateDocument = useCallback(
 		async (filename: string): Promise<boolean> => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return false;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return false;
 
 			const sshRemoteId = getSessionSshRemoteId(activeSession);
 			try {
@@ -569,6 +593,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					if (listResult.success) {
 						setAutoRunDocumentList(listResult.files || []);
 						setAutoRunDocumentTree(listResult.tree || []);
+						useBatchStore
+							.getState()
+							.setDocumentListTruncation(autoRunListingTruncation(listResult));
 					}
 
 					patchSession(activeSession.id, (s) => ({

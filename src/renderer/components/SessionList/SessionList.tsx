@@ -95,6 +95,7 @@ import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
 import { setFederationStationCollapsed } from '../../services/federationStations';
 import { stationRemoteOfGroup } from '../../hooks/federation/useStationSidebar';
+import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
@@ -129,6 +130,7 @@ import {
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
@@ -268,6 +270,9 @@ interface SessionListProps {
 	// Duplicate agent handlers (for context menu duplicate)
 	onNewAgentSession: () => void;
 
+	// Create a new agent directly on a connected Federation Station
+	onNewStationAgent?: (remoteId: string) => void;
+
 	// Worktree handlers
 	onToggleWorktreeExpanded?: (sessionId: string) => void;
 	onOpenCreatePR?: (session: Session) => void;
@@ -361,6 +366,42 @@ function SessionListInner(props: SessionListProps) {
 		[scopeSessionsToWindow, allSessions]
 	);
 	const groups = useSessionStore((s) => s.groups);
+	// Lightweight per-station metadata (connection, transport, temporary) so paired station
+	// badges and revoked cues update without re-rendering on streaming turns.
+	const stationPeerMetaByRemoteId = useStoreWithEqualityFn(
+		usePeerMirrorStore,
+		({ order, peers }) => {
+			const meta = new Map<
+				string,
+				{
+					connection: string;
+					transport?: 'ssh' | 'paired';
+					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					temporary?: boolean;
+				}
+			>();
+			for (const id of order) {
+				const peer = peers[id];
+				if (peer) {
+					meta.set(peer.remoteId, {
+						connection: peer.connection,
+						transport: peer.transport,
+						transportKind: peer.transportKind,
+						temporary: peer.temporary,
+					});
+				}
+			}
+			return meta;
+		},
+		(a, b) => {
+			if (a.size !== b.size) return false;
+			for (const [key, value] of a) {
+				const other = b.get(key);
+				if (!other || !shallow(value, other)) return false;
+			}
+			return true;
+		}
+	);
 	const occupiedGroupIds = useMemo(
 		() =>
 			new Set(
@@ -747,6 +788,7 @@ function SessionListInner(props: SessionListProps) {
 		onDeleteWorktreeGroup,
 		onEditAgent,
 		onNewAgentSession,
+		onNewStationAgent,
 		onToggleWorktreeExpanded,
 		onOpenCreatePR,
 		onQuickCreateWorktree,
@@ -801,10 +843,10 @@ function SessionListInner(props: SessionListProps) {
 			width: leftSidebarWidthState,
 			minWidth: 280,
 			maxWidth: 600,
-			settingsKey: 'leftSidebarWidth',
 			setWidth: setLeftSidebarWidthState,
 			side: 'left',
 			externalRef: sidebarContainerRef,
+			widthCssVar: SIDE_PANEL_WIDTH_CSS_VAR,
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
@@ -846,6 +888,10 @@ function SessionListInner(props: SessionListProps) {
 		tunnelError,
 		activeUrlTab,
 		setActiveUrlTab,
+		namedTunnel,
+		saveNamedTunnel,
+		stableLink,
+		changeStableLink,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -1417,7 +1463,7 @@ function SessionListInner(props: SessionListProps) {
 			collapsed = false,
 			setCollapsed?: SidebarNavigationSection['setCollapsed'],
 			parentSectionId?: string,
-			unlinkControlId?: string
+			extraControlIds?: string[]
 		) => {
 			const rows = buildSidebarRowOrder({
 				starredItems: [],
@@ -1425,11 +1471,12 @@ function SessionListInner(props: SessionListProps) {
 				drawnWorktreeChildren,
 				groupChats: [],
 			});
-			const controlIds = unlinkControlId
-				? [`sidebar-header:${id}`, unlinkControlId]
-				: setCollapsed && rows.length === 0
-					? [`sidebar-header:${id}`]
-					: undefined;
+			const controlIds =
+				extraControlIds && extraControlIds.length > 0
+					? [`sidebar-header:${id}`, ...extraControlIds]
+					: setCollapsed && rows.length === 0
+						? [`sidebar-header:${id}`]
+						: undefined;
 			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed, controlIds });
 		};
 		if (pianolaRowDrawn && pianolaSession) {
@@ -1468,13 +1515,19 @@ function SessionListInner(props: SessionListProps) {
 			);
 		}
 		for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
+			const station = stationsByGroupId.get(group.id);
 			addAgentSection(
 				`group:${group.id}`,
 				{ variant: 'group', groupId: group.id, sessions },
 				!expanded,
 				(next) => setSidebarGroupCollapsed(group.id, next),
 				nested ? `group:${group.parentGroupId}` : undefined,
-				stationsByGroupId.has(group.id) ? `sidebar-unlink:${group.id}` : undefined
+				station
+					? [
+							...(station.status === 'Connected' ? [`sidebar-new-agent:${group.id}`] : []),
+							`sidebar-unlink:${group.id}`,
+						]
+					: undefined
 			);
 		}
 		if (ungroupedLayout === 'flat') {
@@ -1945,6 +1998,8 @@ function SessionListInner(props: SessionListProps) {
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
+					// The drawer rule reads the open width from here (index.css).
+					[SIDE_PANEL_WIDTH_CSS_VAR]: `${leftSidebarWidthState}px`,
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
 					boxShadow:
@@ -2123,6 +2178,10 @@ function SessionListInner(props: SessionListProps) {
 												setLiveOverlayOpen={setLiveOverlayOpen}
 												restartWebServer={restartWebServer}
 												restartTunnel={restartTunnel}
+												namedTunnel={namedTunnel}
+												saveNamedTunnel={saveNamedTunnel}
+												stableLink={stableLink}
+												changeStableLink={changeStableLink}
 											/>
 										</Suspense>
 									)}
@@ -2586,6 +2645,24 @@ function SessionListInner(props: SessionListProps) {
 								renderCollapsedPills(groupCollapsedPills, `group-collapsed-${group.id}`, toggle)
 							) : null;
 							if (station) {
+								const peerMeta = stationPeerMetaByRemoteId.get(station.remoteId);
+								const isPaired = peerMeta?.transport === 'paired';
+								const isPairingRevoked = isPaired && peerMeta?.connection === 'pairing-revoked';
+								const isTemporary = isPaired && peerMeta?.temporary === true;
+								const stationConnected = station.status === 'Connected';
+								const statusDisplay = isPairingRevoked
+									? 'Pairing revoked - re-pair to reconnect'
+									: station.status;
+								const handleCreateOnStation = () => {
+									if (onNewStationAgent) {
+										onNewStationAgent(station.remoteId);
+									} else {
+										useModalStore.getState().openModal('newInstance', {
+											duplicatingSessionId: null,
+											targetStationRemoteId: station.remoteId,
+										});
+									}
+								};
 								return (
 									<div key={group.id} className="mb-1 rounded">
 										<div className="flex items-center pr-2">
@@ -2594,8 +2671,12 @@ function SessionListInner(props: SessionListProps) {
 												type="button"
 												className="min-w-0 flex-1 px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 												style={{ color: theme.colors.textDim }}
-												title={group.name}
-												aria-label={`${group.name}, ${station.status}`}
+												title={
+													isPairingRevoked
+														? `${group.name} - Pairing revoked - re-pair to reconnect`
+														: group.name
+												}
+												aria-label={`${group.name}, ${statusDisplay}`}
 												aria-expanded={expanded}
 												onClick={toggle}
 											>
@@ -2606,10 +2687,36 @@ function SessionListInner(props: SessionListProps) {
 												)}
 												<Network className="w-4 h-4 shrink-0" />
 												<span className="truncate">{group.name}</span>
-												<span className="ml-auto shrink-0 normal-case font-normal">
-													{station.status}
+												{isTemporary && (
+													<span
+														className="shrink-0 normal-case font-medium text-2xs px-1 py-0.5 rounded"
+														style={{
+															backgroundColor: `${theme.colors.warning}20`,
+															color: theme.colors.warning,
+														}}
+														title="Temporary quick-tunnel link"
+													>
+														Temporary
+													</span>
+												)}
+												<span
+													className="ml-auto shrink-0 normal-case font-normal truncate max-w-[140px]"
+													style={isPairingRevoked ? { color: theme.colors.warning } : undefined}
+												>
+													{statusDisplay}
 												</span>
 											</button>
+											{stationConnected && (
+												<GhostIconButton
+													id={`sidebar-new-agent:${group.id}`}
+													title={`New Agent on ${group.name}`}
+													ariaLabel={`New Agent on ${group.name}`}
+													color={theme.colors.textDim}
+													onClick={handleCreateOnStation}
+												>
+													<Plus className="w-3.5 h-3.5" />
+												</GhostIconButton>
+											)}
 											<GhostIconButton
 												id={`sidebar-unlink:${group.id}`}
 												title="Unlink Station"

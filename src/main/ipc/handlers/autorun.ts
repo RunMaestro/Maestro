@@ -23,7 +23,24 @@ import {
 	listTreeRemote,
 } from '../../utils/remote-fs';
 import { PLAYBOOKS_DIR, LEGACY_PLAYBOOKS_DIR, STATUS_PATH } from '../../../shared/maestro-paths';
+import {
+	isPairedStationRemoteId,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { WatcherLeases } from '../../utils/watcher-leases';
+import { capAutoRunDocumentTree } from '../../../shared/autoRunDocumentLimit';
+import { countMarkdownTasks } from '../../../shared/markdownTaskScan';
+import {
+	mapWithConcurrency,
+	LOCAL_SESSION_READ_CONCURRENCY,
+	REMOTE_SESSION_READ_CONCURRENCY,
+} from '../../utils/concurrency';
+
+function assertNotPairedStationRemote(sshRemoteId?: string): void {
+	if (isPairedStationRemoteId(sshRemoteId)) {
+		throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+	}
+}
 
 const LOG_CONTEXT = '[AutoRun]';
 
@@ -38,6 +55,20 @@ const REMOTE_SCAN_MAX_DEPTH = 20;
 
 // Helper to create handler options with consistent context
 const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+
+/**
+ * A watched document's path relative to its Auto Run folder, with forward
+ * slashes on every platform. The renderer compares it against the
+ * `autorun:listDocs` entries, which always use forward slashes; a Windows
+ * separator made every nested document look unlisted (#2346).
+ */
+export function autoRunWatchName(
+	folderPath: string,
+	filePath: string,
+	pathApi: Pick<typeof path, 'relative' | 'sep'> = path
+): string {
+	return pathApi.relative(folderPath, filePath).split(pathApi.sep).join('/');
+}
 
 /**
  * Dependencies required for Auto Run handler registration.
@@ -315,25 +346,61 @@ async function scanDirectoryRemote(
 }
 
 /**
- * Flatten tree structure to flat list of paths.
- *
- * Note: This is intentionally NOT using shared/treeUtils.getAllFilePaths because:
- * - autorun.ts TreeNode has a pre-computed `path` property from scanDirectory
- * - shared TreeNode builds paths on-the-fly from `name` properties
- * The shared utility would re-construct paths we already have, duplicating work.
- *
- * @internal
+ * Log an `autorun:listDocs` result. The payload itself comes from
+ * `capAutoRunDocumentTree`: at most `MAX_AUTO_RUN_DOCUMENTS` documents plus how
+ * many the folder really holds. Local and SSH scans both go through it, so an
+ * over-cap folder keeps the same documents either way.
  */
-function flattenTree(nodes: TreeNode[]): string[] {
-	const files: string[] = [];
-	for (const node of nodes) {
-		if (node.type === 'file') {
-			files.push(node.path);
-		} else if (node.children) {
-			files.push(...flattenTree(node.children));
-		}
+function logListing(
+	listing: { files: string[]; truncated: boolean; totalFound: number },
+	folderPath: string,
+	where: 'remote ' | ''
+): void {
+	if (listing.truncated) {
+		logger.warn(
+			`${LOG_CONTEXT} Auto Run folder ${folderPath} holds ${listing.totalFound} ${where}markdown files; listing the first ${listing.files.length}`,
+			LOG_CONTEXT
+		);
+		return;
 	}
-	return files;
+	logger.info(
+		`Listed ${listing.files.length} ${where}markdown files in ${folderPath} (with subfolders)`,
+		LOG_CONTEXT
+	);
+}
+
+/** Task counts for one Auto Run document, as `autorun:countTasks` returns them. */
+interface DocumentTaskCount {
+	completed: number;
+	total: number;
+}
+
+/**
+ * Read one Auto Run document for task counting. Returns null when it cannot be
+ * read; a local document that does not exist reads as empty, the same as
+ * `autorun:readDoc` (deleted and renamed documents are expected).
+ */
+async function readDocumentForCount(
+	folderPath: string,
+	docPath: string,
+	sshRemote: SshRemoteConfig | null
+): Promise<string | null> {
+	if (docPath.includes('..')) return null;
+	const fullFilename = docPath.endsWith('.md') ? docPath : `${docPath}.md`;
+
+	if (sshRemote) {
+		const result = await readFileRemote(`${folderPath}/${fullFilename}`, sshRemote);
+		return result.success && result.data !== undefined ? result.data : null;
+	}
+
+	const filePath = path.join(folderPath, fullFilename);
+	if (!validatePathWithinFolder(filePath, folderPath)) return null;
+	try {
+		return await fs.readFile(filePath, 'utf-8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
+		return null;
+	}
 }
 
 /**
@@ -421,6 +488,7 @@ export function registerAutorunHandlers(
 	ipcMain.handle(
 		'autorun:listDocs',
 		createIpcHandler(handlerOpts('listDocs'), async (folderPath: string, sshRemoteId?: string) => {
+			assertNotPairedStationRemote(sshRemoteId);
 			// SSH remote: dispatch to remote operations
 			if (sshRemoteId) {
 				const sshConfig = getSshRemoteById(sshRemoteId);
@@ -429,14 +497,9 @@ export function registerAutorunHandlers(
 				}
 				logger.debug(`${LOG_CONTEXT} listDocs via SSH: ${folderPath}`, LOG_CONTEXT);
 
-				const tree = await scanDirectoryRemote(folderPath, sshConfig);
-				const files = flattenTree(tree);
-
-				logger.info(
-					`Listed ${files.length} remote markdown files in ${folderPath} (with subfolders)`,
-					LOG_CONTEXT
-				);
-				return { files, tree };
+				const listing = capAutoRunDocumentTree(await scanDirectoryRemote(folderPath, sshConfig));
+				logListing(listing, folderPath, 'remote ');
+				return listing;
 			}
 
 			// Local: Validate the folder path exists
@@ -445,36 +508,92 @@ export function registerAutorunHandlers(
 				throw new Error('Path is not a directory');
 			}
 
-			const tree = await scanDirectory(folderPath);
-			const files = flattenTree(tree);
-
-			logger.info(
-				`Listed ${files.length} markdown files in ${folderPath} (with subfolders)`,
-				LOG_CONTEXT
-			);
-			return { files, tree };
+			const listing = capAutoRunDocumentTree(await scanDirectory(folderPath));
+			logListing(listing, folderPath, '');
+			return listing;
 		})
+	);
+
+	// Count the tasks of many Auto Run documents in ONE round trip. The renderer
+	// used to call `autorun:readDoc` once per document and count in the renderer,
+	// which for a big folder meant thousands of IPC calls, every file's content
+	// crossing to the renderer, and two log lines per read, all repeated on each
+	// refresh. Reads here run with bounded concurrency and only the counts come
+	// back, plus the content of the one document the caller has open
+	// (`captureContentFor`) so it does not need a second read.
+	ipcMain.handle(
+		'autorun:countTasks',
+		createIpcHandler(
+			handlerOpts('countTasks', false),
+			async (
+				folderPath: string,
+				documents: string[],
+				sshRemoteId?: string,
+				captureContentFor?: string
+			) => {
+				assertNotPairedStationRemote(sshRemoteId);
+				let sshConfig: SshRemoteConfig | null = null;
+				if (sshRemoteId) {
+					sshConfig = getSshRemoteById(sshRemoteId) ?? null;
+					if (!sshConfig) {
+						throw new Error(`SSH remote not found: ${sshRemoteId}`);
+					}
+				}
+
+				const counts: Record<string, DocumentTaskCount> = {};
+				const unreadable: string[] = [];
+				let capturedContent: string | undefined;
+
+				await mapWithConcurrency(
+					documents,
+					sshConfig ? REMOTE_SESSION_READ_CONCURRENCY : LOCAL_SESSION_READ_CONCURRENCY,
+					async (docPath) => {
+						let content: string | null;
+						try {
+							content = await readDocumentForCount(folderPath, docPath, sshConfig);
+						} catch {
+							content = null;
+						}
+						if (content === null) {
+							unreadable.push(docPath);
+							return;
+						}
+						const taskCount = countMarkdownTasks(content);
+						counts[docPath] = { completed: taskCount.checked, total: taskCount.total };
+						if (captureContentFor !== undefined && docPath === captureContentFor) {
+							capturedContent = content;
+						}
+					}
+				);
+
+				return { counts, unreadable, capturedContent };
+			}
+		)
 	);
 
 	// Quick check if Auto Run Docs folder exists and contains any .md files
 	ipcMain.handle(
 		'autorun:hasDocuments',
-		createIpcHandler(handlerOpts('hasDocuments', false), async (folderPath: string) => {
-			try {
-				// First check if the folder exists
-				const folderStat = await fs.stat(folderPath);
-				if (!folderStat.isDirectory()) {
+		createIpcHandler(
+			handlerOpts('hasDocuments', false),
+			async (folderPath: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
+				try {
+					// First check if the folder exists
+					const folderStat = await fs.stat(folderPath);
+					if (!folderStat.isDirectory()) {
+						return { hasDocuments: false };
+					}
+
+					// Check for any .md files (recursively, but stop early once we find one)
+					const hasMarkdownFiles = await checkForMarkdownFiles(folderPath);
+					return { hasDocuments: hasMarkdownFiles };
+				} catch {
+					// Folder doesn't exist or other error - no documents
 					return { hasDocuments: false };
 				}
-
-				// Check for any .md files (recursively, but stop early once we find one)
-				const hasMarkdownFiles = await checkForMarkdownFiles(folderPath);
-				return { hasDocuments: hasMarkdownFiles };
-			} catch {
-				// Folder doesn't exist or other error - no documents
-				return { hasDocuments: false };
 			}
-		})
+		)
 	);
 
 	// Read a markdown document for Auto Run (supports subdirectories)
@@ -482,8 +601,11 @@ export function registerAutorunHandlers(
 	ipcMain.handle(
 		'autorun:readDoc',
 		createIpcHandler(
-			handlerOpts('readDoc'),
+			// Reads are hot (a full Auto Run pass reads every document in the folder)
+			// and log at debug only, so they cannot drown the 10k-entry log buffer.
+			handlerOpts('readDoc', false),
 			async (folderPath: string, filename: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
 					throw new Error('Invalid filename');
@@ -508,7 +630,7 @@ export function registerAutorunHandlers(
 						throw new Error(result.error || 'Failed to read remote file');
 					}
 
-					logger.info(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+					logger.debug(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 					return { content: result.data };
 				}
 
@@ -531,7 +653,7 @@ export function registerAutorunHandlers(
 				// Read the file
 				const content = await fs.readFile(filePath, 'utf-8');
 
-				logger.info(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+				logger.debug(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 				return { content };
 			}
 		)
@@ -544,6 +666,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('writeDoc'),
 			async (folderPath: string, filename: string, content: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Decode any URL-encoded characters to catch encoded traversal attempts
 				let decodedFilename: string;
 				try {
@@ -638,6 +761,7 @@ export function registerAutorunHandlers(
 				extension: string,
 				sshRemoteId?: string
 			) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Sanitize docName to prevent directory traversal
 				const sanitizedDocName = path.basename(docName).replace(/\.md$/i, '');
 				if (sanitizedDocName.includes('..') || sanitizedDocName.includes('/')) {
@@ -723,6 +847,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('deleteImage'),
 			async (folderPath: string, relativePath: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Sanitize relativePath to prevent directory traversal
 				const normalizedPath = path.normalize(relativePath);
 				const normalizedPathPosix = normalizedPath.replace(/\\/g, '/');
@@ -793,6 +918,7 @@ export function registerAutorunHandlers(
 				base64Data: string,
 				sshRemoteId?: string
 			) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Sanitize relativePath to prevent directory traversal
 				const normalizedPath = path.normalize(relativePath);
 				const normalizedPathPosix = normalizedPath.replace(/\\/g, '/');
@@ -858,6 +984,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('listImages', false),
 			async (folderPath: string, docName: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Sanitize docName to prevent directory traversal
 				const sanitizedDocName = path.basename(docName).replace(/\.md$/i, '');
 				if (sanitizedDocName.includes('..') || sanitizedDocName.includes('/')) {
@@ -953,39 +1080,43 @@ export function registerAutorunHandlers(
 	// Checks canonical .maestro/playbooks first, then legacy Auto Run Docs
 	ipcMain.handle(
 		'autorun:deleteFolder',
-		createIpcHandler(handlerOpts('deleteFolder'), async (projectPath: string) => {
-			// Validate input
-			if (!projectPath || typeof projectPath !== 'string') {
-				throw new Error('Invalid project path');
-			}
-
-			// Allowed playbook folder names (canonical + legacy)
-			const ALLOWED_FOLDER_NAMES = new Set(['playbooks', 'Auto Run Docs']);
-
-			// Try canonical path first, then legacy
-			const canonicalFolder = path.join(projectPath, PLAYBOOKS_DIR);
-			const legacyFolder = path.join(projectPath, LEGACY_PLAYBOOKS_DIR);
-
-			for (const autoRunFolder of [canonicalFolder, legacyFolder]) {
-				try {
-					const stat = await fs.stat(autoRunFolder);
-					if (!stat.isDirectory()) continue;
-				} catch {
-					continue;
+		createIpcHandler(
+			handlerOpts('deleteFolder'),
+			async (projectPath: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
+				// Validate input
+				if (!projectPath || typeof projectPath !== 'string') {
+					throw new Error('Invalid project path');
 				}
 
-				// Safety check: ensure we're only deleting known playbook folders
-				const folderName = path.basename(autoRunFolder);
-				if (!ALLOWED_FOLDER_NAMES.has(folderName)) {
-					throw new Error('Safety check failed: not a playbooks folder');
+				// Allowed playbook folder names (canonical + legacy)
+				const ALLOWED_FOLDER_NAMES = new Set(['playbooks', 'Auto Run Docs']);
+
+				// Try canonical path first, then legacy
+				const canonicalFolder = path.join(projectPath, PLAYBOOKS_DIR);
+				const legacyFolder = path.join(projectPath, LEGACY_PLAYBOOKS_DIR);
+
+				for (const autoRunFolder of [canonicalFolder, legacyFolder]) {
+					try {
+						const stat = await fs.stat(autoRunFolder);
+						if (!stat.isDirectory()) continue;
+					} catch {
+						continue;
+					}
+
+					// Safety check: ensure we're only deleting known playbook folders
+					const folderName = path.basename(autoRunFolder);
+					if (!ALLOWED_FOLDER_NAMES.has(folderName)) {
+						throw new Error('Safety check failed: not a playbooks folder');
+					}
+
+					await fs.rm(autoRunFolder, { recursive: true, force: true });
+					logger.info(`Deleted playbooks folder: ${autoRunFolder}`, LOG_CONTEXT);
 				}
 
-				await fs.rm(autoRunFolder, { recursive: true, force: true });
-				logger.info(`Deleted playbooks folder: ${autoRunFolder}`, LOG_CONTEXT);
+				return {};
 			}
-
-			return {};
-		})
+		)
 	);
 
 	// Start watching an Auto Run folder for changes
@@ -997,6 +1128,7 @@ export function registerAutorunHandlers(
 		createHandler(
 			handlerOpts('watchFolder'),
 			async (event: unknown, folderPath: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// SSH remote: Cannot use chokidar for remote directories
 				// Return success with isRemote flag so UI can fall back to polling
 				if (sshRemoteId) {
@@ -1068,7 +1200,7 @@ export function registerAutorunHandlers(
 							return;
 						}
 
-						const filename = path.relative(folderPath, filePath);
+						const filename = autoRunWatchName(folderPath, filePath);
 						const existing = autoRunWatchPending.get(folderPath);
 						if (existing) {
 							clearTimeout(existing.timer);
@@ -1135,6 +1267,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('createBackup'),
 			async (folderPath: string, filename: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
 					throw new Error('Invalid filename');
@@ -1211,6 +1344,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('restoreBackup'),
 			async (folderPath: string, filename: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
 					throw new Error('Invalid filename');
@@ -1301,6 +1435,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('createWorkingCopy'),
 			async (folderPath: string, filename: string, loopNumber: number, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
 					throw new Error('Invalid filename');
@@ -1411,6 +1546,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(
 			handlerOpts('deleteBackups'),
 			async (folderPath: string, sshRemoteId?: string) => {
+				assertNotPairedStationRemote(sshRemoteId);
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
 					const sshConfig = getSshRemoteById(sshRemoteId);
@@ -1535,7 +1671,15 @@ export function registerAutorunHandlers(
 		'autorun:watchStatus',
 		createHandler(
 			handlerOpts('watchStatus'),
-			async (event: unknown, projectPath: string, subscriberId: string, isRemote?: boolean) => {
+			async (
+				event: unknown,
+				projectPath: string,
+				subscriberId: string,
+				isRemote?: boolean | string
+			) => {
+				if (typeof isRemote === 'string') {
+					assertNotPairedStationRemote(isRemote);
+				}
 				// An SSH agent writes STATUS.json on the REMOTE host. chokidar only
 				// sees the local filesystem, so watching here would either report
 				// nothing forever or - worse - report a same-named local file from an

@@ -50,6 +50,7 @@ import { SshRemediationNotice } from './SshRemediationNotice';
 import { ConfirmModal } from '../ConfirmModal';
 import { stopRemoteHostFromWindow } from '../../services/agentLift';
 import { logger } from '../../utils/logger';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { EmptyStateArt } from '../ui/EmptyStatePlaceholder';
 import { PATRON_ART } from '../../constants/patronArt';
 
@@ -96,6 +97,7 @@ const SSH_REMOTE_ACTION_LABELS = {
 	unsetDefault: 'Default remote (click to unset)',
 	stopHost: 'Stop Host: stop the Maestro host on this remote and disable its boot service',
 	removeHost: 'Remove Host: stop the Maestro host and remove what Maestro installed on this remote',
+	hostDesktopOnly: 'Install or stop remote hosts from the Maestro desktop app',
 	edit: 'Edit remote',
 	delete: 'Delete remote',
 } as const;
@@ -210,6 +212,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 		[sortedConfigs, filter]
 	);
 	const isFiltering = filter.trim().length > 0;
+	const webDesktop = isWebDesktop();
 
 	// Handle add new remote
 	const handleAddNew = () => {
@@ -310,6 +313,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 	};
 
 	const askHostAction = (config: SshRemoteConfig, action: HostAction) => {
+		if (webDesktop) return;
 		const name = config.name || config.host;
 		setHostConfirm({
 			config,
@@ -567,9 +571,15 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 												{/* Stop Host */}
 												<RemoteRowAction
 													theme={theme}
-													label={SSH_REMOTE_ACTION_LABELS.stopHost}
+													label={
+														webDesktop
+															? SSH_REMOTE_ACTION_LABELS.hostDesktopOnly
+															: SSH_REMOTE_ACTION_LABELS.stopHost
+													}
 													onClick={() => askHostAction(config, 'stop')}
-													disabled={!config.enabled || hostBusy[config.id] !== undefined}
+													disabled={
+														webDesktop || !config.enabled || hostBusy[config.id] !== undefined
+													}
 													color={theme.colors.textDim}
 												>
 													{hostBusy[config.id] === 'stop' ? (
@@ -582,9 +592,15 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 												{/* Remove Host */}
 												<RemoteRowAction
 													theme={theme}
-													label={SSH_REMOTE_ACTION_LABELS.removeHost}
+													label={
+														webDesktop
+															? SSH_REMOTE_ACTION_LABELS.hostDesktopOnly
+															: SSH_REMOTE_ACTION_LABELS.removeHost
+													}
 													onClick={() => askHostAction(config, 'remove')}
-													disabled={!config.enabled || hostBusy[config.id] !== undefined}
+													disabled={
+														webDesktop || !config.enabled || hostBusy[config.id] !== undefined
+													}
 													color={theme.colors.textDim}
 												>
 													{hostBusy[config.id] === 'remove' ? (

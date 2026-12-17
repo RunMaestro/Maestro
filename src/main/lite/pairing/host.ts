@@ -38,6 +38,7 @@ import {
 	type Grant,
 	type Descriptor,
 	type LocalRequest,
+	type PairedDevicePurpose,
 	type Phase,
 	type Route,
 } from './protocol';
@@ -229,6 +230,7 @@ export class PairingHost {
 			scope: string;
 			epoch: string;
 			supportsIssuedAt?: boolean;
+			purpose?: PairedDevicePurpose;
 		},
 		route: Route
 	): Challenge {
@@ -238,7 +240,10 @@ export class PairingHost {
 		if (
 			payload.scope !== SCOPE ||
 			payload.epoch !== this.epoch ||
-			!/^[a-f0-9]{64}$/.test(payload.capabilityHash)
+			!/^[a-f0-9]{64}$/.test(payload.capabilityHash) ||
+			(payload.purpose !== undefined &&
+				payload.purpose !== 'lite' &&
+				payload.purpose !== 'federation')
 		)
 			fail('invalid-request');
 		if (this.nonces.has(payload.clientNonce)) fail('replay');
@@ -261,6 +266,7 @@ export class PairingHost {
 			clientNonce: payload.clientNonce,
 			hostNonce: token(),
 			clientName: displayName(payload.clientName),
+			...(payload.purpose === 'federation' ? { purpose: 'federation' as const } : {}),
 			...(supportsIssuedAt ? { issuedAt } : {}),
 			expiresAt: issuedAt + pinTtl,
 		};
@@ -387,7 +393,8 @@ export class PairingHost {
 				credential,
 				r.challenge.clientName,
 				this.instanceId,
-				r.challenge.endpoint
+				r.challenge.endpoint,
+				r.challenge.purpose
 			);
 			bumpAuthPolicyVersion();
 			if (r.state !== 'paired') {
@@ -453,6 +460,7 @@ export class PairingHost {
 			requestId: r.challenge.requestId,
 			clientName: r.challenge.clientName,
 			endpoint: r.challenge.endpoint,
+			...(r.challenge.purpose ? { purpose: r.challenge.purpose } : {}),
 			state: r.state,
 			expiresAt: r.grant?.expiresAt ?? r.confirmExpiresAt ?? r.challenge.expiresAt,
 			pin: r.pin,

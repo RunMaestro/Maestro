@@ -11,6 +11,7 @@
 
 import type { SshRemoteConfig } from '../../types';
 import { isFederationRemote } from '../../federationRemote';
+import type { ExplicitHostEndpoint } from './discovery';
 import { RemoteDiscoveryError } from './remote-discovery';
 import { SshForwardError, type ForwardedHostEndpoint, type SshForwardLease } from './ssh-forward';
 import type { MaestroClient } from './types';
@@ -25,8 +26,36 @@ export type PeerConnectErrorCode =
 	| 'host-down'
 	/** The SSH forward could not be opened. */
 	| 'forward-failed'
+	/** The paired device credential was revoked or is not authorized for Federation. */
+	| 'pairing-revoked'
 	/** The forward is up, but the host's bridge did not attach. */
 	| 'connect-failed';
+
+/** Lifecycle state of any peer transport lease (SSH forward or paired-device transport). */
+export type PeerTransportLeaseState =
+	| { status: 'starting' }
+	| { status: 'up'; endpoint: ExplicitHostEndpoint }
+	| {
+			status: 'down';
+			error: Error;
+			attempt?: number;
+			retryInMs?: number;
+	  }
+	| { status: 'stopped' };
+
+/**
+ * Transport-agnostic lease for reaching a Federation peer. `SshForwardLease` satisfies this
+ * contract directly without wrapping.
+ */
+export interface PeerTransportLease {
+	readonly remoteId?: string;
+	state(): PeerTransportLeaseState;
+	ready(): Promise<ExplicitHostEndpoint>;
+	onChange(listener: (state: PeerTransportLeaseState) => void): () => void;
+	restart(): void;
+	setBackoffCeiling?(ms: number | undefined): void;
+	release(): Promise<void>;
+}
 
 /** A failure to reach a peer's host. The message names the peer and the fix. */
 export class PeerConnectError extends Error {
@@ -151,26 +180,33 @@ export interface PeerClientDeps {
 	createClient(endpoint: () => Promise<ForwardedHostEndpoint>): MaestroClient;
 }
 
-/** A client attached to a peer's host, over the forward it rides. */
-export interface PeerClient {
+/** What opening a transport-agnostic peer client needs. */
+export interface TransportPeerClientDeps<L extends PeerTransportLease = PeerTransportLease> {
+	acquireLease(): L;
+	createClient(endpoint: () => Promise<ExplicitHostEndpoint>): MaestroClient;
+	/** When true, errors omit SSH-only CLI fix instructions. */
+	isPaired?: boolean;
+}
+
+/** A client attached to a peer's host, over the transport lease it rides. */
+export interface PeerClient<L extends PeerTransportLease = PeerTransportLease> {
 	client: MaestroClient;
-	/** The forward the client rides. `state()` tells a dropped forward from a stopped host. */
-	lease: SshForwardLease;
-	/** Close the client and drop the forward. Safe to call twice. */
+	/** The transport lease the client rides. `state()` tells a dropped transport from a stopped host. */
+	lease: L;
+	/** Close the client and drop the transport lease. Safe to call twice. */
 	release(): Promise<void>;
 }
 
 /**
- * Open the SSH forward to `remote` and attach a client to the host behind it. Checks nothing about
- * opt-in: the caller decides which remotes it may dial. On failure the forward is released and a
- * `PeerConnectError` is thrown; on success the caller must `release()` the result.
+ * Open a transport lease and attach a client to the peer behind it. Works identically for SSH
+ * forwards and paired-device transports. On failure the lease is released and a `PeerConnectError`
+ * is thrown; on success the caller must `release()` the result.
  */
-export async function connectPeerClient(
+export async function connectTransportPeerClient<L extends PeerTransportLease = PeerTransportLease>(
 	peer: string,
-	remote: SshRemoteConfig,
-	deps: PeerClientDeps
-): Promise<PeerClient> {
-	const lease = deps.acquireForward(remote);
+	deps: TransportPeerClientDeps<L>
+): Promise<PeerClient<L>> {
+	const lease = deps.acquireLease();
 	let client: MaestroClient | undefined;
 	let released = false;
 	const release = async (): Promise<void> => {
@@ -187,11 +223,33 @@ export async function connectPeerClient(
 		try {
 			await lease.ready();
 		} catch (error) {
+			if (error instanceof PeerConnectError) throw error;
+			if (deps.isPaired) {
+				const code =
+					error &&
+					typeof error === 'object' &&
+					(error as { code?: unknown }).code === 'pairing-revoked'
+						? 'pairing-revoked'
+						: 'connect-failed';
+				const message = error instanceof Error ? error.message : String(error);
+				throw new PeerConnectError(code, message, peer);
+			}
 			throw peerForwardError(peer, error);
 		}
 		client = deps.createClient(() => lease.ready());
 		const attached = await client.connection.connect();
 		if (!attached.ok) {
+			if (attached.error.code === 'pairing-revoked') {
+				throw new PeerConnectError('pairing-revoked', attached.error.message, peer);
+			}
+			if (deps.isPaired) {
+				throw new PeerConnectError(
+					'connect-failed',
+					attached.error.message,
+					peer,
+					attached.error.code === 'timeout'
+				);
+			}
 			throw peerAttachError(peer, attached.error.message, attached.error.code === 'timeout');
 		}
 	} catch (error) {
@@ -199,6 +257,23 @@ export async function connectPeerClient(
 		throw error;
 	}
 	return { client, lease, release };
+}
+
+/**
+ * Open the SSH forward to `remote` and attach a client to the host behind it. Checks nothing about
+ * opt-in: the caller decides which remotes it may dial. On failure the forward is released and a
+ * `PeerConnectError` is thrown; on success the caller must `release()` the result.
+ */
+export async function connectPeerClient(
+	peer: string,
+	remote: SshRemoteConfig,
+	deps: PeerClientDeps
+): Promise<PeerClient<SshForwardLease>> {
+	return connectTransportPeerClient(peer, {
+		acquireLease: () => deps.acquireForward(remote),
+		createClient: (endpoint) => deps.createClient(endpoint as () => Promise<ForwardedHostEndpoint>),
+		isPaired: false,
+	});
 }
 
 /**

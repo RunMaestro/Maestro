@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { getSessionById, updateSessionWith } from '../../../stores/sessionStore';
+import { getSessionById, mapSessionTab, updateSessionWith } from '../../../stores/sessionStore';
 import { noteRetryProgress } from '../../../stores/retryStore';
 import { noteLiveTabOutput } from './helpers/liveTabOutput';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
@@ -171,7 +171,7 @@ function applyToolEventToStore(
 
 		return {
 			...s,
-			aiTabs: s.aiTabs.map((tab) => (tab.id === tabId ? { ...tab, logs: updatedLogs } : tab)),
+			aiTabs: mapSessionTab(s.aiTabs, tabId, { logs: updatedLogs }),
 		};
 	});
 }

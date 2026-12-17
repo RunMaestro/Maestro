@@ -1,3 +1,5 @@
+import type { StableLinkSummary } from './stableLink';
+
 /**
  * Live mode (the web interface switch) state, and the wire shape of the
  * `live_command` message - the CLI half of the Left Bar LIVE pill.
@@ -26,6 +28,16 @@ export interface LiveModeStatus {
 	revision: number;
 	/** The most recent switch failure, cleared by the next success. */
 	lastError?: string;
+	/**
+	 * The user's own Cloudflare tunnel (fixed hostname), or null when Remote
+	 * Control uses a quick tunnel. Optional so older pushes still parse.
+	 */
+	namedTunnel?: NamedTunnelSummary | null;
+	/**
+	 * The fixed link through runmaestro.ai, or null while it is off. Optional so
+	 * older pushes still parse.
+	 */
+	stableLink?: StableLinkSummary | null;
 }
 
 /**
@@ -34,7 +46,13 @@ export interface LiveModeStatus {
  */
 export type LiveModeStateEvent = Pick<
 	LiveModeStatus,
-	'live' | 'url' | 'remoteControl' | 'remoteControlUrl' | 'remoteControlError'
+	| 'live'
+	| 'url'
+	| 'remoteControl'
+	| 'remoteControlUrl'
+	| 'remoteControlError'
+	| 'namedTunnel'
+	| 'stableLink'
 >;
 
 /** What starting or stopping Remote Control answers. */
@@ -62,8 +80,22 @@ export const LIVE_COMMAND_RESULT = 'live_command_result';
  * The verbs a `live_command` can carry. Explicit sets only, no toggle.
  * `remote-on` / `remote-off` drive Remote Control (the Cloudflare tunnel); they
  * do not replace the server, so they answer after the switch, not before.
+ * `tunnel-config-get` / `tunnel-config-set` read and save the user's own
+ * Cloudflare tunnel (`namedTunnelConfig` on the message; null clears it).
+ * `stable-link-get` / `stable-link-set` read and change the fixed link through
+ * runmaestro.ai (`stableLinkAction` on the message).
  */
-export const LIVE_COMMAND_ACTIONS = ['status', 'on', 'off', 'remote-on', 'remote-off'] as const;
+export const LIVE_COMMAND_ACTIONS = [
+	'status',
+	'on',
+	'off',
+	'remote-on',
+	'remote-off',
+	'tunnel-config-get',
+	'tunnel-config-set',
+	'stable-link-get',
+	'stable-link-set',
+] as const;
 
 export type LiveCommandAction = (typeof LIVE_COMMAND_ACTIONS)[number];
 
@@ -85,4 +117,152 @@ export interface LiveCommandResult {
 	status?: LiveModeStatus;
 	changed?: boolean;
 	awaitRevision?: number;
+	/** `tunnel-config-*`: the saved named tunnel (never its token), or null. */
+	namedTunnel?: NamedTunnelSummary | null;
+	/** `tunnel-config-set`: set when a running tunnel was restarted onto the new setting. */
+	tunnel?: { success: boolean; url?: string; error?: string };
+	/** `stable-link-*`: the stable link (never its write key), or null while it is off. */
+	stableLink?: StableLinkSummary | null;
+}
+
+// ============================================================================
+// Named Cloudflare tunnel (fixed Remote Control address)
+// ============================================================================
+
+/**
+ * The user's own Cloudflare tunnel, saved on THIS machine only. A quick tunnel
+ * gets a new `*.trycloudflare.com` address on every start; a named tunnel keeps
+ * the hostname the user routed to it, so the remote URL survives restarts.
+ *
+ * `tunnel` is either a connector token from the Cloudflare dashboard (a
+ * remotely managed tunnel) or the name or UUID of a tunnel made with
+ * `cloudflared tunnel create` (a locally managed one, credentials in
+ * `~/.cloudflared`). The token is a secret: it never leaves the main process.
+ */
+export interface NamedTunnelConfig {
+	hostname: string;
+	tunnel: string;
+}
+
+/** How a named tunnel authenticates. */
+export type NamedTunnelKind = 'token' | 'name';
+
+/** What main tells the renderer and the CLI about a named tunnel: no secret. */
+export interface NamedTunnelSummary {
+	hostname: string;
+	kind: NamedTunnelKind;
+	/** The tunnel name or UUID for `kind: 'name'`; null for a token. */
+	name: string | null;
+	/**
+	 * The origin the tunnel must forward to (`http://127.0.0.1:<port>`), or null
+	 * while Live is off. A dashboard tunnel's Public Hostname service must match.
+	 */
+	service: string | null;
+}
+
+const HOSTNAME_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const TUNNEL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Normalize what the user typed as the tunnel's public hostname: drop a scheme,
+ * a path, and a trailing dot; lowercase. Returns null when it is not a
+ * hostname, or when it is a quick-tunnel address (those change every start).
+ */
+export function normalizeTunnelHostname(input: string): string | null {
+	let value = input.trim().toLowerCase();
+	value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+	value = value.split(/[/?#]/, 1)[0] ?? '';
+	value = value.replace(/\.$/, '');
+	if (!HOSTNAME_PATTERN.test(value)) return null;
+	if (value === 'trycloudflare.com' || value.endsWith('.trycloudflare.com')) return null;
+	return value;
+}
+
+/**
+ * Whether `value` is a Cloudflare connector token: base64 of a JSON object
+ * carrying the account tag (`a`), tunnel ID (`t`), and secret (`s`).
+ */
+export function isTunnelToken(value: string): boolean {
+	const trimmed = value.trim();
+	if (trimmed.length < 40 || !/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) return false;
+	try {
+		const decoded = JSON.parse(atob(trimmed.replace(/-/g, '+').replace(/_/g, '/')));
+		return (
+			!!decoded &&
+			typeof decoded === 'object' &&
+			typeof decoded.a === 'string' &&
+			typeof decoded.t === 'string' &&
+			typeof decoded.s === 'string'
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Which kind of tunnel reference `value` is, or null when it is neither. */
+export function namedTunnelKind(value: string): NamedTunnelKind | null {
+	const trimmed = value.trim();
+	if (isTunnelToken(trimmed)) return 'token';
+	if (TUNNEL_NAME_PATTERN.test(trimmed)) return 'name';
+	return null;
+}
+
+/**
+ * Validate and normalize a named tunnel the user entered. Returns the config to
+ * save, or an error that says what to fix.
+ */
+export function parseNamedTunnelInput(input: {
+	hostname: string;
+	tunnel: string;
+}): { config: NamedTunnelConfig } | { error: string } {
+	const hostname = normalizeTunnelHostname(input.hostname ?? '');
+	if (!hostname) {
+		return {
+			error:
+				'Enter the public hostname routed to the tunnel, such as maestro.example.com (a trycloudflare.com address cannot be kept).',
+		};
+	}
+	const tunnel = (input.tunnel ?? '').trim();
+	// Every connector token is base64 JSON, so it starts `eyJ`. One that fails to
+	// parse was cut short in the paste; it is not a tunnel name.
+	if (tunnel.startsWith('eyJ') && tunnel.length > 40 && !isTunnelToken(tunnel)) {
+		return {
+			error: 'That tunnel token is incomplete. Copy the whole token again from Cloudflare.',
+		};
+	}
+	if (!namedTunnelKind(tunnel)) {
+		return {
+			error:
+				'Enter the tunnel token from the Cloudflare dashboard, or the name or UUID of a tunnel made with `cloudflared tunnel create`.',
+		};
+	}
+	return { config: { hostname, tunnel } };
+}
+
+/** Read a saved value back, or null when it is missing or malformed. */
+export function readNamedTunnelConfig(value: unknown): NamedTunnelConfig | null {
+	if (!value || typeof value !== 'object') return null;
+	const { hostname, tunnel } = value as Partial<NamedTunnelConfig>;
+	if (typeof hostname !== 'string' || typeof tunnel !== 'string') return null;
+	const parsed = parseNamedTunnelInput({ hostname, tunnel });
+	return 'config' in parsed ? parsed.config : null;
+}
+
+/** The origin a named tunnel forwards to for a Live server on `port`. */
+export function namedTunnelService(port: number): string {
+	return `http://127.0.0.1:${port}`;
+}
+
+/** The secret-free view of a saved named tunnel. */
+export function summarizeNamedTunnel(
+	config: NamedTunnelConfig,
+	port: number | null
+): NamedTunnelSummary {
+	const kind = namedTunnelKind(config.tunnel) ?? 'name';
+	return {
+		hostname: config.hostname,
+		kind,
+		name: kind === 'name' ? config.tunnel.trim() : null,
+		service: port === null ? null : namedTunnelService(port),
+	};
 }

@@ -137,6 +137,15 @@ export const cueService = {
 		reason?: string;
 		warnings: string[];
 	}> => cueWrite('renamePipeline', () => window.maestro.cue.renamePipeline(oldName, newName)),
+	/** Suspend (`enabled: false`) or resume whole pipelines across every
+	 *  cue.yaml they span. Rethrows so the caller can report a failed switch. */
+	setPipelinesEnabled: (
+		pipelineNames: string[],
+		enabled: boolean
+	): Promise<{ subscriptionsUpdated: number; rootsWritten: string[]; warnings: string[] }> =>
+		cueWrite('setPipelinesEnabled', () =>
+			window.maestro.cue.setPipelinesEnabled(pipelineNames, enabled)
+		),
 	savePipelineLayout: (layout: Record<string, unknown>): Promise<void> =>
 		cueWrite('savePipelineLayout', () => window.maestro.cue.savePipelineLayout(layout)),
 

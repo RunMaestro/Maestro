@@ -167,6 +167,35 @@ export function withLifetimeCueTime(
 	};
 }
 
+/** The delegation fields a leaderboard submission carries to runmaestro.ai. */
+export interface LeaderboardDelegationFields {
+	interactiveTimeMs: number;
+	delegatedTimeMs: number;
+}
+
+/**
+ * Lifetime interactive and delegated time for a leaderboard submission, or
+ * null when there is nothing to send.
+ *
+ * `totals` must be the all-history split (`getDelegationTotals('all')`) and
+ * `lifetimeCueMs` the persisted `autoRunStats.cueTimeMs`, so the delegated
+ * share the site computes for a one-install user equals the Overview card's
+ * Delegation Score. The two fields travel together or not at all: null when
+ * either is not a finite non-negative number, or when nothing is tracked yet.
+ */
+export function leaderboardDelegationFields(
+	totals: DelegationTotals,
+	lifetimeCueMs: number | undefined
+): LeaderboardDelegationFields | null {
+	const lifetime = withLifetimeCueTime(totals, lifetimeCueMs);
+	const interactiveTimeMs = interactiveMs(lifetime);
+	const delegatedTimeMs = delegatedMs(lifetime);
+	const valid = (ms: number) => Number.isFinite(ms) && ms >= 0;
+	if (!valid(interactiveTimeMs) || !valid(delegatedTimeMs)) return null;
+	if (interactiveTimeMs + delegatedTimeMs <= 0) return null;
+	return { interactiveTimeMs, delegatedTimeMs };
+}
+
 /** Sum a per-day series back into a single split. */
 export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 	const totals = emptyDelegationTotals();

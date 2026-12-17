@@ -50,6 +50,7 @@ vi.mock('../../../renderer/contexts/InputContext', () => ({
 }));
 
 import { useInputKeyDown } from '../../../renderer/hooks/input/useInputKeyDown';
+import { beginImeComposition } from '../../helpers/ime';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 
 /**
@@ -161,6 +162,7 @@ describe('Escape out of command mode (real DOM)', () => {
 		(shape) => {
 			const { composer, setCommandMode } = setup('');
 
+			beginImeComposition();
 			const eventInit =
 				shape === 'isComposing'
 					? { key: 'Escape', bubbles: true, isComposing: true }
@@ -177,6 +179,7 @@ describe('Escape out of command mode (real DOM)', () => {
 		(shape) => {
 			const { composer, setCommandMode } = setup('');
 
+			beginImeComposition();
 			const eventInit =
 				shape === 'isComposing'
 					? { key: 'Backspace', bubbles: true, isComposing: true }
@@ -254,6 +257,7 @@ describe('Escape with the @ picker closed in AI chat (real DOM)', () => {
 		(shape) => {
 			const { composer } = setup();
 
+			beginImeComposition();
 			const eventInit =
 				shape === 'isComposing'
 					? { key: 'Escape', bubbles: true, isComposing: true }

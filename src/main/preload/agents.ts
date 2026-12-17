@@ -40,6 +40,7 @@ import type {
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
 import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import type { CodexAccountAccess } from '../../shared/codexCyberAccess';
 import type {
 	CarryProviderSessionRequest,
 	CarryProviderSessionResult,
@@ -284,6 +285,27 @@ export function createAgentsApi() {
 		 */
 		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) =>
 			subscribeIpc(MODELS_REFRESHED_CHANNEL, callback),
+
+		/**
+		 * One Codex account's per-model access data (which models accept Daybreak),
+		 * read from the agent's own CODEX_HOME. `null` when unknown (no cache yet,
+		 * or an SSH agent).
+		 */
+		getCodexModelAccess: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<CodexAccountAccess | null> =>
+			ipcRenderer.invoke('agents:getCodexModelAccess', options),
+
+		/**
+		 * Whether one Codex account is signed in right now (the server is asked with
+		 * the token on disk). `null` when it cannot be told, e.g. an SSH agent.
+		 */
+		checkCodexSignIn: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<Pick<CodexUsageSnapshot, 'authState' | 'email' | 'codexHomeKey'> | null> =>
+			ipcRenderer.invoke('agents:checkCodexSignIn', options),
 
 		/**
 		 * Discover available values for a dynamic select config option

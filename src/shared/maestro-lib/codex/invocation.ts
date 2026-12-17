@@ -17,6 +17,7 @@
 
 import { resolveCodexTransport, type CodexTransport } from '../../codexTransport';
 import { DEFAULT_QUERY_SOURCE, type QuerySource } from '../../querySource';
+import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** `SandboxMode` on `thread/start` / `thread/resume`. */
 export type CodexAppServerSandbox = 'read-only' | 'workspace-write' | 'danger-full-access';
@@ -49,6 +50,50 @@ export interface CodexAppServerInvocation {
 	 * them to the child keeps exec's semantics byte for byte.
 	 */
 	configArgs: string[];
+	/**
+	 * `--cyber-access-program <program>`, as exec spells it. `turn/start` takes
+	 * it as `cyberAccessProgram` in camelCase: see `codexTurnCyberAccessProgram()`.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram;
+}
+
+/**
+ * `TurnStartParams.cyberAccessProgram` for each exec program (experimental
+ * app-server API, codex 0.177.4; needs the `experimentalApi` capability sent on
+ * `initialize`). `ThreadStartParams.daybreakEnabled` does not select the turn's
+ * program, so the turn carries it.
+ */
+const TURN_CYBER_ACCESS_PROGRAM: Record<CodexCyberAccessProgram, string> = {
+	standard: 'standard',
+	daybreak_blue: 'daybreakBlue',
+	daybreak_red: 'daybreakRed',
+};
+
+/**
+ * The `turn/start` params that carry the invocation's cyber access program:
+ * `{ cyberAccessProgram }`, or nothing when the args named none.
+ */
+export function codexTurnCyberAccessProgram(
+	invocation: Pick<CodexAppServerInvocation, 'cyberAccessProgram'>
+): { cyberAccessProgram?: string } {
+	const program = invocation.cyberAccessProgram;
+	return program ? { cyberAccessProgram: TURN_CYBER_ACCESS_PROGRAM[program] } : {};
+}
+
+/**
+ * The `thread/start` params for the invocation's program: `daybreakEnabled:
+ * true` under a Daybreak program, else nothing (`standard` and no flag leave
+ * the thread's Daybreak choice to config.toml). It is the thread's initial
+ * Daybreak choice and grants nothing; the turn's program still rides
+ * `turn/start`. `thread/resume` has no such field (codex 0.177.4), and
+ * `daybreakProgramPropagationEnrolled` is not sent: its feature is off by
+ * default there, so its effect cannot be verified.
+ */
+export function codexThreadStartDaybreak(
+	invocation: Pick<CodexAppServerInvocation, 'cyberAccessProgram'>
+): { daybreakEnabled?: true } {
+	const program = invocation.cyberAccessProgram;
+	return program === 'daybreak_blue' || program === 'daybreak_red' ? { daybreakEnabled: true } : {};
 }
 
 export type CodexAppServerInvocationResult =
@@ -175,6 +220,16 @@ export function parseCodexExecArgs(args: string[], cwd: string): CodexAppServerI
 		if (model) {
 			out.model = model.value;
 			i += model.consumed;
+			continue;
+		}
+
+		const program = readFlagValue(args, i, ['--cyber-access-program']);
+		if (program) {
+			if (!isCodexCyberAccessProgram(program.value)) {
+				return { ok: false, reason: `unknown cyber access program: ${program.value}` };
+			}
+			out.cyberAccessProgram = program.value;
+			i += program.consumed;
 			continue;
 		}
 

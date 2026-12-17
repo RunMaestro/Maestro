@@ -361,6 +361,127 @@ describe('update-agent command', () => {
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
+	describe('--cyber-access-program (Codex Daybreak)', () => {
+		const mockCodexAgent = (toolType = 'codex') =>
+			vi.mocked(getSessionById).mockReturnValue({ id: 'full-session-id', toolType } as never);
+
+		it('sends the program as a typed config field for a Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak-blue' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'update_session_config',
+					configPatch: { cyberAccessProgram: 'daybreak_blue' },
+				}),
+				'update_session_config_result'
+			);
+		});
+
+		it.each([
+			['default', null],
+			['off', 'standard'],
+			['standard', 'standard'],
+		])('maps %s to %s (default clears the field)', async (input, expected) => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: input });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: expected } }),
+				'update_session_config_result'
+			);
+		});
+
+		it('rejects an unknown program before contacting the app', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_green' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--cyber-access-program expects')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('rejects a Daybreak program on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_red' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('rejects standard on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'standard' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('allows default (clear) on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'default' });
+
+			expect(formatError).not.toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: null } }),
+				'update_session_config_result'
+			);
+		});
+	});
+
 	describe('--codex-transport', () => {
 		const codexAgent = () =>
 			vi
@@ -800,6 +921,34 @@ describe('update-agent command', () => {
 		const parsed = spies.getJsonOutput();
 		expect(parsed).toMatchObject({ success: false, error: 'Connection lost' });
 		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	// A deferred plan never reads a transcript mid-turn: "0 records" read as "carries nothing".
+	it('says a deferred plan reads its transcript once the turn finishes, never zero records', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'full-session-id',
+			toolType: 'claude-code',
+		} as never);
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: true,
+			plan: {
+				source: { provider: 'codex' },
+				destination: { provider: 'claude-code' },
+				status: 'deferred',
+				verification: 'unverified',
+				tabs: [{ tabId: 'busy-tab', records: 0 }],
+				counts: { records: 0, artifacts: 3 },
+				limitations: [],
+			},
+		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+		await updateAgent('agent-1', { provider: 'claude-code', dryRun: true });
+		const lines = consoleSpy.mock.calls.map(([line]) => line);
+		expect(lines).toContain(
+			'  1 conversations; records read once the source turn finishes; 3 artifacts'
+		);
+		expect(lines.join('\n')).not.toContain('0 records');
 	});
 	it('uses the same provider route for dry-run and status without forcing acceptance', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');

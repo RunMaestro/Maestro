@@ -21,7 +21,11 @@ import type {
 	CuePolicyAuditEvent,
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
-import { getCueBoundaryPresetConfig } from '../../../shared/cue/policy-registry';
+import {
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	getCueBoundaryPresetConfig,
+} from '../../../shared/cue/policy-registry';
+import { DEFAULT_CUE_SETTINGS } from '../../../shared/cue/contracts';
 import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
 import type { CuePresetState } from '../../../main/cue/policy/cue-policy-service';
 import type {
@@ -53,13 +57,21 @@ const PRESET_ORDER: Record<CueConcreteBoundaryPreset, number> = {
 };
 
 /** One sentence on what each preset means for the user, shown under the picker. */
-const PRESET_HINTS: Record<CueBoundaryPreset, string> = {
+const PRESET_HINTS: Record<CueConcreteBoundaryPreset, string> = {
 	strict:
 		'Lowest limits. External events run read-only, and one with no injection verdict is blocked.',
 	balanced: 'The default. An external event with no injection verdict pauses and asks you.',
 	'power-user': 'Highest limits. An external event with no injection verdict runs unscreened.',
-	custom: 'Your own limits, set per rule.',
 };
+
+/**
+ * Custom has no limits of its own: it runs on the highest preset the user may
+ * pick (Power User, or a lower organization ceiling), and cue.yaml or Settings
+ * values replace any of them.
+ */
+function customPresetHint(highestPresetLabel: string): string {
+	return `Starts from the ${highestPresetLabel} limits, the highest you may use. Set your own in Settings or cue.yaml.`;
+}
 
 export interface CueSafetyTabProps {
 	theme: Theme;
@@ -688,7 +700,7 @@ function CueSafetyTabInner({
 					data-testid="cue-safety-preset-hint"
 				>
 					{effectivePreset === 'custom'
-						? `Custom limits configured in Settings or cue.yaml override the ${presetConfig.label} defaults below.`
+						? customPresetHint(presetConfig.label)
 						: PRESET_HINTS[effectivePreset]}
 				</p>
 
@@ -761,8 +773,8 @@ function CueSafetyTabInner({
 					<LimitCard
 						theme={theme}
 						label="Runs at once"
-						value={`${presetConfig.max_concurrent} per agent / ${presetConfig.max_global_concurrent} total`}
-						note={`Pauses a subscription after ${presetConfig.circuit_breaker_failures} failures in a row`}
+						value={`${presetConfig.max_global_concurrent} total`}
+						note={`Per agent: ${DEFAULT_CUE_SETTINGS.max_concurrent} unless cue.yaml sets max_concurrent (up to ${presetConfig.max_concurrent} without asking)`}
 					/>
 					<LimitCard
 						theme={theme}
@@ -774,7 +786,7 @@ function CueSafetyTabInner({
 						theme={theme}
 						label="Rate and spend"
 						value={`${presetConfig.max_runs_per_hour}/hr · $${presetConfig.max_cost_usd_per_day}/day`}
-						note={`${presetConfig.max_global_runs_per_hour}/hr across all agents`}
+						note="Runs per subscription; spend across all of Cue"
 					/>
 					<LimitCard
 						theme={theme}
@@ -784,6 +796,16 @@ function CueSafetyTabInner({
 						valueColor={susFactorFailOpen ? theme.colors.error : undefined}
 					/>
 				</div>
+				<p
+					className="text-xs"
+					style={{ color: theme.colors.textDim }}
+					data-testid="cue-safety-limits-footnote"
+				>
+					A subscription pauses for {CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue} minutes after{' '}
+					{presetConfig.circuit_breaker_failures} failures in a row. Each number above applies
+					wherever cue.yaml does not set its own value; a value set in cue.yaml or Settings takes
+					its place.
+				</p>
 			</section>
 
 			<CueSafetyAuditTrail

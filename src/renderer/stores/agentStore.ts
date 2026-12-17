@@ -56,6 +56,7 @@ import {
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
+	mapSessionTab,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
@@ -96,6 +97,7 @@ import {
 } from '../utils/executionQueue';
 import { logger } from '../utils/logger';
 import { queuedItemNamingText, requestTabAutoNameForMessage } from '../services/tabAutoNaming';
+import { broadcastUserInput } from '../services/userInputBroadcast';
 import { admitGrokNativeCommand, getGrokSlashCommandRefusal } from '../slashCommands';
 import type { GrokAcpNativeCommandIntent } from '../../shared/maestro-lib/grok/acp-turn';
 import {
@@ -464,7 +466,22 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			session.executionQueue.some((row) => row.id === item.id && row.admissionRelease)
 		)
 			return false;
-		if (migrationHoldsTurns(session.providerMigration)) return false;
+		if (migrationHoldsTurns(session.providerMigration)) {
+			// Every drain holds such an item before it dequeues (`isQueuedItemTargetBusy`). A path
+			// that took it anyway (Force Send) puts it back as it was: it runs once the migration
+			// settles. A managed admission was never dequeued.
+			if (!managedQueue)
+				updateSessionWith(sessionId, (s) => {
+					const recovered = applyQueuedItemDispatchFailure(s, item, { collision: false });
+					return {
+						...recovered,
+						executionQueue: recovered.executionQueue.map((queued) =>
+							queued.id === item.id ? { ...queued, paused: item.paused } : queued
+						),
+					};
+				});
+			return false;
+		}
 
 		// A hosted agent's turns run on its Federation host, and main refuses a spawn here. Whatever
 		// queued this item (a snooze, a review, a web client, one left from before the move), it goes
@@ -844,8 +861,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						if (!current || current.pendingAdmissionId !== item.pendingAdmissionId) return s;
 						return {
 							...s,
-							aiTabs: s.aiTabs.map((tab) =>
-								tab.id !== targetTab.id ||
+							aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) =>
 								tab.logs.some((log) => log.queuedItemId === item.id && log.source === 'user')
 									? tab
 									: { ...tab, logs: markTabRunningQueuedItem(tab, current, s).logs }
@@ -853,11 +869,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						};
 					});
 				}
-				const transcriptBoundaryId = getSession(sessionId)
+				const boundaryEntry = getSession(sessionId)
 					?.aiTabs.find((tab) => tab.id === targetTab.id)
 					?.logs.slice()
 					.reverse()
-					.find((log) => log.source === 'user' && log.queuedItemId === item.id)?.id;
+					.find((log) => log.source === 'user' && log.queuedItemId === item.id);
+				const transcriptBoundaryId = boundaryEntry?.id;
 				if (managedQueue) {
 					await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 					if (!item.crossAgentMention) {
@@ -865,6 +882,19 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						await flushSessionTranscriptNow(sessionId, targetTab.id, transcriptBoundaryId);
 					}
 					if (deps.isCancelled?.()) return false;
+				}
+				// The message starts its turn now: this host's other windows and its Federation clients
+				// draw it at once, as a composer send is announced, not when the answer comes back.
+				if (boundaryEntry) {
+					broadcastUserInput(
+						{
+							sessionId,
+							tabId: targetTab.id,
+							inputMode: 'ai',
+							entry: { ...boundaryEntry, source: 'user' },
+						},
+						'[processQueuedItem] Failed to broadcast user input:'
+					);
 				}
 				const spawnResult = await window.maestro.process.spawn({
 					transcriptBoundaryId,
@@ -893,6 +923,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: turnModel,
 					sessionCustomEffort: turnEffort,
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					codexTransport: session.codexTransport,
@@ -1135,6 +1166,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomEnvVars: session.customEnvVars,
 						sessionCustomModel: turnModel,
 						sessionCustomEffort: turnEffort,
+						sessionCyberAccessProgram: session.cyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						codexTransport: session.codexTransport,

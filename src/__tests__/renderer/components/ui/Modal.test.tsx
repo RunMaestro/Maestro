@@ -60,6 +60,59 @@ describe('Modal', () => {
 		expect((card as HTMLElement).style.width).toContain('450px');
 	});
 
+	describe('fitContentHeight', () => {
+		const cardOf = () =>
+			document.querySelector('[data-modal-resize-key="shared-modal-test"]') as HTMLElement;
+
+		it('lets the content set the height and holds the default height as the cap', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('400px');
+			expect(card.style.width).toBe('500px');
+		});
+
+		it('treats a saved height as the cap, never as a fixed height', () => {
+			useSettingsStore.setState({
+				modalSizes: { 'shared-modal-test': { width: 520, height: 450 } },
+			});
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('450px');
+		});
+
+		it('drags the cap from the height on screen and saves it', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 600 } });
+			const card = cardOf();
+			// The content is shorter than the cap.
+			Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 380 });
+
+			fireEvent.mouseDown(screen.getByTestId('modal-resize-handle-s'), { clientX: 0, clientY: 0 });
+			// A centered card moves both edges: 20px of pointer is 40px of height.
+			fireEvent.mouseMove(document, { clientX: 0, clientY: -20 });
+
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('340px');
+
+			fireEvent.mouseUp(document);
+			// The click a browser synthesizes after the drag, which the drag swallows.
+			fireEvent.click(document.body);
+			expect(useSettingsStore.getState().modalSizes['shared-modal-test']).toEqual({
+				width: 500,
+				height: 340,
+			});
+		});
+
+		it('keeps a fixed height without it', () => {
+			renderModal({ defaultSize: { width: 500, height: 400 } });
+
+			expect(cardOf().style.height).toBe('400px');
+		});
+	});
+
 	it('keeps close button behavior unchanged', () => {
 		const { onClose } = renderModal();
 

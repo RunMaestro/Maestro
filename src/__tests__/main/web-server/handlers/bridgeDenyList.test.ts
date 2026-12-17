@@ -22,6 +22,13 @@ describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
 	});
+	it('lets a browser client read the leaderboard standing but not sync with credentials', () => {
+		expect(isRemoteMethodAllowed('leaderboard:getStanding')).toBe(true);
+		expect(isRemoteMethodAllowed('leaderboard:sync')).toBe(false);
+	});
+	it('lets a browser client read the host diagnostics for a bug report', () => {
+		expect(isRemoteMethodAllowed('app:getDiagnostics')).toBe(true);
+	});
 	it('allows web-desktop file explorer remote tree listing methods', () => {
 		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
 		expect(isRemoteMethodAllowed('fs:listTreeBatchRemote')).toBe(true);
@@ -121,6 +128,97 @@ describe('remote method inventory', () => {
 				logs: [{ id: 'l1', token: 'content-field-untouched' }],
 			};
 			expect(sanitizeRemoteResult('sessions:getDeferredContent', payload)).toBe(payload);
+		});
+	});
+
+	describe('Federation web portal security boundary', () => {
+		it.each([
+			'federation:act',
+			'federation:autoStatus',
+			'federation:createAgent',
+			'federation:historyDelete',
+			'federation:historyGraph',
+			'federation:historyOffset',
+			'federation:historyPage',
+			'federation:hostStatus',
+			'federation:lastComeHomeReport',
+			'federation:linkStation',
+			'federation:listModels',
+			'federation:listProviders',
+			'federation:peers',
+			'federation:reconnect',
+			'federation:snapshot',
+			'federation:stations',
+			'federation:status',
+			'federation:transcript',
+			'federation:unlinkStation',
+			'ssh-remote:checkReachability',
+			'ssh-remote:getReachability',
+		])('allows remote-safe Federation/SSH channel %s', (channel) => {
+			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		});
+
+		it.each([
+			'federation:auto',
+			'federation:comeHomeReport',
+			'federation:event',
+			'federation:reset',
+			'federation:stationsChanged',
+			'ssh-remote:reachability',
+		])('allows remote-safe Federation/SSH event %s', (eventChannel) => {
+			expect(isRemoteEventAllowed(eventChannel)).toBe(true);
+		});
+
+		it.each([
+			'federation:pairStart',
+			'federation:pairComplete',
+			'federation:pairCancel',
+			'federation:pairStatus',
+			'federation:listPairedStations',
+			'federation:removePairedStation',
+			'federation:setupHost',
+			'federation:stopHost',
+			'federation:autoRun',
+			'federation:comeHome',
+			'federation:lift',
+			'federation:unlift',
+			'federation:windowRequest',
+		])('denies desktop-only Federation channel %s over the web bridge', (channel) => {
+			expect(isRemoteMethodAllowed(channel)).toBe(false);
+		});
+
+		it('blocks remote settings:set writes to federationHostedAgents and federationAutoMove', () => {
+			expect(isRemoteSettingWritable('federationHostedAgents')).toBe(false);
+			expect(isRemoteSettingWritable('federationAutoMove')).toBe(false);
+		});
+
+		it('sanitizes secret fields out of federation:snapshot results', () => {
+			const snapshot = {
+				peers: [
+					{
+						peerId: 'station-1',
+						name: 'Studio',
+						authToken: 'secret-token',
+						agents: [
+							{
+								id: 'a1',
+								name: 'Builder',
+								customEnvVars: { OPENAI_API_KEY: 'sk-secret' },
+								apiKey: 'should-strip',
+								token: 'should-strip-too',
+							},
+						],
+					},
+				],
+			};
+			const sanitized = sanitizeRemoteResult('federation:snapshot', snapshot) as {
+				peers: Array<Record<string, unknown>>;
+			};
+			expect(sanitized.peers[0]).toEqual({
+				peerId: 'station-1',
+				name: 'Studio',
+				agents: [{ id: 'a1', name: 'Builder' }],
+			});
 		});
 	});
 });

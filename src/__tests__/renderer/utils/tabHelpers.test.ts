@@ -6652,3 +6652,29 @@ describe('isAwaitingComeHome (a moved agent on its way home)', () => {
 		expect(isAwaitingComeHome(session, false)).toBe(true);
 	});
 });
+
+// A queued item the migration would refuse must stay queued: taken, it was dropped (the
+// dispatcher had already marked its tab running), and its tab read busy for good.
+describe('isQueuedItemTargetBusy while a provider migration is in flight', () => {
+	const sessionWith = (state: 'deferred' | 'staging' | 'committed') =>
+		createMockSession({
+			aiTabs: [createMockTab({ id: 'one' }), createMockTab({ id: 'two' })],
+			providerMigration: {
+				operationId: 'op',
+				destination: 'codex',
+				state,
+				verification: 'verified',
+			},
+		});
+
+	it('holds every tab while the migration is deferred or stages', () => {
+		for (const state of ['deferred', 'staging'] as const) {
+			expect(isQueuedItemTargetBusy(sessionWith(state), { tabId: 'one' })).toBe(true);
+			expect(isQueuedItemTargetBusy(sessionWith(state), { tabId: 'two' })).toBe(true);
+		}
+	});
+
+	it('releases the tabs once the migration settles', () => {
+		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'one' })).toBe(false);
+	});
+});

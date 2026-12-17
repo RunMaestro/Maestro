@@ -146,11 +146,35 @@ export function parseRangeHeader(
 	return { start, end };
 }
 
+/** Explicit per-stream chunk size so open media/image streams bound off-heap Buffers. */
+export const MEDIA_STREAM_HIGH_WATER_MARK = 64 * 1024;
+/** Maximum number of concurrently open local media/image file streams. */
+export const MAX_CONCURRENT_MEDIA_STREAMS = 32;
+
+let activeMediaStreams = 0;
+
+/**
+ * Requests whose stream still holds a slot. A Request built with a caller's signal
+ * follows it through a weak reference that only the Request keeps alive, so the
+ * handler holds each one until its slot frees; a collected Request would leave an
+ * aborted stream holding its slot forever.
+ */
+const streamingRequests = new Set<Request>();
+
+/** Current count of live local media streams (for diagnostics and tests). */
+export function getActiveMediaStreamCount(): number {
+	return activeMediaStreams;
+}
+
 /**
  * Handle one `maestro-media://` request. Registered via `protocol.handle` in
  * src/main/index.ts.
  */
 export async function handleMediaStreamRequest(request: Request): Promise<Response> {
+	if (request.signal?.aborted) {
+		return new Response(null, { status: 499 });
+	}
+
 	const filePath = parseStreamableMediaUrl(request.url, MEDIA_STREAM_TOKEN);
 	if (!filePath) return new Response('bad request', { status: 400 });
 
@@ -169,6 +193,10 @@ export async function handleMediaStreamRequest(request: Request): Promise<Respon
 			return new Response('not found', { status: 404 });
 		}
 		throw err;
+	}
+
+	if (request.signal?.aborted) {
+		return new Response(null, { status: 499 });
 	}
 
 	const range = parseRangeHeader(request.headers.get('range'), size);
@@ -197,9 +225,46 @@ export async function handleMediaStreamRequest(request: Request): Promise<Respon
 		return new Response(null, { status: range ? 206 : 200, headers });
 	}
 
-	const body = Readable.toWeb(
-		createReadStream(filePath, { start, end })
-	) as ReadableStream<Uint8Array>;
+	if (activeMediaStreams >= MAX_CONCURRENT_MEDIA_STREAMS) {
+		return new Response('too many requests', {
+			status: 429,
+			headers: { 'retry-after': '1' },
+		});
+	}
+
+	activeMediaStreams += 1;
+	let released = false;
+	const nodeStream = createReadStream(filePath, {
+		start,
+		end,
+		highWaterMark: MEDIA_STREAM_HIGH_WATER_MARK,
+	});
+	const signal = request.signal;
+	streamingRequests.add(request);
+	const release = () => {
+		if (released) return;
+		released = true;
+		streamingRequests.delete(request);
+		activeMediaStreams = Math.max(0, activeMediaStreams - 1);
+		signal?.removeEventListener('abort', onAbort);
+	};
+	const onAbort = () => {
+		if (!nodeStream.destroyed) {
+			nodeStream.destroy();
+		}
+		release();
+	};
+	nodeStream.once('close', release);
+	nodeStream.once('end', release);
+	if (signal) {
+		if (signal.aborted) {
+			onAbort();
+			return new Response(null, { status: 499 });
+		}
+		signal.addEventListener('abort', onAbort, { once: true });
+	}
+
+	const body = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
 	return new Response(body, { status: range ? 206 : 200, headers });
 }

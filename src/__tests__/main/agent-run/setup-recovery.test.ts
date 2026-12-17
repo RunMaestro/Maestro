@@ -14,20 +14,29 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { AgentRun } from '../../../shared/agent-run';
 
-const { storeMocks, loggerMock } = vi.hoisted(() => ({
+const { storeMocks, loggerMock, captureException } = vi.hoisted(() => ({
 	storeMocks: {
 		readAgentRuns: vi.fn(),
 		upsertAgentRun: vi.fn(),
 		appendAgentRunEvent: vi.fn(),
+		compactAgentRunLedger: vi.fn(),
 	},
 	loggerMock: {
 		info: vi.fn(),
 		warn: vi.fn(),
 	},
+	captureException: vi.fn(),
 }));
 
 vi.mock('../../../cli/services/agent-run-store', () => storeMocks);
 vi.mock('../../../main/utils/logger', () => ({ logger: loggerMock }));
+vi.mock('../../../main/utils/sentry', () => ({ captureException }));
+
+const NOTHING_COMPACTED = {
+	compacted: 0,
+	bytesBefore: { live: 10, archive: 0 },
+	bytesAfter: { live: 10, archive: 0 },
+};
 
 import { setupAgentRunRecovery } from '../../../main/agent-run/setup-recovery';
 import type { ProcessManager } from '../../../main/process-manager';
@@ -58,6 +67,39 @@ describe('setupAgentRunRecovery', () => {
 		vi.clearAllMocks();
 		storeMocks.upsertAgentRun.mockImplementation((r: AgentRun) => r);
 		storeMocks.appendAgentRunEvent.mockImplementation((e: unknown) => e);
+		storeMocks.compactAgentRunLedger.mockReturnValue(NOTHING_COMPACTED);
+	});
+
+	it('compacts an oversized ledger before the recovery pass reads it', () => {
+		const order: string[] = [];
+		storeMocks.compactAgentRunLedger.mockImplementation(() => {
+			order.push('compact');
+			return { ...NOTHING_COMPACTED, compacted: 3 };
+		});
+		storeMocks.readAgentRuns.mockImplementation(() => {
+			order.push('read');
+			return [];
+		});
+
+		setupAgentRunRecovery(processManagerWithLiveSessions([]));
+
+		expect(order).toEqual(['compact', 'read']);
+		expect(loggerMock.info).toHaveBeenCalledWith(
+			'Compacted 3 oversized run(s)',
+			expect.any(String),
+			expect.objectContaining({ compacted: 3 })
+		);
+	});
+
+	it('still recovers runs when compaction fails, and reports the failure', () => {
+		const failure = new Error('disk full');
+		storeMocks.compactAgentRunLedger.mockImplementation(() => {
+			throw failure;
+		});
+		storeMocks.readAgentRuns.mockReturnValue([run()]);
+
+		expect(setupAgentRunRecovery(processManagerWithLiveSessions([]))).toBe(1);
+		expect(captureException).toHaveBeenCalledWith(failure, expect.any(Object));
 	});
 
 	it('settles a non-terminal run whose session is not in the process table', () => {

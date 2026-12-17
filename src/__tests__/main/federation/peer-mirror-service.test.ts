@@ -347,6 +347,8 @@ describe('PeerMirrorService', () => {
 					tabId: 't1',
 					event: { kind: 'text', at: 1, text: 'Hey' },
 				},
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			},
 		]);
 		// The cadence a local tab flushes its output at (R34).
@@ -363,6 +365,66 @@ describe('PeerMirrorService', () => {
 		a.emit({ type: 'agent.removed', agentId: 'a-a1' });
 		expect(h.pushes.map((p) => p.event.type)).toEqual(['turn', 'agent.removed', 'peer.state']);
 		expect(h.service.snapshot().peers[0].agents).toEqual([]);
+	});
+
+	it('flushes buffered turn chunks before returning snapshot() so reconnect never repeats streamed text', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		h.pushes.length = 0;
+
+		// Emit turn chunks without flushing the coalesce timer yet.
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 1, text: 'Hello' },
+		});
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 2, text: ' world' },
+		});
+		expect(h.pushes).toEqual([]);
+
+		// Calling snapshot() flushes the buffered chunks first so snapshot().revision
+		// is at least as high as every already-folded chunk's push revision.
+		const snap = h.service.snapshot();
+		const turnKey = 'a-a1\u0000t1';
+		expect(snap.peers[0].liveTurns[turnKey]?.entries[0]?.text).toBe('Hello world');
+		expect(h.pushes).toHaveLength(1);
+		expect(h.pushes[0].event).toEqual({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 1, text: 'Hello world' },
+		});
+		expect(snap.revision).toBeGreaterThanOrEqual(h.pushes[0].revision!);
+
+		// When the coalesce timer fires later, no duplicate push is emitted for the already-folded text.
+		const pushesBeforeTimer = h.pushes.length;
+		h.flushTimers();
+		expect(h.pushes).toHaveLength(pushesBeforeTimer);
+
+		// A subsequent chunk emitted after snapshot() is pushed with a strictly newer revision.
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 3, text: '!' },
+		});
+		h.flushTimers();
+		expect(h.pushes).toHaveLength(pushesBeforeTimer + 1);
+		const laterPush = h.pushes[h.pushes.length - 1];
+		expect(laterPush.revision!).toBeGreaterThan(snap.revision!);
+		expect(laterPush.event).toEqual({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 3, text: '!' },
+		});
 	});
 
 	// Parity R34: a hosted reply rendered four times as often as a local one (pushes every 50 ms
@@ -936,6 +998,8 @@ describe('PeerMirrorService', () => {
 			expect(h.pushes.at(-1)).toEqual({
 				peerId: 'a',
 				event: { type: 'agent.history', agentId: 'a-a1' },
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			});
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h4']);
 			// Only that agent's list was dropped.
@@ -982,8 +1046,18 @@ describe('PeerMirrorService', () => {
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h2']);
 			fire();
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a2' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a2' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 			// The list read inside the burst is dropped as the push leaves: the panel reads the end.
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
@@ -1028,7 +1102,12 @@ describe('PeerMirrorService', () => {
 			a.emit({ type: 'history.changed', agentId: 'a-a1' });
 			timers.splice(0).forEach((cb) => cb());
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 		});
 

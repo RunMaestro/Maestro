@@ -72,6 +72,12 @@ describe('reopenedTabContent', () => {
 			],
 			filePreviewTabs: [
 				createMockFileTab({ id: 'stripped', path: '/a.md', content: '' }),
+				createMockFileTab({
+					id: 'projected',
+					path: '/projected.md',
+					content: '',
+					contentEvicted: true,
+				}),
 				createMockFileTab({ id: 'untitled', path: '', content: '' }),
 				createMockFileTab({ id: 'loading', path: '/b.md', content: '', isLoading: true }),
 				createMockFileTab({ id: 'editing', path: '/c.md', content: '', editContent: 'x' }),
@@ -83,6 +89,7 @@ describe('reopenedTabContent', () => {
 		expect(needs('ai', 'fresh')).toBe(false);
 		expect(needs('ai', 'loaded')).toBe(false);
 		expect(needs('file', 'stripped')).toBe(true);
+		expect(needs('file', 'projected')).toBe(false);
 		expect(needs('file', 'untitled')).toBe(false);
 		expect(needs('file', 'loading')).toBe(false);
 		expect(needs('file', 'editing')).toBe(false);
@@ -224,6 +231,29 @@ describe('reopenedTabContent', () => {
 			'loaded'
 		);
 		expect(current().filePreviewTabs[0]).toMatchObject({ content: '# A', lastModified: 99 });
+	});
+
+	it('skips projected contentEvicted file tabs so they use the fallback-aware hydration path without error toasts', async () => {
+		const projected = createMockFileTab({
+			id: 'file-evicted',
+			path: '/projected.md',
+			content: '',
+			contentEvicted: true,
+		});
+		seed(
+			createMockSession({
+				filePreviewTabs: [projected],
+				activeFileTabId: projected.id,
+				unifiedTabOrder: [{ type: 'file', id: projected.id }],
+			})
+		);
+		readFilePreviewContent.mockRejectedValue(new Error('ENOENT'));
+
+		await expect(
+			loadReopenedTabContent('session-1', { type: 'file', id: 'file-evicted' })
+		).resolves.toBe('skipped');
+		expect(readFilePreviewContent).not.toHaveBeenCalled();
+		expect(notifyToast).not.toHaveBeenCalled();
 	});
 
 	it('the store subscriber fills the visible reopened tab with one read', async () => {

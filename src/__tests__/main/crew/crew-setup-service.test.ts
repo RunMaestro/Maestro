@@ -170,8 +170,9 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(ready).toMatchObject({
 			ready: true,
 			antigravityDriftDetected: false,
-			ledgerDbPresent: false,
 		});
+		// Crew Desktop's ledger.db is never probed, so readiness carries no ledger prerequisite.
+		expect(ready).not.toHaveProperty('ledgerDbPresent');
 		expect(ready.missingComponents).toHaveLength(0);
 	});
 

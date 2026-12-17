@@ -32,6 +32,7 @@ function makeSettings(overrides: Partial<CrewSettings> = {}): CrewSettings {
 		spotlightAiPolishEnabled: false,
 		spotlightProvider: 'auto',
 		showLiveStatusBarChip: true,
+		sanitizedShareMode: false,
 		powerUserMode: false,
 		customDraftDirectiveTemplate: null,
 		localInference: {
@@ -178,6 +179,9 @@ describe('CrewSettingsSection', () => {
 
 		fireEvent.click(screen.getByRole('switch', { name: /Show ambient Crew footer trigger/i }));
 		expect(updateSettings).toHaveBeenCalledWith({ showLiveStatusBarChip: false });
+
+		fireEvent.click(screen.getByRole('switch', { name: /Sanitized Share Mode/i }));
+		expect(updateSettings).toHaveBeenCalledWith({ sanitizedShareMode: true });
 
 		fireEvent.change(screen.getByTestId('crew-settings-cli-provider-select'), {
 			target: { value: 'claude-code' },

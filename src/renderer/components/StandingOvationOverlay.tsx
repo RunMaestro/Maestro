@@ -11,6 +11,7 @@ import { playLevelUpApplause } from '../services/levelUpApplause';
 import {
 	CelebrationOverlay,
 	CELEBRATION_CONFETTI_COLORS,
+	GILT_CARD_SHADOW,
 	type ConfettiLauncher,
 } from './ui/CelebrationOverlay';
 import {
@@ -304,7 +305,7 @@ export function StandingOvationOverlay({
 			priority={MODAL_PRIORITIES.STANDING_OVATION}
 			layerName="Standing Ovation Achievement"
 			borderColor={THEATRE_COLORS.gold}
-			boxShadow={`0 0 0 1px ${THEATRE_COLORS.goldBright}40, 0 24px 80px rgba(0, 0, 0, 0.75), 0 0 60px ${THEATRE_COLORS.gold}30`}
+			boxShadow={GILT_CARD_SHADOW}
 			backdropOpacity={1}
 			backdrop={<StandingOvationScene />}
 			cardClassName="flex flex-col"

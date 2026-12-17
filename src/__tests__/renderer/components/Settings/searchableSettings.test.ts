@@ -79,6 +79,16 @@ describe('searchableSettings', () => {
 		}
 	);
 
+	it.each(['Sanitized Share Mode', 'codename', 'redact'])(
+		'finds Crew Sanitized Share Mode for %s only while Crew is enabled',
+		(query) => {
+			const id = 'encore-crew-sanitized-share';
+			expect(searchSettings(query, [], { crew: true }).some((s) => s.id === id)).toBe(true);
+			expect(searchSettings(query, [], { crew: false }).some((s) => s.id === id)).toBe(false);
+			expect(encoreTileForSetting(id)).toBe('crew');
+		}
+	);
+
 	describe('ALL_SEARCHABLE_SETTINGS', () => {
 		it('should contain entries from all tabs', () => {
 			const tabs = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.tab));
@@ -401,6 +411,7 @@ describe('searchableSettings', () => {
 			['final response', 'general-thinking-mode'],
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
+			['quit confirmation', 'general-confirm-quit-while-busy'],
 			['typo', 'general-spell-check'],
 			['applause', 'general-applause'],
 			['standing ovation', 'general-applause'],

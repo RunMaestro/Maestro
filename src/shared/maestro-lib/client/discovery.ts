@@ -88,18 +88,41 @@ export interface HostEndpoint {
 	pid: number;
 }
 
+/** WebSocket pathname served by a paired Maestro host's admission route. */
+export const PAIRED_CONNECT_WS_PATH = '/.well-known/maestro/connect/ws';
+
 /**
- * A bridge a client dials directly instead of reading `cli-server.json`: always on 127.0.0.1, so
- * `port` is a local port (for a Federation remote, the laptop end of its SSH forward). A
- * `HostEndpoint` or a `ForwardedHostEndpoint` is one as it stands. `pid` and `version` only label
- * the host: the pid belongs to the far machine and is never checked here.
+ * A bridge reached through Maestro's paired-device admission route (Tailscale relay, LAN relay,
+ * or HTTPS/WSS tunnel) using a revocable device credential instead of an SSH forward.
  */
-export interface ExplicitHostEndpoint extends Pick<HostEndpoint, 'port' | 'token' | 'cliSecret'> {
-	pid?: number;
+export interface PairedHostEndpoint {
+	kind: 'paired';
+	/** Full WebSocket URL: `ws://127.0.0.1:<relayPort>/.well-known/maestro/connect/ws` or `wss://<origin>/.well-known/maestro/connect/ws` */
+	wsUrl: string;
+	/** Paired device credential sent in `x-maestro-device-credential` header. */
+	credential: string;
+	/** Original host authority for loopback relays (`Host` header) so the host verifies its published origin. */
+	hostHeader?: string;
 	version?: string;
-	/** Who serves it, as the discovery file says it. Absent means the desktop app. */
 	hostKind?: CliServerInfo['hostKind'];
 }
+
+/**
+ * A bridge a client dials directly instead of reading `cli-server.json`: either a loopback TCP
+ * endpoint (for a Federation SSH remote, the laptop end of its SSH forward) or a paired-device
+ * WebSocket endpoint (`PairedHostEndpoint`). A `HostEndpoint` or a `ForwardedHostEndpoint` is one
+ * as it stands. `pid` and `version` only label the host: the pid belongs to the far machine and is
+ * never checked here.
+ */
+export type ExplicitHostEndpoint =
+	| (Pick<HostEndpoint, 'port' | 'token' | 'cliSecret'> & {
+			kind?: 'forwarded';
+			pid?: number;
+			version?: string;
+			/** Who serves it, as the discovery file says it. Absent means the desktop app. */
+			hostKind?: CliServerInfo['hostKind'];
+	  })
+	| PairedHostEndpoint;
 
 /**
  * Where a client finds an explicit endpoint: the endpoint itself, or a function the client calls
@@ -110,11 +133,62 @@ export type ExplicitHostEndpointSource =
 	| ExplicitHostEndpoint
 	| (() => ExplicitHostEndpoint | Promise<ExplicitHostEndpoint>);
 
+/** Type guard for paired-device explicit host endpoints. */
+export function isPairedHostEndpoint(
+	endpoint: ExplicitHostEndpoint
+): endpoint is PairedHostEndpoint {
+	return endpoint.kind === 'paired';
+}
+
 /**
- * Whether `endpoint` can be dialed: a TCP port, and a path token of URL-safe characters only, so a
- * token that came from another machine cannot change the URL it is spliced into.
+ * Whether `endpoint` can be dialed:
+ * - Forwarded endpoints: a TCP port and a URL-safe path token only, so a token from another
+ *   machine cannot change the URL it is spliced into.
+ * - Paired endpoints: a loopback `ws://127.0.0.1:<port>/.well-known/maestro/connect/ws` or
+ *   `wss://<origin>/.well-known/maestro/connect/ws` URL plus a non-empty device credential.
  */
 export function isDialableEndpoint(endpoint: ExplicitHostEndpoint): boolean {
+	if (!endpoint || typeof endpoint !== 'object') return false;
+	if (isPairedHostEndpoint(endpoint)) {
+		if (
+			typeof endpoint.credential !== 'string' ||
+			!endpoint.credential.trim() ||
+			/[\r\n\u0000-\u001f\u007f]/.test(endpoint.credential)
+		) {
+			return false;
+		}
+		if (typeof endpoint.wsUrl !== 'string' || !endpoint.wsUrl) return false;
+		if (endpoint.hostHeader !== undefined) {
+			if (
+				typeof endpoint.hostHeader !== 'string' ||
+				!endpoint.hostHeader.trim() ||
+				/[\s/?#\\\u0000-\u001f\u007f]/.test(endpoint.hostHeader)
+			) {
+				return false;
+			}
+		}
+		try {
+			const parsed = new URL(endpoint.wsUrl);
+			if (parsed.username || parsed.password || parsed.hash) return false;
+			if (parsed.pathname !== PAIRED_CONNECT_WS_PATH) return false;
+			if (parsed.protocol === 'ws:') {
+				if (parsed.hostname !== '127.0.0.1') return false;
+				const port = Number(parsed.port);
+				return Number.isInteger(port) && port > 0 && port <= 65535;
+			}
+			if (parsed.protocol === 'wss:') {
+				if (!parsed.hostname) return false;
+				if (parsed.port) {
+					const port = Number(parsed.port);
+					if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+				}
+				return true;
+			}
+			return false;
+		} catch {
+			return false;
+		}
+	}
 	return (
 		Number.isInteger(endpoint.port) &&
 		endpoint.port > 0 &&

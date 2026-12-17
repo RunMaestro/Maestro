@@ -151,9 +151,8 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 	}
 
 	route(key: string): string {
-		return [...createHash('sha256').update(key).digest().subarray(0, 2)]
-			.map((n) => n.toString(2).padStart(8, '0'))
-			.join('');
+		const prefixHex = createHash('sha256').update(key).digest('hex').slice(0, 4);
+		return parseInt(prefixHex, 16).toString(2).padStart(16, '0');
 	}
 
 	bucketOf(key: string): number {
@@ -202,12 +201,11 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 			return row;
 		}
 		let root = this.bucketHash(db, checkpoint, bucketNum);
+		const selectTreeHash = db.prepare('SELECT hash FROM tree WHERE prefix=?');
 		for (let depth = 15; depth >= 0; depth--) {
 			const bit = route[depth];
 			const sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
+			const other = selectTreeHash.get(sibling) as { hash: string } | undefined;
 			const hash = other?.hash ?? this.empty[depth + 1];
 			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
 		}
@@ -222,22 +220,23 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 	updateTree(db: Database.Database, checkpoint: MerkleCheckpoint, key: string): string {
 		const route = this.route(key);
 		let root = this.bucketHash(db, checkpoint, parseInt(route, 2));
+		const deleteTreeNode = db.prepare('DELETE FROM tree WHERE prefix=?');
+		const upsertTreeNode = db.prepare(
+			'INSERT INTO tree VALUES (?,?) ON CONFLICT(prefix) DO UPDATE SET hash=excluded.hash'
+		);
+		const selectTreeHash = db.prepare('SELECT hash FROM tree WHERE prefix=?');
 		const writeNode = (prefix: string, hash: string, depth: number) => {
 			if (hash === this.empty[depth]) {
-				db.prepare('DELETE FROM tree WHERE prefix=?').run(prefix);
+				deleteTreeNode.run(prefix);
 			} else {
-				db.prepare(
-					'INSERT INTO tree VALUES (?,?) ON CONFLICT(prefix) DO UPDATE SET hash=excluded.hash'
-				).run(prefix, hash);
+				upsertTreeNode.run(prefix, hash);
 			}
 		};
 		writeNode(route, root, 16);
 		for (let depth = 15; depth >= 0; depth--) {
 			const bit = route[depth];
 			const sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
+			const other = selectTreeHash.get(sibling) as { hash: string } | undefined;
 			const hash = other?.hash ?? this.empty[depth + 1];
 			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
 			writeNode(route.slice(0, depth), root, depth);
@@ -311,6 +310,7 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 			// SQLite releases this kernel lock when a worker dies; it carries no authority.
 			fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
 			lock = new Database(this.lockFile, { timeout: 5000 });
+			lock.pragma('cache_size = -1024');
 			lock.exec('BEGIN EXCLUSIVE');
 
 			const { anchor, context, validateCheckpoint } = this.resolveAnchor({
@@ -352,6 +352,7 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 			if (db.pragma('page_size', { simple: true }) !== 4096) {
 				throw this.createError('integrity', `${this.label} database page size unsupported`);
 			}
+			db.pragma('cache_size = -1024');
 			db.pragma('journal_mode = WAL');
 			db.pragma('synchronous = FULL');
 			db.pragma(`max_page_count = ${this.pages}`);

@@ -126,12 +126,13 @@ describe('federation IPC handlers', () => {
 		});
 	});
 
-	it('registers the nineteen federation channels', () => {
+	it('registers all federation channels', () => {
 		expect([...handlers.keys()].sort()).toEqual([
 			'federation:act',
 			'federation:autoRun',
 			'federation:autoStatus',
 			'federation:comeHome',
+			'federation:createAgent',
 			'federation:historyDelete',
 			'federation:historyGraph',
 			'federation:historyOffset',
@@ -140,14 +141,29 @@ describe('federation IPC handlers', () => {
 			'federation:hostStatus',
 			'federation:lastComeHomeReport',
 			'federation:lift',
+			'federation:linkStation',
+			'federation:listModels',
+			'federation:listPairedStations',
+			'federation:listProviders',
+			'federation:migrateStations',
+			'federation:pairCancel',
+			'federation:pairImport',
+			'federation:pairRequest',
+			'federation:pairStart',
+			'federation:pairStatus',
+			'federation:pairStop',
+			'federation:pairSubmit',
 			'federation:peers',
 			'federation:reconnect',
+			'federation:removePairedStation',
 			'federation:setupHost',
 			'federation:snapshot',
+			'federation:stations',
 			'federation:status',
 			'federation:stopHost',
 			'federation:transcript',
 			'federation:unlift',
+			'federation:unlinkStation',
 		]);
 	});
 

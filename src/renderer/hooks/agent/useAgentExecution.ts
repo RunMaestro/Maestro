@@ -783,6 +783,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// It also made the same playbook run at a different effort depending on
 							// whether it was launched from the app or maestro-cli, which passed it.
 							sessionCustomEffort: options?.effortOverride ?? session.customEffort,
+							sessionCyberAccessProgram: session.cyberAccessProgram,
 							sessionCustomContextWindow: session.customContextWindow,
 							// Forward the agent's Claude token source (TUI / Dynamic / API). The
 							// spawn handler reads the persisted record first; this is the

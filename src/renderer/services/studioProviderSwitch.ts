@@ -14,7 +14,7 @@
 import type { AgentConfig, AITab, Session, ToolType } from '../types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -498,12 +498,7 @@ export async function createQuickConversation({
 			(stubTab.showThinking ?? 'off') === 'off' &&
 			settings.defaultShowThinking !== 'off'
 		) {
-			updateSessionWith(reusable.id, (s) => ({
-				...s,
-				aiTabs: s.aiTabs.map((t) =>
-					t.id === stubTab.id ? { ...t, showThinking: settings.defaultShowThinking } : t
-				),
-			}));
+			updateAiTab(reusable.id, stubTab.id, { showThinking: settings.defaultShowThinking });
 		}
 		useGroupChatStore.getState().setActiveGroupChatId(null);
 		sessionStore.setActiveSessionId(reusable.id);

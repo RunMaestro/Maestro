@@ -44,6 +44,8 @@ import path from 'path';
 import { existsSync } from 'fs';
 import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
+import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
+import { getLiveModeController } from './live-mode';
 import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
@@ -76,7 +78,12 @@ import {
 	isContentHashedAsset,
 	mayCacheAssetResponse,
 } from './asset-cache-policy';
-import { registerAssetCompression } from './asset-compression';
+import {
+	clearSharedCompressedCache,
+	registerAssetCompression,
+	registerResponseCompression,
+} from './asset-compression';
+import { clearStaticRouteCaches } from './routes/staticRoutes';
 import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
@@ -91,6 +98,7 @@ import { isAllowedRequestOrigin } from './originPolicy';
 // Import shared types from canonical location
 import type {
 	Theme,
+	SessionData,
 	LiveSessionInfo,
 	RateLimitConfig,
 	AITabData,
@@ -132,6 +140,8 @@ export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
 	private litePairing = new HostPairingWindow();
+	private startedCloudflareTunnel = false;
+	private pendingTunnelStart: Promise<unknown> | null = null;
 	private getPairingParent: () => BrowserWindow | null = () => null;
 	private buildLitePairingOptions(status: { hostName: string; appVersion: string }) {
 		const isDev = !app.isPackaged;
@@ -146,6 +156,56 @@ export class WebServer {
 			endpoints: () => {
 				const tunnel = tunnelManager.getStatus();
 				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+			tunnelStatus: async (refresh = false) => {
+				if (refresh) clearCloudflaredCache();
+				const installed = await isCloudflaredInstalled();
+				const tunnel = tunnelManager.getStatus();
+				return {
+					installed,
+					running: tunnel.isRunning && !!tunnel.url,
+					...(tunnel.url ? { url: tunnel.url } : {}),
+					...(tunnel.error ? { error: tunnel.error } : {}),
+				};
+			},
+			startTunnel: async () => {
+				const existing = tunnelManager.getStatus();
+				if (existing.isRunning && existing.url) return existing.url;
+				const liveMode = getLiveModeController();
+				if (liveMode?.getStatus().live) {
+					const result = await liveMode.startRemoteControl();
+					if (!result.success) {
+						throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+					}
+					const current = tunnelManager.getStatus();
+					if (!current.isRunning || !current.url) {
+						throw new Error('Cloudflare tunnel started without a public URL.');
+					}
+					return current.url;
+				}
+				if (!this.isRunning) {
+					throw new Error('Existing Maestro server is not running.');
+				}
+				// Claim ownership before awaiting start so stop() cleans up even if shutdown
+				// races startup or tunnelManager enters supervised restart after an initial failure.
+				this.startedCloudflareTunnel = true;
+				const startPromise = tunnelManager.start(this.port);
+				this.pendingTunnelStart = startPromise;
+				try {
+					const result = await startPromise;
+					if (!this.isRunning) {
+						await tunnelManager.stop().catch(() => undefined);
+						throw new Error('Server stopped before Cloudflare tunnel became ready.');
+					}
+					if (!result.success || !result.url) {
+						throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+					}
+					return result.url;
+				} finally {
+					if (this.pendingTunnelStart === startPromise) {
+						this.pendingTunnelStart = null;
+					}
+				}
 			},
 		};
 	}
@@ -212,6 +272,14 @@ export class WebServer {
 
 	/** Releases the Web Login revocation watcher installed in start(). */
 	private unsubscribeWebUsers: (() => void) | null = null;
+
+	// Fast revision tracking for `/api/sessions` conditional ETag short-circuiting.
+	private liveStateRevision = 0;
+	private sessionsRevisionProvider: (() => string | null) | null = null;
+	private sessionsSnapshotProvider:
+		| (() => { sessions: SessionData[]; revision: string | null })
+		| null = null;
+	private sessionsRevisionCleanup: (() => void) | null = null;
 
 	// Route instances
 	private apiRoutes: ApiRoutes;
@@ -337,6 +405,7 @@ export class WebServer {
 	 * Mark a session as live (visible in web interface)
 	 */
 	setSessionLive(sessionId: string, agentSessionId?: string): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setSessionLive(sessionId, agentSessionId);
 	}
 
@@ -344,6 +413,7 @@ export class WebServer {
 	 * Mark a session as offline (no longer visible in web interface)
 	 */
 	setSessionOffline(sessionId: string): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setSessionOffline(sessionId);
 	}
 
@@ -402,6 +472,18 @@ export class WebServer {
 	/** Bulk-register any subset of WebServer callbacks. */
 	registerCallbacks(partial: Partial<WebServerCallbacks>): void {
 		this.callbackRegistry.registerCallbacks(partial);
+	}
+
+	/** Register a fast revision provider for `/api/sessions` ETag 304 short-circuiting. */
+	setSessionsRevisionProvider(
+		provider: (() => string | null) | null,
+		cleanup?: () => void,
+		snapshotProvider?: (() => { sessions: SessionData[]; revision: string | null }) | null
+	): void {
+		this.sessionsRevisionCleanup?.();
+		this.sessionsRevisionProvider = provider;
+		this.sessionsSnapshotProvider = snapshotProvider ?? null;
+		this.sessionsRevisionCleanup = cleanup ?? null;
 	}
 
 	/** Explicit renderer action, sharing native admission with manager answers. */
@@ -585,6 +667,11 @@ export class WebServer {
 		// (which closes with its own code). See auth/web-login-hook.ts.
 		this.server.addHook('preHandler', webLoginPreHandler(this.securityToken));
 
+		// Enable dynamic Brotli/Gzip compression for GET 200 HTML/JSON responses
+		// (`/desktop/`, `/api/*`, etc.) while excluding `/auth/*` and error responses
+		// and skipping already-compressed static assets.
+		registerResponseCompression(this.server);
+
 		// Enable WebSocket support with per-message deflate for large bridge JSON payloads.
 		// Disable context takeover to prevent cross-message context leakage and bound per-socket zlib memory.
 		await this.server.register(websocket, {
@@ -745,6 +832,27 @@ export class WebServer {
 				this.callbackRegistry.call('getHistory', projectPath, sessionId),
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
+			getSessionsRevision: () => {
+				const base = this.sessionsRevisionProvider?.();
+				if (!base) return null;
+				return `${base}-l${this.liveStateRevision}`;
+			},
+			getSessionsWithRevision: () => {
+				if (this.sessionsSnapshotProvider) {
+					const snapshot = this.sessionsSnapshotProvider();
+					return {
+						sessions: snapshot.sessions,
+						revision: snapshot.revision ? `${snapshot.revision}-l${this.liveStateRevision}` : null,
+					};
+				}
+				// Without a paired snapshot provider, return revision: null so apiRoutes
+				// hashes the actual returned body instead of tagging a potentially-changed
+				// body with a pre-read revision.
+				return {
+					sessions: this.callbackRegistry.call('getSessions'),
+					revision: null,
+				};
+			},
 		});
 		this.apiRoutes.registerRoutes(this.server);
 
@@ -1079,6 +1187,7 @@ export class WebServer {
 			cliActivity?: CliActivity;
 		}
 	): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionStateChange(sessionId, state, additionalData);
 	}
 
@@ -1091,14 +1200,17 @@ export class WebServer {
 	}
 
 	broadcastSessionAdded(session: SessionBroadcastData): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionAdded(session);
 	}
 
 	broadcastSessionRemoved(sessionId: string): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastSessionRemoved(sessionId);
 	}
 
 	broadcastActiveSessionChange(sessionId: string): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastActiveSessionChange(sessionId);
 	}
 
@@ -1112,6 +1224,7 @@ export class WebServer {
 		activeTabId: string,
 		activeTabChanged = false
 	): void {
+		this.liveStateRevision++;
 		this.broadcastService.broadcastTabsChange(sessionId, aiTabs, activeTabId, activeTabChanged);
 	}
 
@@ -1150,6 +1263,7 @@ export class WebServer {
 	}
 
 	broadcastAutoRunState(sessionId: string, state: AutoRunState | null): void {
+		this.liveStateRevision++;
 		this.liveSessionManager.setAutoRunState(sessionId, state);
 	}
 
@@ -1370,16 +1484,40 @@ export class WebServer {
 	}
 
 	async stop(): Promise<void> {
+		const wasRunning = this.isRunning;
+		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
+		this.isRunning = false;
 		await this.litePairing.close();
+		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
+			const pending = this.pendingTunnelStart;
+			this.pendingTunnelStart = null;
+			this.startedCloudflareTunnel = false;
+			if (pending) {
+				await pending.catch(() => undefined);
+			}
+			await tunnelManager.stop().catch((err: unknown) => {
+				logger.warn(
+					`Failed to stop Cloudflare tunnel on server shutdown: ${err instanceof Error ? err.message : String(err)}`,
+					LOG_CONTEXT
+				);
+			});
+		}
 		this.addressWatcher?.stop();
 		this.addressWatcher = null;
 		this.unsubscribeWebUsers?.();
 		this.unsubscribeWebUsers = null;
-		if (!this.isRunning) {
+		this.sessionsRevisionCleanup?.();
+		this.sessionsRevisionCleanup = null;
+		this.sessionsRevisionProvider = null;
+		this.sessionsSnapshotProvider = null;
+		clearSharedCompressedCache();
+		clearStaticRouteCaches();
+		if (!wasRunning) {
 			return;
 		}
 
 		// Clear all session state (handles live sessions and autorun states)
+		this.liveStateRevision++;
 		this.liveSessionManager.clearAll();
 
 		// Release connected clients first so getWebClientCount() reaches 0 and
@@ -1412,6 +1550,12 @@ export class WebServer {
 		} catch (error) {
 			void captureException(error);
 			logger.error('Failed to stop server', LOG_CONTEXT, error);
+		} finally {
+			// Clear again after Fastify drains connections and bump cache generations
+			// so any request accepted between stop() entry and server.close() cannot
+			// leave behind or repopulate cached buffers.
+			clearSharedCompressedCache();
+			clearStaticRouteCaches();
 		}
 	}
 

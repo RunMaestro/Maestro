@@ -99,6 +99,28 @@ describe('OS-protected paired device persistence', () => {
 		await restarted.forget(lan);
 		expect(await new DeviceCredentials(directory).get('aster-id', lan)).toBeUndefined();
 	});
+	it('isolates lite and federation credentials for the same host and origin', async () => {
+		const store = new DeviceCredentials(directory);
+		await store.save('aster-id', origin, first, undefined, 'lite');
+		expect(await store.get('aster-id', origin, undefined, 'lite')).toBe(first);
+		expect(await store.get('aster-id', origin, undefined, 'federation')).toBeUndefined();
+
+		await store.save('aster-id', origin, second, undefined, 'federation');
+		const restarted = new DeviceCredentials(directory);
+		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBe(first);
+		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBe(second);
+
+		// Omitted purpose in forget() defaults to 'lite' and preserves the federation credential.
+		await restarted.forget(origin);
+		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBeUndefined();
+		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBe(second);
+
+		// Re-save lite, then forget federation explicitly -> preserves lite credential.
+		await restarted.save('aster-id', origin, first, undefined, 'lite');
+		await restarted.forget(origin, undefined, 'federation');
+		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBeUndefined();
+		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBe(first);
+	});
 });
 describe('host paired device persistence', () => {
 	it('revokes live access immediately while waiting for another pairing write', async () => {

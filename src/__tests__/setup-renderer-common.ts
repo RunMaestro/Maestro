@@ -1,4 +1,5 @@
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
+import { resetImeCompositionTracking } from '../renderer/utils/ime';
 import { CALLER_AUTORUN_ID_ENV_VAR } from '../shared/agentDelegation';
 import { toLoggableData } from '../shared/serializeError';
 
@@ -106,3 +107,9 @@ vi.mock('../renderer/utils/shortcutFormatter', () => ({
 	),
 	isMacOS: vi.fn(() => false),
 }));
+
+// The IME tracker keeps the last composition at module scope. A composition one
+// test simulates must not turn the next test's keyCode-229 key into IME input.
+afterEach(() => {
+	resetImeCompositionTracking();
+});

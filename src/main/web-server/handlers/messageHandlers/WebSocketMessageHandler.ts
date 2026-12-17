@@ -5,12 +5,11 @@
  * incoming WebSocket frames route without an 800-line switch statement.
  */
 
-import { app } from 'electron';
 import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
 import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
-import { getCommitHash } from '../../../utils/build-info';
+import { getAppDiagnostics } from '../../../utils/app-diagnostics';
 import {
 	handleBridgeInvoke as dispatchBridgeInvoke,
 	handleBridgeSend as dispatchBridgeSend,
@@ -114,9 +113,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 		ctx.send(client, {
 			type: 'app_info',
 			requestId: message.requestId,
-			version: app.getVersion(),
-			commitHash: getCommitHash(),
-			platform: process.platform,
+			...getAppDiagnostics(),
 		});
 	},
 	host_capabilities: (ctx, client, message) => {

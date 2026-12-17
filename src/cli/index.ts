@@ -50,6 +50,7 @@ import type * as CoreChunk from './commands/chunks/core';
 import type * as PeerChunk from './commands/chunks/peer';
 import type * as ExtraChunk from './commands/chunks/extra';
 import type * as CueChunk from './commands/chunks/cue';
+import type * as CrewChunk from './commands/chunks/crew';
 import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
@@ -63,6 +64,7 @@ type ChunkMap = {
 	peer: typeof PeerChunk;
 	extra: typeof ExtraChunk;
 	cue: typeof CueChunk;
+	crew: typeof CrewChunk;
 	host: typeof HostChunk;
 	dataview: typeof DataviewChunk;
 	pianola: typeof PianolaChunk;
@@ -78,6 +80,7 @@ const chunkLoaders: { [C in keyof ChunkMap]: () => Promise<ChunkMap[C]> } = {
 	peer: () => import('./commands/chunks/peer'),
 	extra: () => import('./commands/chunks/extra'),
 	cue: () => import('./commands/chunks/cue'),
+	crew: () => import('./commands/chunks/crew'),
 	host: () => import('./commands/chunks/host'),
 	dataview: () => import('./commands/chunks/dataview'),
 	pianola: () => import('./commands/chunks/pianola'),
@@ -189,6 +192,7 @@ const cueTrigger = lazyFn('cue', 'cueTrigger');
 const cueList = lazyFn('cue', 'cueList');
 const cueStatus = lazyFn('cue', 'cueStatus');
 const cueCtrlCmd = lazyNs('cue', 'cueCtrlCmd');
+const cueSuspendCmd = lazyNs('cue', 'cueSuspendCmd');
 const marketplaceCmd = lazyNs('extra', 'marketplaceCmd');
 const cueSchedule = lazyFn('cue', 'cueSchedule');
 const cueModel = lazyFn('cue', 'cueModel');
@@ -258,12 +262,14 @@ const movementCmd = lazyNs('extra', 'movementCmd');
 const supportPackage = lazyFn('extra', 'supportPackage');
 const feedbackCmd = lazyNs('extra', 'feedbackCmd');
 const statsCmd = lazyNs('extra', 'statsCmd');
+const leaderboardCmd = lazyNs('extra', 'leaderboardCmd');
 const renameAgent = lazyFn('extra', 'renameAgent');
 const renameGroup = lazyFn('extra', 'renameGroup');
 const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
+const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
@@ -1081,10 +1087,11 @@ registerGroup(
 		],
 		'stop <chat>': ["Stop a group chat's moderator and participants", groupChatCmd.groupChatStop],
 		'workflow <chat>': [
-			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it",
+			"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner",
 			{
 				'--approve': 'Approve the plan waiting for approval (sends the moderator "go")',
 				'--cancel': 'Cancel the workflow that is running or waiting for approval',
+				'--dismiss': "Dismiss a finished (complete or failed) run's banner in the chat",
 			},
 			groupChatCmd.groupChatWorkflow,
 		],
@@ -1639,6 +1646,36 @@ registerSubcommands(
 			'Turn a Cue subscription off without deleting it',
 			{ '-a, --agent <id>': 'Disambiguate a name several agents share' },
 			cueCtrlCmd.cueDisable,
+		],
+		// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
+		// buttons. Writes the agents' cue.yaml directly, so it works with the app closed.
+		pipelines: [
+			'List Cue pipelines with their owning agent, group, and suspended state',
+			{
+				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
+				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+			},
+			cueSuspendCmd.cuePipelines,
+		],
+		'suspend [pipelines...]': [
+			'Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Suspend every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Suspend every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueSuspend,
+		],
+		'resume [pipelines...]': [
+			'Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns',
+			{
+				'-a, --agent <id-or-name>': 'Resume every pipeline this agent owns',
+				'-g, --group <id-or-name>':
+					'Resume every pipeline owned by an agent in this Left Bar group',
+				'--dry-run': 'Show which pipelines would change without writing anything',
+			},
+			cueSuspendCmd.cueResume,
 		],
 		activity: [
 			'Show recent Cue runs, newest first',
@@ -2412,6 +2449,14 @@ registerSubcommands(
 registerSubcommands(
 	federation,
 	{
+		paired: [
+			'List paired zero-SSH Federation stations with transport and enabled status',
+			(options) => fedCmd.federationPaired(options),
+		],
+		'unpair <station-id>': [
+			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
+			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{
@@ -2432,6 +2477,17 @@ registerSubcommands(
 			'Force the desktop to reconnect to a peer and reload its agent list',
 			(peer: string, options) => fedCmd.federationReconnect(peer, options),
 		],
+		'providers <peer>': [
+			'List AI providers detected on a connected Federation peer or station',
+			(peer: string, options) => fedCmd.federationProviders(peer, options),
+		],
+		'models <peer> <provider>': [
+			'List available models for a provider on a connected Federation peer or station',
+			{
+				'--refresh': 'Bypass the remote provider model cache',
+			},
+			(peer: string, provider: string, options) => fedCmd.federationModels(peer, provider, options),
+		],
 		conflicts: [
 			"List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)",
 			(options) => fedCmd.federationConflicts(options),
@@ -2443,6 +2499,48 @@ registerSubcommands(
 				'--value <text>': 'A merged text to use instead (free-text fields only)',
 			},
 			(agent: string, field: string, options) => fedCmd.federationResolve(agent, field, options),
+		],
+	},
+	{ json: true }
+);
+
+registerGroup(
+	federation,
+	'pair',
+	'Discover and pair zero-SSH Federation stations',
+	{
+		status: [
+			'Show current zero-SSH discovery and pairing status',
+			(options) => fedCmd.federationPairStatus(options),
+		],
+		start: [
+			'Start discovering remote Maestro hosts for zero-SSH pairing',
+			{
+				'--no-tailscale': 'Disable Tailscale discovery',
+				'--lan': 'Enable LAN (mDNS) discovery',
+			},
+			(options) => fedCmd.federationPairStart(options),
+		],
+		stop: ['Stop zero-SSH discovery', (options) => fedCmd.federationPairStop(options)],
+		'import <invitation>': [
+			'Import a host invitation URL or string for zero-SSH pairing',
+			(invitation: string, options) => fedCmd.federationPairImport(invitation, options),
+		],
+		'request <key>': [
+			'Request pairing with a discovered candidate key',
+			{
+				'!--generation <n>': 'Discovery generation number from pair status',
+				'!--name <name>': 'Display name for the paired station',
+			},
+			(key: string, options) => fedCmd.federationPairRequest(key, options),
+		],
+		'submit <pin>': [
+			'Submit the pairing PIN displayed on the remote Maestro host',
+			(pin: string, options) => fedCmd.federationPairSubmit(pin, options),
+		],
+		cancel: [
+			'Cancel an in-progress zero-SSH pairing handshake',
+			(options) => fedCmd.federationPairCancel(options),
 		],
 	},
 	{ json: true }
@@ -2513,6 +2611,8 @@ registerSubcommands(
 				'+--env <KEY=VALUE>': 'Environment variable (repeatable)',
 				'--model <model>': 'Model override (e.g., sonnet, opus)',
 				'--effort <level>': 'Effort/reasoning level override',
+				'--cyber-access-program <program>':
+					'Codex Cyber Access Program every turn requests: default (follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
 				'--context-window <size>': 'Context window size in tokens',
 				'--provider-path <path>': 'Custom provider path',
 				'--codex-transport <transport>':
@@ -2522,6 +2622,8 @@ registerSubcommands(
 				'--ssh-remote <id-or-name>': 'SSH remote (ID or name) for remote execution',
 				'--ssh-cwd <path>':
 					'Working directory on the SSH remote (the agent runs there; defaults to --cwd)',
+				'--station <peer-or-station-id>':
+					'Create the agent on a federated station or peer (peer name, peer ID, or paired station ID)',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)',
 				'--auto-run-folder <path>':
@@ -2643,6 +2745,8 @@ registerSubcommands(
 				'--clear-env': 'Clear all per-agent environment variables',
 				'--model <model>': 'Model override (e.g. sonnet, opus; empty string clears)',
 				'--effort <level>': 'Effort/reasoning level override (empty string clears)',
+				'--cyber-access-program <program>':
+					'Codex Cyber Access Program every turn requests: default (clears; follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
 				'--context-window <size>': 'Context window size in tokens (0 or "none" clears)',
 				'--token-source <mode>':
 					'Claude token source: api | tui | dynamic (Claude Code agents only)',
@@ -2731,6 +2835,22 @@ registerGroup(
 		'tunnel <state>': [
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
 			(state, options) => liveCmd.liveTunnel(state, options),
+		],
+		'tunnel-config': [
+			'Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.',
+			{
+				'--hostname <host>': 'Public hostname routed to the tunnel (e.g. maestro.example.com)',
+				'--token <token>':
+					'Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file)',
+				'--token-file <path>': 'Read the tunnel token from a file',
+				'--name <tunnel>': 'Name or UUID of a tunnel made with `cloudflared tunnel create`',
+				'--clear': 'Forget the named tunnel and go back to quick tunnels',
+			},
+			(options) => liveCmd.liveTunnelConfig(options),
+		],
+		'stable-link [action]': [
+			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
+			(action, options) => liveCmd.liveStableLink(action, options),
 		],
 	},
 	{ json: true }
@@ -3082,7 +3202,7 @@ registerGroup(
 			displayCmd.displayZoom,
 		],
 		'preset [name]': [
-			'Get the active typography preset, or reset every font and size to one (default | hacker)',
+			'Get the active typography preset, or reset every font and size to one (default | hacker | maesbro)',
 			displayCmd.displayPreset,
 		],
 		'heading [level]': [
@@ -3935,13 +4055,13 @@ registerSubcommands(
 // Maestro Crew commands - live FlashMob stage, UML diagrams, audited persona
 // dossiers, 5-horizon spotlights, banter, and One-Click Setup. Hidden and
 // refused while `encoreFeatures.crew` is off.
-registerCrewCommands(program, encoreFlags);
+registerCrewCommands(program, encoreFlags, () => loadChunk('crew'));
 
 // SQLite commands - read a database the way the file preview's SQLite viewer shows it
 registerGroup(
 	program,
 	'sqlite',
-	'SQLite: inspect a database the way the file preview shows it (read-only)',
+	'SQLite: inspect, query, and (with --enable-editing) change a database the way the file preview does',
 	{
 		'info <path>': [
 			"Show a SQLite database's page size and count, free pages, encoding, journal mode, user_version, and application_id, and optionally check its integrity",
@@ -4150,7 +4270,7 @@ registerSubcommands(
 		),
 		'tab [target]': qcState(
 			'tab',
-			"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
+			"Where the next message goes: a tab id (from status), new, auto, daily (today's Quick Chat YYYY-MM-DD tab), or yesterday (yesterday's, if it still exists); the chat stays there (no target prints it)"
 		),
 		'thinking [mode]': qcState(
 			'thinking',
@@ -4434,6 +4554,23 @@ registerSubcommands(program, {
 		undefined,
 		statsCmd.statsLifetime,
 		{ json: 'Output the full lifetime usage object as JSON' },
+	],
+	// Not gated: About Maestro's standing strip, which this reads, is not.
+	'leaderboard-standing': [
+		"Show your leaderboard standing (About's standing strip): your rank, and the conductors directly ahead and behind with the time between you",
+		undefined,
+		leaderboardCmd.leaderboardStanding,
+		{ json: 'Output the standing object as JSON' },
+	],
+	// Not gated: About Maestro's "Share Your Card", which this mirrors, is not.
+	'achievement-card': [
+		"Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows",
+		{
+			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
+			'--copy': 'Put the card on the clipboard',
+		},
+		achievementCard,
+		{ json: 'Output the result as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",

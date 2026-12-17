@@ -10,7 +10,7 @@ import {
 	isContentHashedAsset,
 	mayCacheAssetResponse,
 } from '../asset-cache-policy';
-import { registerAssetCompression } from '../asset-compression';
+import { registerAssetCompression, registerResponseCompression } from '../asset-compression';
 
 /** Use private immutable caching on admission-gated mounts so shared edge proxies never cache gated assets. */
 const PRIVATE_IMMUTABLE_ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
@@ -66,10 +66,15 @@ export function registerLiteConnectionRoutes(
 	const wsAdmission = (request: FastifyRequest) => {
 		const resolved = resolveAdmission(request);
 		return resolved.status === 'admitted' && resolved.device
-			? { status: 'admitted' as const, user: toActingUser(resolved.device) }
+			? {
+					status: 'admitted' as const,
+					user: toActingUser(resolved.device),
+					federationAuthorized: resolved.device.purpose === 'federation',
+				}
 			: resolved.status;
 	};
 	server.register(async (scope) => {
+		registerResponseCompression(scope);
 		scope.addHook('onRequest', async (request, reply) => {
 			reply.header('cache-control', 'no-store');
 			const resolved = resolveAdmission(request);

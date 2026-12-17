@@ -35,6 +35,7 @@ import {
 	makeLedgerSnapshot,
 	makeLedgerStat,
 	makeLedgerTeam,
+	makeLocalPersonaRun,
 	makeWaveEvent as makeSharedWaveEvent,
 } from '../../helpers/crewFixtures';
 
@@ -1075,6 +1076,74 @@ describe('analytics-engine.ts (CP-08-02)', () => {
 			expect(byId.shield_wall.currentValue).toBe(30);
 			expect(byId.bloat_slayer.currentValue).toBe(15_000);
 			expect(byId.personal_best_yield.winningCanonicalId).toBe('ledger:stat:18');
+		});
+
+		it('earns Clean Sweep and Personal Best from cached FlashMob runs when no ledger is connected', () => {
+			const localRuns = [
+				...Array.from({ length: 10 }, (_, i) =>
+					makeLocalPersonaRun({
+						localRunId: `tierB:wave:ws-1:board:s-${i}:edgelord`,
+						personaId: 'edgelord',
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						sliceId: `s-${i}`,
+						verifiedValueVv: i === 4 ? 12 : 6,
+						createdAtMs: NOW_MS - (20 - i) * 1_000,
+					})
+				),
+				// Another persona, a Go Fast run, and a Tier C row never count for edgelord.
+				makeLocalPersonaRun({
+					localRunId: 'other',
+					personaId: 'neckbeard',
+					createdAtMs: NOW_MS - 500,
+				}),
+				makeLocalPersonaRun({
+					localRunId: 'fast',
+					personaId: 'edgelord',
+					sliceId: 'fast',
+					workflowMode: 'fast',
+					verifiedValueVv: 50,
+					createdAtMs: NOW_MS - 400,
+				}),
+				makeLocalPersonaRun({
+					localRunId: 'tier-c',
+					personaId: 'edgelord',
+					sliceId: 'tier-c',
+					sourceTier: 'C',
+					gatePassed: false,
+					createdAtMs: NOW_MS - 300,
+				}),
+			];
+			const tc = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				ledger: null,
+				localRuns,
+				allWorkspaces: true,
+				nowMs: NOW_MS,
+			});
+			// Cache, vector, and scope-cut trophies need ledger-only evidence, so they are not listed.
+			expect(tc.trophies.map((t) => t.trophyId)).toEqual([
+				'clean_sweep_streak',
+				'personal_best_yield',
+			]);
+			expect(tc).toMatchObject({ totalCount: 2, unlockedCount: 2 });
+			const byId = Object.fromEntries(tc.trophies.map((t) => [t.trophyId, t]));
+			expect(byId.clean_sweep_streak.currentValue).toBe(10);
+			expect(byId.clean_sweep_streak.projectNames).toEqual(['Repo']);
+			expect(byId.personal_best_yield.winningCanonicalId).toBe(
+				'local:tierB:wave:ws-1:board:s-4:edgelord'
+			);
+
+			// One failed gate in the middle breaks the streak.
+			const broken = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				localRuns: localRuns.map((run) =>
+					run.sliceId === 's-5' ? { ...run, gatePassed: false, acceptedBy: null } : run
+				),
+				allWorkspaces: true,
+				nowMs: NOW_MS,
+			});
+			expect(broken.trophies[0]).toMatchObject({ trophyId: 'clean_sweep_streak', unlocked: false });
 		});
 
 		it('breaks streaks on retry churn, excludes Go Fast runs, and blocks cache/yield anti-gaming & regulated enclaves', () => {

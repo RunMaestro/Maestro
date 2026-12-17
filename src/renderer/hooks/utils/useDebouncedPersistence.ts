@@ -42,10 +42,11 @@ import {
 	isEphemeralBrowserTab,
 	sanitizeBrowserTabForPersistence,
 } from '../../utils/browserTabPersistence';
-import { useSessionStore } from '../../stores/sessionStore';
+import { useSessionStore, mapSessionTab } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
+import { withRestingTurnState } from '../../../shared/aiTabTurnState';
 import {
 	compactRemoteSessionPairForWire,
 	trimPersistedLogs,
@@ -164,11 +165,9 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 
 	// Truncate logs and reset runtime state in each tab
 	const truncatedTabs = tabsToProcess.map((tab) => ({
-		...tab,
-		logs: trimPersistedLogs(tab.logs),
 		// Reset runtime-only tab state - processes don't survive app restart
-		state: 'idle' as const,
-		thinkingStartTime: undefined,
+		...withRestingTurnState(tab),
+		logs: trimPersistedLogs(tab.logs),
 		// Keep the paused tab's limit-pause error so it round-trips a restart;
 		// every other tab error is transient and stripped. Gate on the paused tab
 		// id so a stale limit error on a non-paused tab can't revive error UI.
@@ -1268,16 +1267,11 @@ export function useDebouncedPersistence(
 						...existingPeer,
 						...(hydratedTab
 							? {
-									aiTabs: existingPeer.aiTabs.map((tab) =>
-										tab.id === hydratedTab.id
-											? {
-													...tab,
-													logs: hydratedTab.logs,
-													agentSessionId: hydratedTab.agentSessionId,
-													usageStats: hydratedTab.usageStats,
-												}
-											: tab
-									),
+									aiTabs: mapSessionTab(existingPeer.aiTabs, hydratedTab.id, {
+										logs: hydratedTab.logs,
+										agentSessionId: hydratedTab.agentSessionId,
+										usageStats: hydratedTab.usageStats,
+									}),
 								}
 							: {}),
 						...(detail.hydratedCommands

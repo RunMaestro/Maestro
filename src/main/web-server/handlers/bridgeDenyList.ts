@@ -12,6 +12,8 @@ const METHODS: Record<string, string> = {
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
+	// Read-only: what a bug report says about the host (version, commit, OS).
+	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -53,6 +55,12 @@ const METHODS: Record<string, string> = {
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
+	// Remote-safe Federation read, station link/unlink, and hosted-agent controls so a hosted
+	// agent works in a browser as a local or SSH agent does. Pairing, paired-station management,
+	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
+	// windowRequest) stay desktop + CLI only.
+	federation:
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
@@ -67,7 +75,7 @@ const METHODS: Record<string, string> = {
 	images: 'resolve',
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
-	leaderboard: 'get getInstallationId getLongestRuns',
+	leaderboard: 'get getInstallationId getLongestRuns getStanding',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -89,15 +97,15 @@ const METHODS: Record<string, string> = {
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	sessions:
-		'getActiveSessionId getAll getBootstrap getDeferredContent setActiveSessionId setAll setMany',
+		'getActiveSessionId getAll getBootstrap getDeferredContent getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'cancelQuery checkIntegrity close countRows deleteRow disableEditing enableEditing insertRow listObjects open readColumns readObjectStats readRows readSchema readSummary runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
-		'deleteConfig getConfigs getDefaultId getSshConfigHosts saveConfig setDefaultId test',
+		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
 		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
@@ -129,6 +137,8 @@ const EVENTS: Record<string, string> = {
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
+	// The peer mirror's pushes, station link updates, and read-only Federation status events.
+	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
@@ -147,6 +157,9 @@ const EVENTS: Record<string, string> = {
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
+	// The SQLite viewer's Log refreshes when any client or the CLI writes.
+	sqlite: 'statementLogged',
+	'ssh-remote': 'reachability',
 	stats: 'updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',
@@ -196,7 +209,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings)/.test(
+		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);
@@ -264,6 +277,7 @@ export function sanitizeRemoteResult(channel: string, result: unknown): unknown 
 		channel.startsWith('agents:') ||
 		channel.startsWith('sessions:') ||
 		channel === 'context:getStoredSession' ||
+		channel === 'federation:snapshot' ||
 		channel === 'ssh-remote:getConfigs' ||
 		channel === 'settings:get'
 	) {

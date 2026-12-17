@@ -23,6 +23,7 @@
 import { randomUUID } from 'crypto';
 import { WebSocket } from 'ws';
 import { logger } from '../../utils/logger';
+import { isSparseRow, isSparseRowArray } from '../../../shared/sessionPersistenceMerge';
 import { sendBounded } from './socket-send';
 import type { WebLoginPolicyContext } from '../auth/web-login-policy';
 import type { CliAudience } from '../queue-change-broadcast';
@@ -61,6 +62,10 @@ const LOG_CONTEXT = 'BroadcastService';
 // reload it replaced; raise both if that bites.
 const REPLAY_MAX_FRAMES = 2000;
 const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
+/** Bounded replay budget for bridge-mode clients (`?bridgeChunks=1`) so mobile resumes stay fast. */
+export const BRIDGE_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
+/** Hard per-frame safety cap for non-subscribed legacy broadcast frames (256 KiB). */
+export const LEGACY_BROADCAST_MAX_FRAME_BYTES = 256 * 1024;
 // The `cli` frames (`queue_changed`) keep their own, smaller replay, so they never push a
 // browser's frames out of its replay: a client the CLI secret admitted that misses more than this
 // resyncs from scratch, and reads the queues again.
@@ -72,10 +77,11 @@ export const RESUME_GRACE_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * Who a broadcast frame is for. Recorded beside each buffered frame so a
- * resume delivers exactly what the client would have received live: the one
- * predicate, {@link frameReaches}, decides both the live send and the replay,
- * so the two cannot drift. Without it a client subscribed to session A was
- * handed session B's frames on reconnect, tool events included.
+ * resume delivers exactly what the client would have received live: the shared
+ * delivery policy ({@link evaluateFrameDelivery} / {@link frameReaches})
+ * decides both the live send and the replay, so the two cannot drift. Without
+ * it a client subscribed to session A was handed session B's frames on
+ * reconnect, tool events included.
  */
 type BridgeScope =
 	| { kind: 'all' }
@@ -99,6 +105,59 @@ function isBridgeConsumedMessage(message: object): boolean {
 	return typeof type === 'string' && BRIDGE_CONSUMED_TYPES.has(type);
 }
 
+function isBridgeEventMessage(message: object): boolean {
+	return (message as { type?: unknown }).type === 'bridge.event';
+}
+
+/**
+ * Extract a coalescing key for single-session, baseline-free full snapshot
+ * `sessions:lifecycleSync` bridge events so repeated consecutive snapshots for
+ * the same session collapse to the latest entry in `bridgeReplay`.
+ *
+ * Returns `undefined` for sparse deltas or any payload carrying `baselines`:
+ * replacing queued delta A->B with B->C would leave a resuming client at state
+ * A receiving a delta whose baseline is B, causing three-way merge to reject it.
+ */
+function extractLifecycleCoalesceKey(
+	sourceMessage: object,
+	scope: BridgeScope,
+	sparseMessage?: object
+): string | undefined {
+	if (sparseMessage) return undefined;
+	const candidate = sourceMessage as { type?: unknown; channel?: unknown; args?: unknown };
+	if (candidate.type !== 'bridge.event' || candidate.channel !== 'sessions:lifecycleSync') {
+		return undefined;
+	}
+	if (!Array.isArray(candidate.args) || candidate.args.length !== 1) return undefined;
+	const payload = candidate.args[0] as {
+		added?: unknown;
+		removedIds?: unknown;
+		updated?: unknown;
+		baselines?: unknown;
+	} | null;
+	if (!payload || typeof payload !== 'object') return undefined;
+	if (Array.isArray(payload.added) && payload.added.length > 0) return undefined;
+	if (Array.isArray(payload.removedIds) && payload.removedIds.length > 0) return undefined;
+	if (Array.isArray(payload.baselines) && payload.baselines.length > 0) return undefined;
+	if (!Array.isArray(payload.updated) || payload.updated.length !== 1) return undefined;
+	const firstUpdated = payload.updated[0] as Record<string, unknown> | null;
+	if (!firstUpdated || typeof firstUpdated !== 'object' || typeof firstUpdated.id !== 'string') {
+		return undefined;
+	}
+	const sessionId = firstUpdated.id;
+	if (isSparseRow(firstUpdated)) return undefined;
+	for (const value of Object.values(firstUpdated)) {
+		if (isSparseRowArray(value)) return undefined;
+	}
+
+	return `${scope.kind}:sessions:lifecycleSync:${sessionId}`;
+}
+
+function canCoalesceReplayFrame(prev: ReplayFrame, next: ReplayFrame): boolean {
+	if (!next.coalesceKey || prev.coalesceKey !== next.coalesceKey) return false;
+	return prev.sparseData === undefined && next.sparseData === undefined;
+}
+
 interface ReplayFrame {
 	seq: number;
 	data: string;
@@ -110,6 +169,10 @@ interface ReplayFrame {
 	scope: BridgeScope;
 	/** True when `electron-shim.ts` handles this frame type. */
 	bridgeConsumed: boolean;
+	/** True when `message.type === 'bridge.event'` (Electron IPC mirror frame). */
+	isBridgeEvent: boolean;
+	/** Optional coalescing key for consecutive baseline-free full-snapshot `sessions:lifecycleSync` frames. */
+	coalesceKey?: string;
 }
 
 function frameReaches(
@@ -137,6 +200,69 @@ function cliAudienceOf(queueChanges: boolean): CliAudience {
 	return queueChanges ? 'queue-changes' : 'whole-queue';
 }
 
+interface FrameDeliveryTarget {
+	subscribedSessionId?: string;
+	cli?: boolean;
+	cliAuthenticated?: boolean;
+	federationPeer?: boolean;
+	readsQueueChanges?: boolean;
+	bridgeClient?: boolean;
+}
+
+type FrameDeliveryMeta = Pick<ReplayFrame, 'scope' | 'bridgeConsumed' | 'isBridgeEvent' | 'bytes'>;
+
+type FrameDeliveryDecision = 'deliver' | 'skip' | 'skip-oversized-legacy';
+
+/**
+ * Shared frame eligibility policy applied identically during live delivery and
+ * {@link BroadcastService.resumeBridgeClient} replay so reconnects cannot drift
+ * from live filtering (bridge-only routing, scope rules, legacy `bridge.event`
+ * exclusion, and the 256 KiB cap for non-subscribed legacy broadcasts).
+ */
+function evaluateFrameDelivery(
+	target: FrameDeliveryTarget,
+	frame: FrameDeliveryMeta
+): FrameDeliveryDecision {
+	const isPeerOrCli = target.cliAuthenticated === true || target.federationPeer === true;
+	if (target.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
+		return 'skip';
+	}
+	if (
+		!frameReaches(
+			frame.scope,
+			target.subscribedSessionId,
+			isPeerOrCli,
+			target.readsQueueChanges === true
+		)
+	) {
+		return 'skip';
+	}
+	const isLegacyClient = target.bridgeClient !== true && target.cli !== true && !isPeerOrCli;
+	if (isLegacyClient) {
+		// Legacy pre-bridge clients do not consume Electron IPC `bridge.event` frames.
+		if (frame.isBridgeEvent) {
+			return 'skip';
+		}
+		// Hard per-frame safety cap for non-subscribed legacy broadcast frames.
+		// Never drop frames scoped to the client's explicitly subscribed session.
+		const isSubscribedSessionFrame =
+			target.subscribedSessionId !== undefined &&
+			(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+			frame.scope.sessionId === target.subscribedSessionId;
+		if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
+			return 'skip-oversized-legacy';
+		}
+	}
+	return 'deliver';
+}
+
+function shouldDeliverFrameToClient(
+	target: FrameDeliveryTarget,
+	frame: FrameDeliveryMeta
+): boolean {
+	return evaluateFrameDelivery(target, frame) === 'deliver';
+}
+
 /**
  * The most recent frames, bounded by count and bytes, oldest first. `evictedThrough` is the
  * highest seq it let go: a client that last saw a seq below it may have missed a frame it holds.
@@ -152,7 +278,8 @@ class ReplayBuffer {
 
 	constructor(
 		private readonly maxFrames: number,
-		private readonly maxBytes: number
+		private readonly maxBytes: number,
+		private readonly coalesceConsecutive = false
 	) {}
 
 	get length(): number {
@@ -165,6 +292,32 @@ class ReplayBuffer {
 
 	push(frame: ReplayFrame): void {
 		const frameBytes = frame.bytes + (frame.sparseBytes ?? 0);
+		if (this.coalesceConsecutive && this.count > 0 && frame.coalesceKey) {
+			const tailIdx = this.buffer.length - 1;
+			const prev = this.buffer[tailIdx];
+			if (prev && canCoalesceReplayFrame(prev, frame)) {
+				this.bytes -= prev.bytes + (prev.sparseBytes ?? 0);
+				this.buffer[tailIdx] = frame;
+				this.bytes += frameBytes;
+				while (this.count > this.maxFrames || this.bytes > this.maxBytes) {
+					const dropped = this.buffer[this.head];
+					this.buffer[this.head] = undefined;
+					this.head++;
+					this.count--;
+					if (!dropped) break;
+					this.bytes -= dropped.bytes + (dropped.sparseBytes ?? 0);
+					this.evictedThrough = Math.max(this.evictedThrough, dropped.seq);
+				}
+				if (
+					this.head > 0 &&
+					(this.count === 0 || (this.head >= 256 && this.head * 2 >= this.buffer.length))
+				) {
+					this.buffer = this.count === 0 ? [] : this.buffer.slice(this.head);
+					this.head = 0;
+				}
+				return;
+			}
+		}
 		this.buffer.push(frame);
 		this.count++;
 		this.bytes += frameBytes;
@@ -252,7 +405,7 @@ export class BroadcastService {
 	private bridgeSeq = 0;
 	private replay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
 	/** Dedicated replay ring for bridge-mode clients (`?bridgeChunks=1`) so legacy unbatched frames cannot evict bridge events. */
-	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
+	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, BRIDGE_REPLAY_MAX_BYTES, true);
 	private cliReplay = new ReplayBuffer(CLI_REPLAY_MAX_FRAMES, CLI_REPLAY_MAX_BYTES);
 	/** Wall-clock deadline until which replay rings stay warm after the last client disconnects. */
 	private resumeGraceUntil = 0;
@@ -455,6 +608,7 @@ export class BroadcastService {
 			return null;
 		}
 		const seq = ++this.bridgeSeq;
+		const isBridgeEvent = isBridgeEventMessage(message);
 		const sparseData =
 			sparseMessage && activity.sparseActiveOrResumable
 				? JSON.stringify({ ...sparseMessage, seq })
@@ -464,6 +618,13 @@ export class BroadcastService {
 			!sparseData || activity.nonSparseActiveOrResumable || scope.kind === 'cli';
 		const data = needsFullData ? JSON.stringify({ ...message, seq }) : '';
 		const bytes = needsFullData ? Buffer.byteLength(data) : 0;
+		const coalesceKey = isBridgeEvent
+			? extractLifecycleCoalesceKey(
+					needsFullData ? message : (sparseMessage ?? message),
+					scope,
+					sparseData !== undefined ? sparseMessage : undefined
+				)
+			: undefined;
 		const frame: ReplayFrame = {
 			seq,
 			data,
@@ -471,6 +632,8 @@ export class BroadcastService {
 			...(sparseData !== undefined ? { sparseData, sparseBytes } : {}),
 			scope,
 			bridgeConsumed,
+			isBridgeEvent,
+			...(coalesceKey !== undefined ? { coalesceKey } : {}),
 		};
 		if (scope.kind === 'cli') {
 			this.cliReplay.push(frame);
@@ -495,27 +658,31 @@ export class BroadcastService {
 		// This context expires with this synchronous pass; client authorization remains live.
 		const policy: WebLoginPolicyContext = {};
 		let delivered = false;
+		let loggedOversizedLegacyDrop = false;
 		for (const client of clients.values()) {
-			if (client.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
+			if (client.socket.readyState !== WebSocket.OPEN || client.isAuthorized?.(policy) === false) {
 				continue;
 			}
-			if (
-				client.socket.readyState === WebSocket.OPEN &&
-				client.isAuthorized?.(policy) !== false &&
-				frameReaches(
-					frame.scope,
-					client.subscribedSessionId,
-					client.cliAuthenticated === true,
-					client.readsQueueChanges === true
-				)
-			) {
-				const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
-				const payload = useSparse ? frame.sparseData! : frame.data;
-				if (!payload) continue;
-				delivered =
-					sendBounded(client.socket, payload, useSparse ? frame.sparseBytes : frame.bytes) ||
-					delivered;
+			const decision = evaluateFrameDelivery(client, frame);
+			if (decision === 'skip-oversized-legacy') {
+				if (!loggedOversizedLegacyDrop) {
+					loggedOversizedLegacyDrop = true;
+					logger.warn(
+						`Skipped oversized legacy broadcast frame (${frame.bytes} bytes > ${LEGACY_BROADCAST_MAX_FRAME_BYTES} byte cap) for non-subscribed client ${client.id}`,
+						LOG_CONTEXT
+					);
+				}
+				continue;
 			}
+			if (decision !== 'deliver') {
+				continue;
+			}
+			const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
+			const payload = useSparse ? frame.sparseData! : frame.data;
+			if (!payload) continue;
+			delivered =
+				sendBounded(client.socket, payload, useSparse ? frame.sparseBytes : frame.bytes) ||
+				delivered;
 		}
 		return delivered;
 	}
@@ -555,14 +722,17 @@ export class BroadcastService {
 		const primaryReplay = bridgeClient ? this.bridgeReplay : this.replay;
 		if (lastSeq < primaryReplay.evictedThrough) return null;
 		if (cli && lastSeq < this.cliReplay.evictedThrough) return null;
+		const target: FrameDeliveryTarget = {
+			subscribedSessionId,
+			cli,
+			cliAuthenticated: cli,
+			readsQueueChanges: queueChanges,
+			bridgeClient,
+		};
 		const out: string[] = [];
 		let missingFullData = false;
 		const collect = (frame: ReplayFrame) => {
-			if (
-				frame.seq > lastSeq &&
-				(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
-				frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
-			) {
+			if (frame.seq > lastSeq && shouldDeliverFrameToClient(target, frame)) {
 				if (sparseLifecycle && frame.sparseData !== undefined) {
 					out.push(frame.sparseData);
 				} else if (frame.data) {
@@ -619,12 +789,17 @@ export class BroadcastService {
 		);
 	}
 
-	/** How many open clients the CLI secret admitted are in each audience. */
+	/** How many open clients the CLI secret or Federation peer grant admitted are in each audience. */
 	getCliClientCounts(): Record<CliAudience, number> {
 		const counts: Record<CliAudience, number> = { 'queue-changes': 0, 'whole-queue': 0 };
 		if (!this.getWebClients) return counts;
 		for (const client of this.getWebClients().values()) {
-			if (client.socket.readyState !== WebSocket.OPEN || client.cliAuthenticated !== true) continue;
+			if (
+				client.socket.readyState !== WebSocket.OPEN ||
+				(client.cliAuthenticated !== true && client.federationPeer !== true)
+			) {
+				continue;
+			}
 			counts[cliAudienceOf(client.readsQueueChanges === true)] += 1;
 		}
 		return counts;

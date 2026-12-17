@@ -94,6 +94,9 @@ import {
 	BridgeConnection,
 	CommandTimeoutError,
 	ConnectionClosedError,
+	PAIRING_REVOKED_CLOSE_CODE,
+	PairingRevokedError,
+	TransientUpgradeError,
 	UnsupportedCommandError,
 } from './bridge-connection';
 import {
@@ -197,6 +200,10 @@ const TOO_OLD_MESSAGE = 'The running Maestro is too old for this request; update
 
 /** The least time an `import_agent` gets: it carries every transcript the agent has. */
 const IMPORT_TIMEOUT_MS = 60_000;
+/** Default timeout for `create_session` so desktop creation never times out prematurely at 10s. */
+const CREATE_SESSION_TIMEOUT_MS = 60_000;
+/** Standard WebSocket close code 1012 (Service Restart) - always transient and reconnectable. */
+const SERVICE_RESTART_WS_CLOSE_CODE = 1012;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -433,6 +440,9 @@ class WsMaestroClient implements MaestroClient {
 	private readonly mirror: ClientMirror;
 	private readonly bus = createEventBus(LOG_CONTEXT);
 	private readonly turnStates = new Map<string, TurnState>();
+	/** Counts turn ends on this client; `turnEndSeqByKey` holds the count at each tab's last end. */
+	private turnEndSeq = 0;
+	private readonly turnEndSeqByKey = new Map<string, number>();
 	/** Group chats this client has read or heard about: each gets a `gap` when a connection could not resume. */
 	private readonly knownGroupChats = new Set<string>();
 
@@ -526,7 +536,8 @@ class WsMaestroClient implements MaestroClient {
 			return gate ?? ok(this.mirror.listAgents());
 		},
 		get: (agentId: string) => this.agentsGet(agentId),
-		create: (input: AgentCreateInput) => this.agentsCreate(input),
+		create: (input: AgentCreateInput, options?: { timeoutMs?: number }) =>
+			this.agentsCreate(input, options),
 		import: (input: AgentImportInput) => this.agentsImport(input),
 		update: (agentId: string, patch: AgentPatch) => this.agentsUpdate(agentId, patch),
 		rename: (agentId: string, name: string) => this.agentsRename(agentId, name),
@@ -750,6 +761,9 @@ class WsMaestroClient implements MaestroClient {
 		if (error instanceof UnsupportedCommandError) {
 			return this.fail(method, 'unsupported', TOO_OLD_MESSAGE);
 		}
+		if (error instanceof PairingRevokedError) {
+			return this.fail(method, 'pairing-revoked', error.message);
+		}
 		if (error instanceof ConnectionClosedError) {
 			return error.closedByCaller
 				? this.fail(method, 'host-unavailable', 'The client was closed.')
@@ -939,7 +953,42 @@ class WsMaestroClient implements MaestroClient {
 			endpoint = typeof source === 'function' ? await source() : source!;
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
+			if (
+				error instanceof PairingRevokedError ||
+				(error &&
+					typeof error === 'object' &&
+					(error as { code?: unknown }).code === 'pairing-revoked')
+			) {
+				return this.fail(method, 'pairing-revoked', reason);
+			}
 			return this.fail(method, 'host-unavailable', `The host endpoint is not available: ${reason}`);
+		}
+		if (endpoint && endpoint.kind === 'paired') {
+			this.secrets = [endpoint.credential ?? ''];
+			if (!isDialableEndpoint(endpoint)) {
+				return this.fail(
+					method,
+					'invalid',
+					'The paired host endpoint is not valid: expected a valid WebSocket URL and device credential.'
+				);
+			}
+			const kind = endpoint.hostKind === 'headless' ? 'headless' : 'desktop';
+			let hostLabel = endpoint.hostHeader;
+			if (!hostLabel) {
+				try {
+					hostLabel = new URL(endpoint.wsUrl).host;
+				} catch {
+					hostLabel = 'paired-host';
+				}
+			}
+			return ok({
+				endpoint,
+				host: {
+					kind,
+					...(endpoint.version ? { version: endpoint.version } : {}),
+					label: `${kind} ${hostLabel}`,
+				},
+			});
 		}
 		this.secrets = [endpoint?.token ?? '', endpoint?.cliSecret ?? ''];
 		if (!endpoint || !isDialableEndpoint(endpoint)) {
@@ -1064,6 +1113,12 @@ class WsMaestroClient implements MaestroClient {
 			await conn.connect();
 		} catch (error) {
 			abandon();
+			if (error instanceof PairingRevokedError) {
+				return this.fail(method, 'pairing-revoked', error.message);
+			}
+			if (error instanceof TransientUpgradeError) {
+				return this.fail(method, 'host-unavailable', error.message);
+			}
 			const message = error instanceof Error ? error.message : String(error);
 			return this.fail(
 				method,
@@ -1084,6 +1139,13 @@ class WsMaestroClient implements MaestroClient {
 			abandon();
 			if (this.closedByCaller)
 				return this.fail(method, 'host-unavailable', 'The client was closed.');
+			if (connected.code === PAIRING_REVOKED_CLOSE_CODE) {
+				return this.fail(
+					method,
+					'pairing-revoked',
+					connected.reason || 'Paired access was revoked or not authorized for Federation.'
+				);
+			}
 			if (connected.code === WEB_LOGIN_WS_CLOSE_CODE) {
 				return this.fail(
 					method,
@@ -1207,10 +1269,16 @@ class WsMaestroClient implements MaestroClient {
 		// A list held from this socket's frames: the next socket's frames may not change it.
 		this.heldQueues.clear();
 		this.queueGapReads.clear();
+		if (code === PAIRING_REVOKED_CLOSE_CODE) {
+			this.handleRevoked(reason || 'Paired access was revoked by the host.');
+			return;
+		}
 		this.handleDrop(
 			code === WEB_LOGIN_WS_CLOSE_CODE
 				? 'The Maestro desktop closed the connection (login required).'
-				: `The connection to the Maestro desktop closed${code ? ` (code ${code})` : ''}.`
+				: code === SERVICE_RESTART_WS_CLOSE_CODE
+					? reason || 'The Maestro host is restarting (code 1012).'
+					: `The connection to the Maestro desktop closed${code ? ` (code ${code})` : ''}.`
 		);
 	}
 
@@ -1510,6 +1578,7 @@ class WsMaestroClient implements MaestroClient {
 			sessionId: `${agentId}-ai-${tabId}`,
 		});
 		this.turnStates.delete(this.turnKey(agentId, tabId));
+		this.turnEndSeqByKey.set(this.turnKey(agentId, tabId), ++this.turnEndSeq);
 		this.emitTurn(agentId, tabId, {
 			kind: 'outcome',
 			at,
@@ -1695,6 +1764,21 @@ class WsMaestroClient implements MaestroClient {
 		this.scheduleReconnect(false);
 	}
 
+	/**
+	 * Non-retryable revocation: emit `host.lost` with `pairing-revoked` and stop reconnecting
+	 * until the user re-pairs or explicitly calls `reconnect()`.
+	 */
+	private handleRevoked(reason: string): void {
+		if (this.closedByCaller || this.state !== 'connected') return;
+		this.stopTimers();
+		this.clearReconnectTimer();
+		this.conn?.disconnect();
+		this.conn = undefined;
+		this.hostInfo = undefined;
+		this.state = 'idle';
+		this.emit({ type: 'host.lost', code: 'pairing-revoked', reason: this.redact(reason) });
+	}
+
 	private backoffDelay(attempt: number): number {
 		const base = Math.min(this.reconnectMaxMs, this.reconnectInitialMs * 2 ** (attempt - 1));
 		const jitter = 1 + (Math.random() * 0.4 - 0.2);
@@ -1748,6 +1832,15 @@ class WsMaestroClient implements MaestroClient {
 		if (this.closedByCaller) return result;
 
 		switch (result.error.code) {
+			case 'pairing-revoked':
+				this.state = 'idle';
+				this.clearReconnectTimer();
+				this.emit({
+					type: 'host.lost',
+					code: 'pairing-revoked',
+					reason: result.error.message,
+				});
+				return result;
 			case 'unauthorized':
 				// The secret rotates every boot, and each attempt re-reads discovery,
 				// so one refusal can be a restart. Refused twice running: stop.
@@ -1805,7 +1898,10 @@ class WsMaestroClient implements MaestroClient {
 		return found ? ok(found) : this.fail('agents.get', 'not-found', `No agent ${agentId}`);
 	}
 
-	private async agentsCreate(input: AgentCreateInput): Promise<ClientResult<{ agentId: string }>> {
+	private async agentsCreate(
+		input: AgentCreateInput,
+		options?: { timeoutMs?: number }
+	): Promise<ClientResult<{ agentId: string }>> {
 		const inputCheck = checkAgentCreateInput(input);
 		if (!inputCheck.ok) return this.fail('agents.create', inputCheck.code, inputCheck.message);
 
@@ -1822,6 +1918,9 @@ class WsMaestroClient implements MaestroClient {
 				return agentId
 					? ok({ agentId })
 					: this.fail('agents.create', 'failed', 'The desktop did not report the new agent.');
+			},
+			{
+				timeoutMs: Math.max(options?.timeoutMs ?? CREATE_SESSION_TIMEOUT_MS, this.requestTimeoutMs),
 			}
 		);
 	}
@@ -2256,6 +2355,7 @@ class WsMaestroClient implements MaestroClient {
 		const entryId = readTurnEntryId(input.entryId);
 		if (entryId) message.entryId = entryId;
 
+		const turnEndSeqAtSend = this.turnEndSeq;
 		const sent = await this.send('turns.send', message, 'enqueue_command_result');
 		if (!sent.ok)
 			return {
@@ -2313,7 +2413,11 @@ class WsMaestroClient implements MaestroClient {
 		if (reply.retrying === true) return ok({ status: 'retrying' });
 		// The message it named already ran on the host (`TurnSendReceipt` `answered`): nothing began.
 		if (reply.answered === true) return ok({ status: 'answered' });
-		this.beginTurn(agentId, asString(reply.tabId) ?? tabId);
+		// A short turn can exit before its admission reply lands. Starting it again here would
+		// leave the tab busy with no exit to come, and `withRunningTurns()` keeps re-marking it.
+		const startedTabId = asString(reply.tabId) ?? tabId;
+		const lastEnd = this.turnEndSeqByKey.get(this.turnKey(agentId, startedTabId)) ?? 0;
+		if (lastEnd <= turnEndSeqAtSend) this.beginTurn(agentId, startedTabId);
 		return ok({ status: 'started' });
 	}
 

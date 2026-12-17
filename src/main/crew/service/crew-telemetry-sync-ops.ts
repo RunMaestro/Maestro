@@ -640,6 +640,9 @@ export function listTasksForCompartmentOp(
 				endedAtMs: derivedEndedAtMs,
 				boardAuditGates: board.auditGates,
 				gateLedgerBadge: hasFault ? 'FAULT' : status === 'completed' ? 'BULLETPROOF' : 'UNVERIFIED',
+				...(board.turnCapAlerts && board.turnCapAlerts.length > 0
+					? { turnCapAlerts: board.turnCapAlerts.map((alert) => ({ ...alert })) }
+					: {}),
 			};
 			tasks.push(taskObj);
 			if (!ctx.readOnly && requestedEnclaveId === null && ctx.cacheDb.isOpen()) {

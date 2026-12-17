@@ -69,14 +69,15 @@ Two flags work on every command:
 
 Commands exit with a standardized code so scripts and CI can branch on the failure class:
 
-| Code | Meaning                                                    |
-| ---- | ---------------------------------------------------------- |
-| `0`  | Success                                                    |
-| `1`  | Generic / uncategorized failure                            |
-| `2`  | Invalid usage (unknown flag, bad argument, nothing to do)  |
-| `3`  | The Maestro desktop app is not running or not reachable    |
-| `4`  | The running app does not support the command (older build) |
-| `5`  | The app was reachable but did not respond in time          |
+| Code | Meaning                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------- |
+| `0`  | Success                                                                                               |
+| `1`  | Generic / uncategorized failure                                                                       |
+| `2`  | Invalid usage (unknown flag, bad argument, nothing to do)                                             |
+| `3`  | The Maestro desktop app is not running or not reachable                                               |
+| `4`  | The running app does not support the command (older build)                                            |
+| `5`  | The app was reachable but did not respond in time                                                     |
+| `6`  | Blocked by a Maestro Cue safety rule (see [Cue Safety and Limits](./maestro-cue-safety#from-the-cli)) |
 
 Almost every verb that needs the desktop app reports its absence the same way: the message `Maestro desktop app is not running or not reachable`, exit code `3`, and with `--json` (or on verbs that always print JSON) the code `MAESTRO_NOT_RUNNING`:
 
@@ -207,7 +208,7 @@ Every `send` writes an entry to the agent's History, the same file the desktop H
 
 For desktop-handoff workflows (route the message through a desktop tab, return an addressable tab id, etc.) use [`maestro-cli dispatch`](#dispatching-to-a-desktop-tab) instead.
 
-Error codes: `AGENT_NOT_FOUND`, `AGENT_UNSUPPORTED`, `<AGENT>_NOT_FOUND` (e.g. `CLAUDE_CODE_NOT_FOUND`, `CODEX_NOT_FOUND`), `SESSION_IS_TAB_ID`, `TAB_BUSY`, `MAESTRO_NOT_RUNNING`, `COMMAND_FAILED`.
+Error codes: `AGENT_NOT_FOUND`, `AGENT_UNSUPPORTED`, `<AGENT>_NOT_FOUND` (e.g. `CLAUDE_CODE_NOT_FOUND`, `CODEX_NOT_FOUND`), `SESSION_IS_TAB_ID`, `TAB_BUSY`, `MAESTRO_NOT_RUNNING`, `CALLER_RUN_UNAVAILABLE`, `COMMAND_FAILED`. `CALLER_RUN_UNAVAILABLE` fires instead of falling back to a local run when `MAESTRO_CALLER_RUN_PROOF_FILE` is missing, malformed, or rejected by the host with close code `1008` (see [Global Flags and Exit Codes](#global-flags-and-exit-codes)).
 
 Supported agent types: any installed provider - `claude-code`, `codex`, `opencode`, `factory-droid`, `copilot-cli`, `hermes`, `pi`, `qwen3-coder`, `omp`.
 
@@ -1086,6 +1087,20 @@ Bookmark, unread, star, and save-to-history are explicit set operations rather t
 
 `model`, `effort`, and `enter-to-send` are per-tab overrides: `inherit` clears the override so the tab follows the agent's model/effort or the global `enterToSendAI` setting again. That is not the same as `false` - `tab enter-to-send <tab-id> false` pins the tab to Cmd+Enter even when the global default is Enter. Agent-wide defaults still live on `maestro-cli update-agent <id> --model/--effort`. `bookmark` also has a flag form, `maestro-cli update-agent <id> --bookmark true`, for when you are already changing other agent settings in the same call.
 
+### Draft Messages (`drafts`)
+
+`drafts` is the CLI half of the Draft Messages review (see [Draft Messages review](./general-usage#draft-messages-review)): the unsent text, staged images and Design Mode picks in AI tab composers.
+
+```bash
+maestro-cli drafts list --json                    # every draft, agent by agent (--agent <id> for one)
+maestro-cli drafts edit <tab-id> "new text"       # replace the text; images and picks stay
+maestro-cli drafts send <tab-id> [<tab-id>...]    # send to their own tabs, queued behind any work
+maestro-cli drafts send --all --agent <id>        # every draft of one agent
+maestro-cli drafts delete <tab-id>                # discard text, staged images and picks
+```
+
+A tab id can be a unique prefix. Drafts in shell or AI-command mode (`!`) are never listed or sent. The desktop app must be running.
+
 ### Stopping a Running Turn (`interrupt`)
 
 Stop a turn another agent cannot get out of, the same as clicking the red Stop pill. It requires the desktop app to be running.
@@ -1127,11 +1142,27 @@ maestro-cli live on --tunnel
 # Remote Control alone (Live mode must already be on)
 maestro-cli live tunnel on
 maestro-cli live tunnel off
+
+# Keep one remote URL for free, with no account: the stable link through runmaestro.ai
+maestro-cli live stable-link                                     # show it, and where it forwards
+maestro-cli live stable-link on
+maestro-cli live stable-link rotate                              # new link; the old one stops working
+maestro-cli live stable-link off
+
+# Keep one remote URL: run your own Cloudflare tunnel instead of a quick tunnel
+maestro-cli live tunnel-config                                   # show the saved tunnel
+maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
+maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
+maestro-cli live tunnel-config --clear                           # back to quick tunnels
 ```
 
 `live on` and `live off` run the same main-process switch as the pill, so every open window's pill follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`. A `live on` that does start the server gives the web interface a new URL token unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart.
 
 Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The LIVE panel's Remote Control row follows whatever the CLI does.
+
+A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai, the same setting as **Stable Link** in the LIVE panel (see [A Stable Link](./remote-control#a-stable-link-free-no-account)). `off` and `rotate` first make runmaestro.ai forget the old link, and fail if it cannot be reached. The JSON payload is `{ success, stableLink: { url, slug, blocker, lastPublish } | null }`; `live status --json` carries `stableLink` too.
+
+`live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead, the same setting as **Use your own domain** in the LIVE panel (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). Pass `--hostname` with exactly one of `--token`, `--token-file`, or `--name`; prefer `--token-file`, since a token on the command line lands in shell history. The setting stays on this machine and never syncs. A running tunnel moves onto the new setting at once. With no options the verb prints the saved tunnel; `live status` shows it too. The token is never printed: the JSON payload is `{ success, namedTunnel: { hostname, kind, name, service } | null, tunnel? }`, where `service` is the local address the hostname must point at in Cloudflare (null while Live is off) and `tunnel` is the restarted tunnel's result.
 
 Switching Live replaces the server the CLI talks to, so the desktop answers first and then switches. The CLI reconnects and polls `live status` until the switch finishes (up to 20 seconds), then prints the result. A failed switch exits 1 with the desktop's error, which `live status` also shows as `Last error` until the next success. The JSON payload is `{ success, changed, live, url, remoteControl, remoteControlUrl, remoteControlError?, revision, lastError? }`; `live status --json` has the same fields without `changed`.
 
@@ -2086,6 +2117,18 @@ maestro-cli refresh-files [--agent <id>] [--background]
 
 This one never disturbs you: it renders no notice and moves no selection, since the Files panel it refreshes is only drawn for the agent already on screen. `--background` is accepted and ignored, so an agent that passes it on every command does not get a usage error here.
 
+#### Choose the Files Panel Directory
+
+Show or set which directory an agent's Files panel lists: its working directory or one of its [Additional Directories](./general-usage#browsing-additional-directories). This is the same as the **⋯** switcher beside the path in the Files panel.
+
+```bash
+maestro-cli files-root [--agent <id>] [--json]              # show the current directory and the choices
+maestro-cli files-root <directory> [--agent <id>] [--json]  # list that Additional Directory
+maestro-cli files-root --main [--agent <id>] [--json]       # list the working directory again
+```
+
+The read prints the current directory, then each choice with its access (`read-only`, `write-only`, or `read-write`). An agent with no Additional Directories has nothing to switch to. Pass a directory or `--main`, not both. The switch changes only the view: the agent keeps running in its working directory, and nothing moves on screen. `--background` is accepted and ignored.
+
 #### Refresh Auto Run Documents
 
 Refresh the Auto Run document list after creating or modifying auto-run documents:
@@ -2221,6 +2264,8 @@ Both commands support `--json` for scripting. Toasts respect the user's notifica
 
 Set up and optionally launch an auto-run session with one or more markdown documents. Documents must be `.md` files containing `- [ ]` checkbox tasks.
 
+For an agent on an SSH remote, the documents are on the remote, so the CLI does not look for them on this computer. Give each one as an absolute path on the remote, or relative to the agent's Auto Run folder (`2026-12-13-Markets/MARKETS-01.md`). The run executes on the remote, as it does when you start it from the Auto Run tab.
+
 ```bash
 # Configure documents for auto-run
 maestro-cli auto-run doc1.md doc2.md
@@ -2264,23 +2309,27 @@ maestro-cli auto-run doc1.md --agent <agent-id> --launch --model opus
 maestro-cli auto-run doc1.md --agent <agent-id> --launch --model opus --effort high
 ```
 
-| Flag                          | Description                                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `-a, --agent <id>`            | Target agent to run the documents (partial ID supported)                                                  |
-| `-p, --prompt <text>`         | Custom prompt/instructions for the agent                                                                  |
-| `--loop`                      | Enable looping (re-run documents after completion)                                                        |
-| `--max-loops <n>`             | Maximum number of loop iterations (implies `--loop`)                                                      |
-| `--save-as <name>`            | Save the configuration as a named playbook                                                                |
-| `--launch`                    | Immediately start the auto-run after configuring                                                          |
-| `--reset-on-completion`       | Reset task checkboxes when documents complete                                                             |
-| `--worktree`                  | Run the auto-run inside a git worktree (requires `--launch`, `--branch`, and `--worktree-path`)           |
-| `--branch <name>`             | Branch name for the worktree (created if it does not exist)                                               |
-| `--worktree-path <path>`      | Filesystem path for the worktree (must be a sibling of the repo, not nested inside it)                    |
-| `--create-pr`                 | Open a GitHub PR when the auto-run completes successfully                                                 |
-| `--pr-target-branch <branch>` | Target branch for the PR (defaults to the repo's default branch)                                          |
-| `--model <model>`             | Model to use for this run only, overriding the agent's configured default                                 |
-| `--effort <effort>`           | Reasoning effort for this run only, overriding the agent's configured default                             |
-| `--ignore-model-hints`        | Skip the documents' `MAESTRO:MODEL` markers; every task runs at `--model`/`--effort` or the agent default |
+| Flag                            | Description                                                                                               |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `-a, --agent <id>`              | Target agent to run the documents (partial ID supported)                                                  |
+| `-p, --prompt <text>`           | Custom prompt/instructions for the agent                                                                  |
+| `--loop`                        | Enable looping (re-run documents after completion)                                                        |
+| `--max-loops <n>`               | Maximum number of loop iterations (implies `--loop`)                                                      |
+| `--save-as <name>`              | Save the configuration as a named playbook                                                                |
+| `--launch`                      | Immediately start the auto-run after configuring                                                          |
+| `--reset-on-completion`         | Reset task checkboxes when documents complete                                                             |
+| `--worktree`                    | Run the auto-run inside a git worktree (requires `--launch`, `--branch`, and `--worktree-path`)           |
+| `--branch <name>`               | Branch name for the worktree (created if it does not exist)                                               |
+| `--worktree-path <path>`        | Filesystem path for the worktree (must be a sibling of the repo, not nested inside it)                    |
+| `--create-pr`                   | Open a GitHub PR when the auto-run completes successfully                                                 |
+| `--pr-target-branch <branch>`   | Target branch for the PR (defaults to the repo's default branch)                                          |
+| `--model <model>`               | Model to use for this run only, overriding the agent's configured default                                 |
+| `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                             |
+| `--ignore-model-hints`          | Skip the documents' `MAESTRO:MODEL` markers; every task runs at `--model`/`--effort` or the agent default |
+| `--per-document`                | One agent turn per document instead of one per task. `--save-as` keeps this choice in the playbook        |
+| `--no-auto-resume`              | Stay paused after an agent error, instead of resuming the run on its own                                  |
+| `--auto-resume-after <minutes>` | Minutes between auto-resume attempts (default 5)                                                          |
+| `--max-auto-resumes <n>`        | Most auto-resume attempts before the run stays paused (default 5)                                         |
 
 `--model` and `--effort` are **run-scoped**: they apply to every task spawn in
 this auto-run and are never written back to the agent. The agent's interactive
@@ -2623,16 +2672,16 @@ maestro-cli queue list --agent build-box:docs
 maestro-cli queue remove <item-id> --agent build-box:docs
 ```
 
-| Verb                                                                                                                                   | On a peer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `show agent`                                                                                                                           | Reads the agent from the host and lists its tabs with their state. `stats` and `recentHistory` come from the host's History, which includes the project's shared History. Each recent row has a `hostname` when another machine sent it. A host that cannot serve History gives `stats: null`.                                                                                                                                                                                                                                                                                 |
-| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                                                                                                                                    |
-| `ask`                                                                                                                                  | Sends the same consult to the host. `--from` names the asker there. `--with-context` forwards a local transcript the host cannot read, so it is refused.                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`. Reconciliation by dispatch IDs requires durable admission. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused. |
-| `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                                                                                   |
-| `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`.                                                                                                                                                                                                                                                                                                                          |
-| `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host cannot steer and refuses it; the message stays queued.                                                                                                          |
+| Verb                                                                                                                                   | On a peer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `show agent`                                                                                                                           | Reads the agent from the host and lists its tabs with their state. `stats` and `recentHistory` come from the host's History, which includes the project's shared History. Each recent row has a `hostname` when another machine sent it. A host that cannot serve History gives `stats: null`.                                                                                                                                                                                                                                                                                        |
+| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                                                                                                                                           |
+| `ask`                                                                                                                                  | Sends the same consult to the host. `--from` names the asker there. `--with-context` forwards a local transcript the host cannot read, so it is refused.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`. Reconciliation by dispatch IDs requires durable admission. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused.        |
+| `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                                                                                          |
+| `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`. `tab delete-message <tab-id> <message-id> --agent <peer:agent>` deletes a message you sent and its reply on the host, for every conductor; a headless host refuses it for any provider but Claude Code.                                                                                                                         |
+| `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host steers a Claude Code turn that runs through maestro-p and a Codex turn on `codex app-server`; it refuses any other turn with the reason, and the message stays queued. |
 
 `send`, `interrupt`, the tab verbs, and the queue verbs run the same shared action as the desktop's mirrored agent (its composer, Stop, the tab controls beside its tab strip, and its queued cards), so a script and the desktop reach the host the same way. Nothing is queued or retried on this machine. A peer that is down, or a forward that is dead, exits non-zero with a `PEER_*` code (`PEER_HOST_DOWN` exits `3`). If the forward drops while `send` waits, the turn keeps running on the host: `send` exits `3` with `PEER_CONNECTION_LOST`, the tab ID, and the command that shows the tab (`maestro-cli show agent <peer>:<agent>`). A colon target that names a local agent (a name like `Maestro: rc`) stays local.
 
@@ -2701,17 +2750,16 @@ The host's log is `logs/maestro-host.log` inside the data directory. When `start
 
 The host refuses these in so many words, and nothing is started when it does:
 
-| Request                                                         | Why                                                                                      |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `update-agent --provider` or `--migration`                      | Native conversation translation requires the desktop app                                 |
-| Images on a turn                                                | Not sent from a headless host yet. Send the message without them, or use the desktop app |
-| A terminal-mode command                                         | The host has no terminal. Only AI messages can be sent to it                             |
-| `dispatch --notify-on-complete`                                 | The host cannot arm a completion callback. Dispatch without it and poll the tab          |
-| `dispatch --held`                                               | The host's queue would run the message as soon as the agent is free                      |
-| Auto Run for an agent on an SSH remote                          | Runs on the desktop for now                                                              |
-| `auto-run --worktree`, and Cue Auto Runs that target a worktree | The desktop app creates the worktree and its branch                                      |
-| `auto-run --save-as`                                            | Playbooks are saved by the desktop app                                                   |
-| `auto-run` without `--launch`                                   | The host has no Auto Run panel to fill                                                   |
+| Request                                                         | Why                                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `update-agent --provider` or `--migration`                      | Native conversation translation requires the desktop app                        |
+| A terminal-mode command                                         | The host has no terminal. Only AI messages can be sent to it                    |
+| `dispatch --notify-on-complete`                                 | The host cannot arm a completion callback. Dispatch without it and poll the tab |
+| `dispatch --held`                                               | The host's queue would run the message as soon as the agent is free             |
+| Auto Run for an agent on an SSH remote                          | Runs on the desktop for now                                                     |
+| `auto-run --worktree`, and Cue Auto Runs that target a worktree | The desktop app creates the worktree and its branch                             |
+| `auto-run --save-as`                                            | Playbooks are saved by the desktop app                                          |
+| `auto-run` without `--launch`                                   | The host has no Auto Run panel to fill                                          |
 
 Commands that drive the desktop's window, such as opening a file or a browser tab, focusing an agent or tab, or raising a toast, fail with "The headless Maestro host (`maestro-cli host`) does not support the '...' command".
 
@@ -2884,6 +2932,17 @@ maestro-cli cue list --json
 ```
 
 Shows each subscription's name, event type, agent, enabled status, and last trigger time.
+
+### Engine Status
+
+```bash
+maestro-cli cue status
+
+# JSON output: {"enabled": true, "leaseBlockedReason": null}
+maestro-cli cue status --json
+```
+
+Prints `Cue engine: running`, `Cue engine: stopped`, or `Cue engine: blocked (<reason>)`. Only one Cue engine runs per data directory. `blocked` means another Maestro window or a [standalone engine](./maestro-cue-server) holds it, and this window takes over when that process stops. `cue list` prints the same reason as a warning. The command needs the desktop app and exits `3` (`MAESTRO_NOT_RUNNING` with `--json`) when it cannot reach it, like every other verb that needs the app.
 
 ### Recent Runs
 
@@ -3081,6 +3140,20 @@ maestro-cli cue trigger "deploy" --prompt "Deploy commit abc123 to production" -
 maestro-cli cue trigger "lint-on-save"
 ```
 
+A safety rule can refuse the trigger. The command then exits with code `6` and names the rule. Add `--acknowledge-risk <policy-id>` or `--override <policy-id=value>` (with `--scope`, `--ttl`, `--reason`, and `--confirm-phrase` as the rule needs) to approve it in one step. `cue schedule`, `cue settings set`, `bundle import`, and `cue engine start` take the same flags. `--force` never approves a safety rule.
+
+### Safety Rules
+
+```bash
+maestro-cli cue policy preset get              # strict, balanced, power-user, or custom
+maestro-cli cue policy list --tier 3           # the rules of one tier
+maestro-cli cue policy escalations             # paused runs that wait for a decision
+maestro-cli cue susfactor list                 # events that SusFactor screening blocked
+maestro-cli cue settings get                   # merged global Cue settings, safety limits included
+```
+
+`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+
 ## Director's Notes
 
 Director's Notes is an Encore feature (`encoreFeatures.directorNotes`) that builds a unified history view across every agent in your fleet, plus an AI-generated synopsis of recent activity.
@@ -3115,6 +3188,23 @@ maestro-cli director-notes synopsis --json
 `synopsis` requires the desktop app to be running; `history` reads from disk and works offline. If `encoreFeatures.directorNotes` is disabled, enable it first with `maestro-cli settings set encoreFeatures.directorNotes true`.
 
 The provider follows the app's Director's Notes setting. By default that is "use the first available provider", so the desktop picks an installed agent when the run starts and `--json` reports which one actually ran. Pin it with `maestro-cli settings set directorNotesSettings.autoSelectProvider false`.
+
+## Maestro Crew
+
+When the [Maestro Crew](./crew) Encore Feature is on, `maestro-cli crew` reaches everything in Crew HQ: setup and validation, the Live Stage and its UML diagrams, persona dossiers and spotlights, the Watercooler, pushbacks, Rigor and Autonomy, the token meter, analytics, exports, Model Efficacy, and community persona packs. When the feature is off, `crew` is hidden from `--help` and refuses to run. Enable it with `maestro-cli encore enable crew`.
+
+```bash
+maestro-cli crew status                      # readiness and VV totals
+maestro-cli crew setup status --json         # read-only setup check
+maestro-cli crew tasks --active-only         # running FlashMob tasks
+maestro-cli crew models --horizon 1m         # Model Efficacy summary
+maestro-cli crew flashmob-config get         # turn cap, auto-update, writing style
+maestro-cli crew settings set sanitizedShareMode true
+maestro-cli crew chaos-drill                 # security self-test (app running or closed)
+maestro-cli open crew --tab roster --persona edgelord
+```
+
+Commands go through the desktop app when it runs, and run on their own when it is closed. Calls made by an agent cannot change Crew state (`POLICY_DENIED`). The full command list, with examples, is in [Maestro Crew: CLI Reference](./crew#cli-reference-maestro-cli-crew).
 
 ## Publishing Session Transcripts to Gists
 

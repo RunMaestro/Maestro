@@ -13,9 +13,9 @@ import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
-import { useSessionStore } from '../../stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
-import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
+import { focusAiTabInSession, getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
 import { useComeHomeWaitText } from '../../stores/federationAutoStore';
 import { useAgentRetryWallTabId } from '../../stores/retryStore';
 import { retryWallWaitText } from '../../utils/queueHolds';
@@ -66,10 +66,362 @@ import {
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 const EMPTY_LOGS: LogEntry[] = [];
+const EMPTY_DURATIONS_MAP = new Map<string, number>();
+const EMPTY_CHILDREN_BY_PARENT = new Map<string, LogEntry[]>();
 const EMPTY_SHORTCUT_KEYS: string[] = [];
 /** Tail window kept mounted after being idle at bottom for >= 2s. */
 const RECOLLAPSE_TAIL_LOG_COUNT = 50;
 const RECOLLAPSE_IDLE_MS = 2000;
+
+/**
+ * Maximum number of conversation transcripts retained in the module-level
+ * derivation LRU cache. Keeps memory strictly bounded while making agent and
+ * AI tab switches instant across remounts of `TerminalOutput`.
+ */
+export const TRANSCRIPT_DERIVATION_LRU_MAX = 20;
+export const MAX_SINGLE_CACHE_ENTRY_BYTES = 512 * 1024;
+export const MAX_TOTAL_CACHE_BYTES = 4 * 1024 * 1024;
+
+const LOG_ENTRY_BASE_OVERHEAD_BYTES = 128;
+
+export interface TranscriptDerivationResult {
+	collapsedAll: LogEntry[];
+	responseDurationByLogId: Map<string, number>;
+	collapsedLogs: LogEntry[];
+	filteredLogs: LogEntry[];
+	childrenByParentId: Map<string, LogEntry[]>;
+}
+
+interface TranscriptEntrySnapshot {
+	ref: LogEntry;
+	id: string;
+	textLen: number;
+	timestamp: number;
+	toolStatus: string;
+	delivered: boolean | undefined;
+}
+
+interface TranscriptDerivationLruEntry {
+	lruKey: string;
+	logsRef: LogEntry[];
+	entrySnapshots: TranscriptEntrySnapshot[];
+	toolsVisible: boolean;
+	estimatedBytes: number;
+	result: TranscriptDerivationResult;
+	collapseCache: CollapseAiLogsCache;
+	durationsCache: TurnDurationsCache;
+	subagentCache: SubagentToolLogsCache;
+}
+
+export interface ActiveTranscriptDerivationCacheRef {
+	current: TranscriptDerivationLruEntry | null;
+}
+
+const EMPTY_TRANSCRIPT_DERIVATION: TranscriptDerivationResult = {
+	collapsedAll: EMPTY_LOGS,
+	responseDurationByLogId: EMPTY_DURATIONS_MAP,
+	collapsedLogs: EMPTY_LOGS,
+	filteredLogs: EMPTY_LOGS,
+	childrenByParentId: EMPTY_CHILDREN_BY_PARENT,
+};
+
+const transcriptDerivationLru = new Map<string, TranscriptDerivationLruEntry>();
+let totalCacheBytes = 0;
+let transcriptDerivationHits = 0;
+let transcriptDerivationMisses = 0;
+
+const MAX_ESTIMATE_VISITED_NODES = 4096;
+
+function estimateUnknownBytes(root: unknown, budgetRemaining: number): number {
+	if (root == null) return 0;
+	if (typeof root === 'string') return root.length * 2;
+	if (typeof root === 'number' || typeof root === 'boolean') return 8;
+	if (typeof root !== 'object') return 32;
+
+	let total = 0;
+	let visitedNodes = 0;
+	const seen = new Set<object>();
+	const stack: unknown[] = [root];
+
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (current == null) continue;
+		if (typeof current === 'string') {
+			total += current.length * 2;
+		} else if (typeof current === 'number' || typeof current === 'boolean') {
+			total += 8;
+		} else if (typeof current === 'object') {
+			if (seen.has(current)) continue;
+			seen.add(current);
+			visitedNodes++;
+			if (visitedNodes > MAX_ESTIMATE_VISITED_NODES) {
+				// Fail closed when a deeply nested/wide payload exceeds the walk budget
+				// so oversized metadata never slips into the cross-tab module LRU.
+				return MAX_SINGLE_CACHE_ENTRY_BYTES + 1;
+			}
+			if (Array.isArray(current)) {
+				// Charge backing-store pointer slots up front so large arrays of nulls/primitives
+				// cannot slip past the cross-tab cache byte cap before enqueueing elements.
+				total += 32 + current.length * 8;
+				if (total > budgetRemaining) {
+					return total;
+				}
+				for (let i = 0; i < current.length; i++) {
+					stack.push(current[i]);
+				}
+			} else {
+				total += 64;
+				for (const key in current as Record<string, unknown>) {
+					if (Object.prototype.hasOwnProperty.call(current, key)) {
+						total += 16 + key.length * 2;
+						if (total > budgetRemaining) {
+							return total;
+						}
+						stack.push((current as Record<string, unknown>)[key]);
+					}
+				}
+			}
+		} else {
+			total += 32;
+		}
+		if (total > budgetRemaining) {
+			return total;
+		}
+	}
+
+	return total;
+}
+
+function estimateTranscriptBytes(logs: LogEntry[]): number {
+	let bytes = 0;
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		bytes += LOG_ENTRY_BASE_OVERHEAD_BYTES + entry.text.length * 2;
+		if (entry.images) {
+			for (let j = 0; j < entry.images.length; j++) {
+				const img = entry.images[j];
+				bytes += (typeof img === 'string' ? img.length * 2 : 0) + 16;
+			}
+		}
+		if (entry.metadata) {
+			bytes += 64;
+			const toolState = entry.metadata.toolState;
+			if (toolState) {
+				bytes += 64;
+				if (toolState.input !== undefined) {
+					bytes += estimateUnknownBytes(toolState.input, MAX_SINGLE_CACHE_ENTRY_BYTES - bytes);
+				}
+				if (bytes <= MAX_SINGLE_CACHE_ENTRY_BYTES && toolState.output !== undefined) {
+					bytes += estimateUnknownBytes(toolState.output, MAX_SINGLE_CACHE_ENTRY_BYTES - bytes);
+				}
+			}
+		}
+		if (bytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+			return bytes;
+		}
+	}
+	return bytes;
+}
+
+function deleteLruEntry(key: string): void {
+	const existing = transcriptDerivationLru.get(key);
+	if (existing !== undefined) {
+		totalCacheBytes = Math.max(0, totalCacheBytes - existing.estimatedBytes);
+		transcriptDerivationLru.delete(key);
+	}
+}
+
+function snapshotTranscriptEntries(logs: LogEntry[]): TranscriptEntrySnapshot[] {
+	const snapshots = new Array<TranscriptEntrySnapshot>(logs.length);
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		snapshots[i] = {
+			ref: entry,
+			id: entry.id,
+			textLen: entry.text.length,
+			timestamp: entry.timestamp,
+			toolStatus: entry.metadata?.toolState?.status ?? '',
+			delivered: entry.delivered,
+		};
+	}
+	return snapshots;
+}
+
+function entriesMatchSnapshots(logs: LogEntry[], snapshots: TranscriptEntrySnapshot[]): boolean {
+	if (logs.length !== snapshots.length) return false;
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		const snap = snapshots[i];
+		if (
+			entry !== snap.ref ||
+			entry.id !== snap.id ||
+			entry.text.length !== snap.textLen ||
+			entry.timestamp !== snap.timestamp ||
+			(entry.metadata?.toolState?.status ?? '') !== snap.toolStatus ||
+			entry.delivered !== snap.delivered
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function touchLruEntry(key: string, entry: TranscriptDerivationLruEntry): void {
+	deleteLruEntry(key);
+	if (entry.estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+		return;
+	}
+	transcriptDerivationLru.set(key, entry);
+	totalCacheBytes += entry.estimatedBytes;
+	while (
+		transcriptDerivationLru.size > TRANSCRIPT_DERIVATION_LRU_MAX ||
+		totalCacheBytes > MAX_TOTAL_CACHE_BYTES
+	) {
+		const oldestKey = transcriptDerivationLru.keys().next().value;
+		if (oldestKey === undefined) break;
+		deleteLruEntry(oldestKey);
+	}
+}
+
+/**
+ * Resolve derived transcript structures (`collapseAiResponseLogs`,
+ * `computeTurnDurations`, tool filtering, `groupSubagentToolLogs`) through a
+ * bounded module-level LRU keyed by `${sessionId}:${tabId}`.
+ *
+ * Strictly validated against array length, head/tail entry references and IDs,
+ * tail text length/timestamp/tool status, element reference equality on cloned
+ * arrays, and `toolsVisible` so edits, deletes, tool toggles, and streaming
+ * updates never return stale results.
+ */
+export function resolveTranscriptDerivation(
+	lruKey: string,
+	effectiveLogs: LogEntry[],
+	toolsVisible: boolean,
+	activeCacheRef?: ActiveTranscriptDerivationCacheRef
+): TranscriptDerivationResult {
+	const len = effectiveLogs.length;
+	if (len === 0) {
+		deleteLruEntry(lruKey);
+		if (activeCacheRef) {
+			activeCacheRef.current = null;
+		}
+		return EMPTY_TRANSCRIPT_DERIVATION;
+	}
+
+	const lruExisting = transcriptDerivationLru.get(lruKey);
+	const activeExisting =
+		activeCacheRef?.current?.lruKey === lruKey ? activeCacheRef.current : undefined;
+	const existing = lruExisting ?? activeExisting;
+	const logsUnchanged =
+		existing !== undefined && entriesMatchSnapshots(effectiveLogs, existing.entrySnapshots);
+
+	if (logsUnchanged && existing.toolsVisible === toolsVisible) {
+		transcriptDerivationHits++;
+		existing.logsRef = effectiveLogs;
+		if (activeCacheRef) {
+			activeCacheRef.current = existing;
+		}
+		if (existing.estimatedBytes <= MAX_SINGLE_CACHE_ENTRY_BYTES) {
+			touchLruEntry(lruKey, existing);
+		}
+		return existing.result;
+	}
+
+	transcriptDerivationMisses++;
+
+	const collapseCache = existing?.collapseCache ?? createCollapseAiLogsCache();
+	const durationsCache = existing?.durationsCache ?? createTurnDurationsCache();
+	const subagentCache = existing?.subagentCache ?? createSubagentToolLogsCache();
+
+	// If logs are unchanged and only `toolsVisible` flipped, reuse collapsedAll
+	// and responseDurationByLogId without re-running collapse/duration passes.
+	let collapsedAll: LogEntry[];
+	let responseDurationByLogId: Map<string, number>;
+	if (logsUnchanged) {
+		collapsedAll = existing.result.collapsedAll;
+		responseDurationByLogId = existing.result.responseDurationByLogId;
+	} else {
+		// Defensive guard against in-place mutation of the same array reference:
+		// clear incremental caches and pass a fresh array copy so WeakMap caches
+		// keyed by array reference cannot return stale results.
+		const mutatedInPlace = existing !== undefined && effectiveLogs === existing.logsRef;
+		const inputLogs = mutatedInPlace ? effectiveLogs.slice() : effectiveLogs;
+		if (mutatedInPlace) {
+			collapseCache.last = null;
+			durationsCache.last = null;
+			subagentCache.last = null;
+		}
+		collapsedAll = collapseAiResponseLogs(inputLogs, collapseCache);
+		responseDurationByLogId = computeTurnDurations(inputLogs, durationsCache);
+	}
+
+	const collapsedLogs = toolsVisible
+		? collapsedAll
+		: collapsedAll.filter((l) => l.source !== 'tool');
+	const { logs: filteredLogs, childrenByParentId } = groupSubagentToolLogs(
+		collapsedLogs,
+		subagentCache
+	);
+
+	const result: TranscriptDerivationResult = {
+		collapsedAll,
+		responseDurationByLogId,
+		collapsedLogs,
+		filteredLogs,
+		childrenByParentId,
+	};
+
+	const estimatedBytes = logsUnchanged
+		? existing.estimatedBytes
+		: estimateTranscriptBytes(effectiveLogs);
+	const entry: TranscriptDerivationLruEntry = {
+		lruKey,
+		logsRef: effectiveLogs,
+		entrySnapshots: logsUnchanged
+			? existing.entrySnapshots
+			: snapshotTranscriptEntries(effectiveLogs),
+		toolsVisible,
+		estimatedBytes,
+		result,
+		collapseCache,
+		durationsCache,
+		subagentCache,
+	};
+	if (activeCacheRef) {
+		// Keep the mounted conversation's incremental streaming caches alive
+		// regardless of byte size; only cross-tab retention in the module LRU is
+		// subject to the byte budget.
+		activeCacheRef.current = entry;
+	}
+	if (estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+		deleteLruEntry(lruKey);
+		return result;
+	}
+
+	touchLruEntry(lruKey, entry);
+	return result;
+}
+
+/** Test-only helper to clear the module-level transcript derivation LRU cache. */
+export function __resetTranscriptDerivationCacheForTests(): void {
+	transcriptDerivationLru.clear();
+	totalCacheBytes = 0;
+	transcriptDerivationHits = 0;
+	transcriptDerivationMisses = 0;
+}
+
+/** Test-only helper to inspect transcript derivation LRU cache stats. */
+export function __getTranscriptDerivationCacheStatsForTests(): {
+	entries: number;
+	hits: number;
+	misses: number;
+} {
+	return {
+		entries: transcriptDerivationLru.size,
+		hits: transcriptDerivationHits,
+		misses: transcriptDerivationMisses,
+	};
+}
 
 /**
  * Equality comparator for TerminalOutput's narrow subscription to the live
@@ -165,7 +517,7 @@ import { jumpToElement } from '../../utils/jumpHighlight';
 import { steerJoinsRunningTurn } from '../../utils/logEntries';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
-import { ScrollToBottomButton } from './components/ScrollToBottomButton';
+import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
@@ -259,8 +611,24 @@ export const TerminalOutput = memo(
 		// Another tab's provider-wall retry holds this agent's whole queue: the
 		// queued cards name which tab, instead of sitting there with no reason.
 		const retryWallTabId = useAgentRetryWallTabId(session.id);
+		const retryWaitNote = retryWallWaitText(session, session.activeTabId, retryWallTabId);
+		const focusRetryTab = useCallback(() => {
+			if (!retryWallTabId) return;
+			updateSessionWith(session.id, (s) => focusAiTabInSession(s, retryWallTabId));
+		}, [session.id, retryWallTabId]);
 		const queueWaitNote =
-			comeHomeWait ?? retryWallWaitText(session, session.activeTabId, retryWallTabId);
+			comeHomeWait ??
+			(retryWaitNote && (
+				<button
+					type="button"
+					className="text-left underline underline-offset-2 hover:opacity-80 focus-visible:outline focus-visible:outline-2"
+					style={{ color: theme.colors.accent }}
+					title="Jump to the tab waiting on auto-retry"
+					onClick={focusRetryTab}
+				>
+					{retryWaitNote}
+				</button>
+			));
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
 		const publishedGists = useMessageGistStore((s) => s.published);
@@ -442,52 +810,6 @@ export const TerminalOutput = memo(
 		const isConversationLoading =
 			(transcriptDeferred && effectiveLogs.length === 0) ||
 			(externalSyncRefreshing && effectiveLogs.length === 0);
-		// Per-instance incremental transcript caches so closed tabs are never
-		// strongly retained at module scope. Cleared on conversation switch,
-		// transcript clear (inside each util), and component unmount.
-		const transcriptCachesRef = useRef<{
-			key: string;
-			collapse: CollapseAiLogsCache;
-			durations: TurnDurationsCache;
-			subagent: SubagentToolLogsCache;
-		}>({
-			key: '',
-			collapse: createCollapseAiLogsCache(),
-			durations: createTurnDurationsCache(),
-			subagent: createSubagentToolLogsCache(),
-		});
-		if (transcriptCachesRef.current.key !== cacheKey) {
-			transcriptCachesRef.current.key = cacheKey;
-			transcriptCachesRef.current.collapse.last = null;
-			transcriptCachesRef.current.durations.last = null;
-			transcriptCachesRef.current.subagent.last = null;
-		}
-		useEffect(() => {
-			const caches = transcriptCachesRef.current;
-			return () => {
-				caches.collapse.last = null;
-				caches.durations.last = null;
-				caches.subagent.last = null;
-			};
-		}, []);
-
-		// Collapse FIRST so tool logs still act as response boundaries
-		// (collapseAiResponseLogs treats source:'tool' as a boundary between
-		// assistant segments); only THEN hide them. Tool visibility is a pure render
-		// concern: tool events are always recorded (useAgentToolExecutionListener),
-		// so hiding here keeps toggling from mutating log storage (the flicker bug)
-		// and preserves running->completed correlation.
-		const collapsedAll = useMemo(
-			() => collapseAiResponseLogs(effectiveLogs, transcriptCachesRef.current.collapse),
-			[effectiveLogs]
-		);
-		// Per-turn elapsed time for the badge under each reply's clock. Derived from
-		// the RAW logs (not the collapsed ones) because the tool and thinking entries
-		// that mark when the agent stopped working can be filtered out below.
-		const responseDurationByLogId = useMemo(
-			() => computeTurnDurations(effectiveLogs, transcriptCachesRef.current.durations),
-			[effectiveLogs]
-		);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
 		// can show thinking with a clean, tool-free transcript, or show tools with
@@ -495,15 +817,22 @@ export const TerminalOutput = memo(
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const studio = useSettingsStore(selectStudioEnabled);
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
-		const collapsedLogs = useMemo(
-			() => (toolsVisible ? collapsedAll : collapsedAll.filter((l) => l.source !== 'tool')),
-			[collapsedAll, toolsVisible]
-		);
-		// Nest subagent tool badges (claude-code Task) under the tool entry that
-		// spawned them; orphans and non-claude agents pass through untouched.
-		const { logs: filteredLogs, childrenByParentId } = useMemo(
-			() => groupSubagentToolLogs(collapsedLogs, transcriptCachesRef.current.subagent),
-			[collapsedLogs]
+
+		// Resolve transcript collapse, turn durations, tool filtering, and subagent
+		// grouping through the bounded module-level LRU cache keyed by
+		// `${session.id}:${activeTabIdForCache}` so remounts on agent/tab switches
+		// hit cache instantly without recomputing over the full transcript.
+		const activeDerivationCacheRef = useRef<TranscriptDerivationLruEntry | null>(null);
+		const derivationLruKey = `${session.id}:${activeTabIdForCache}`;
+		const { collapsedAll, responseDurationByLogId, filteredLogs, childrenByParentId } = useMemo(
+			() =>
+				resolveTranscriptDerivation(
+					derivationLruKey,
+					effectiveLogs,
+					toolsVisible,
+					activeDerivationCacheRef
+				),
+			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
@@ -1545,7 +1874,8 @@ export const TerminalOutput = memo(
 				{session.inputMode === 'ai' && filteredLogs.length > 0 && !isAtBottom && (
 					<ScrollToBottomButton
 						theme={theme}
-						userMessageAlignment={userMessageAlignment}
+						// The side away from the user's own messages.
+						placement={userMessageAlignment === 'right' ? 'left' : 'right'}
 						isAutoScrollActive={isAutoScrollActive}
 						hasNewMessages={hasNewMessages}
 						newMessageCount={newMessageCount}

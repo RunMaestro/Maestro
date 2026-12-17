@@ -27,14 +27,15 @@ You can turn an existing SSH remote agent into a hosted one with **Move to Host*
 
 ### Tell them apart in the Left Bar
 
-Every agent on another machine wears a badge under its name. Hover it to see what it means and what to do next.
+Every agent wears a mode pill under its name in the Left Bar and beside its name in the Main Window header. Hover it to see what it means and what to do next.
 
-| Badge    | Agent            | What the hover card says                                                                                                                                                                        |
-| -------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SSH`    | SSH remote agent | Stops when this machine sleeps or disconnects, because this Maestro starts every turn over SSH. Then the next step: **Move to Host**, which sets up a host on the remote first when it has none |
-| `Hosted` | Hosted agent     | Keeps running while this machine sleeps or is off. The Maestro host on that remote owns the agent and runs its turns, queue, Auto Run, and Cue                                                  |
+| Pill     | Agent            | What the hover card says                                                                                                                                                                                                                                          |
+| -------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOCAL`  | Local agent      | Runs on this machine                                                                                                                                                                                                                                              |
+| `REMOTE` | SSH remote agent | Runs over SSH and stops when this machine sleeps. Then the next step: **Move to Host** (which sets up a host on the remote first when it has none), or the setting to turn on first when hosting is off. While an automatic move waits or is blocked, it says why |
+| `HOSTED` | Hosted agent     | Runs on the remote and keeps working while this machine sleeps. When the host is not connected, it says that the agent shows its last known state, and why                                                                                                        |
 
-A local agent has no badge. A hosted agent stays in its own group (or ungrouped), like any other agent, and wears `Hosted` where it wore `SSH`. The badge's color shows the host's connection:
+A hosted agent stays in its own group (or ungrouped), like any other agent, and wears `HOSTED` where it wore `REMOTE`. The `HOSTED` pill's color shows the host's connection:
 
 | Color  | Connection                                                                     |
 | ------ | ------------------------------------------------------------------------------ |
@@ -180,11 +181,11 @@ maestro-cli remote-host uninstall build-box
 
 The Left Bar shows the agents you moved to a host, added individually, or included by linking a station.
 
-To add one, open **Add Hosted Agent** from the command palette or the Left Bar hamburger menu. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
+To add one, open **Add Hosted Agent** from the command palette. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
 
 ### Link a station
 
-Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the Left Bar hamburger menu or command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
+Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
 
 Select an agent in the group to use the usual chat, tabs, streaming output, and Stop control. The host owns the turns and queue. During a disconnect, the group keeps its last known rows, and work already on the host can continue there. When the connection returns, Maestro refreshes the roster and open conversation from the host. For rows added by a station, the host also owns any retry of work it already accepted. Those rows can run AI turns only on their station.
 
@@ -219,7 +220,7 @@ maestro-cli federation reconnect build-box
 
 ## Drive a hosted agent
 
-A hosted agent is the same agent it was as an SSH agent. It opens in the same Main Window, with the same Right Bar (Files, History, Auto Run), the same header buttons, terminal mode (<kbd>Cmd</kbd>+<kbd>J</kbd>), file tabs, and browser tabs. The one mark that it is hosted is the **Hosted** badge beside its name in the header and in the Left Bar. Hover it to see which host runs it and how the connection stands.
+A hosted agent is the same agent it was as an SSH agent. It opens in the same Main Window, with the same Right Bar (Files, History, Auto Run), the same header buttons, terminal mode (<kbd>Cmd</kbd>+<kbd>J</kbd>), file tabs, and browser tabs. The one mark that it is hosted is the `HOSTED` pill beside its name in the header and in the Left Bar. Hover it to see which host runs it and how the connection stands.
 
 What changes is where its AI turns run. A message you send goes to the Maestro host on the remote instead of starting the provider over SSH from here, so the turn keeps going while your laptop sleeps:
 
@@ -232,7 +233,7 @@ The tabs and transcripts you see are the host's, copied into this machine's reco
 
 The Right Bar's History reads the host, where the agent's turns are recorded now. Files, Auto Run documents, the Memory Viewer, and Agent Sessions read the remote over SSH, as they did before the move.
 
-A send while the host is not connected is kept on this machine, as an SSH agent's message is when its link is down. Agent Resilience shows its auto-retry card on the tab and sends the message when the host is back. With Agent Resilience off, the send fails with an error toast and your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
+A send while the host is not connected is kept on this machine, as an SSH agent's message is when its link is down. Agent Resilience shows its auto-retry card on the tab and sends the message when the host is back. With Agent Resilience off, the send fails with an error toast and your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why. A turn that was running when the link to the host dropped ends here with an error, and its message is kept the same way. When the host is back, Maestro reads the host's transcript first and sends the message again only if the turn stopped with the host. See [Agent Resilience: Hosted agents](./agent-resilience#hosted-agents).
 
 **Run** in the Auto Run panel starts the run on the host, which runs the loop over the same documents with the panel's options: loop, model, effort, prompt, task selection (one task or one document per turn), and auto-resume after an error. Its progress, Stop, Skip, and Resume work here as for a local run.
 
@@ -259,6 +260,7 @@ maestro-cli send build-box:docs "Summarize the open PRs"
 maestro-cli interrupt build-box:docs
 maestro-cli tab new --agent build-box:docs
 maestro-cli tab star active --agent build-box:docs
+maestro-cli tab delete-message active <message-id> --agent build-box:docs
 ```
 
 `show agent`, `ask`, and `dispatch` also take a `peer:agent` target. [Agents on a Peer](./cli#agents-on-a-peer) lists every verb and the options a peer refuses.
@@ -377,12 +379,12 @@ Run the host as the same user your SSH agents run as. The host then reads the sa
 - **Driving an agent means running commands as the host user.** Anyone who can send to a hosted agent can make it do anything that agent's permissions allow, on the host, as the SSH user. There are no per-person permissions: everyone who can reach the host over SSH as that user can drive, and change the settings of, every agent on it. Share a host only with people you would give that SSH login to.
 - **SSH is the only transport.** A peer must be an SSH remote you can already reach. There is no bundled tunnel, no pairing with a short code, and no offline invite link.
 - **No re-export.** A host does not offer agents that it mirrors from a third Maestro.
-- **No phone or web interface control.** The browser build of Maestro and the web interface do not show peers. Use the desktop app or the CLI.
+- **Host setup is desktop only.** In the web interface and on a phone, hosted and mirrored agents work as they do in the desktop app: send, queue, stop, tabs, History, and Auto Run. Moving an agent to a host, back home, and starting or stopping a host need the desktop app or the CLI.
 - **No worktrees for host-owned agents.** You cannot create or scan worktrees for a mirrored agent.
-- **No `@mention` of a mirrored agent** from a local composer. Use `maestro-cli ask peer:agent` instead.
-- **Auto Run and Cue status are not mirrored.** They run on the host. Check them there with `maestro-cli` over SSH.
-- **History of Auto Run and Cue runs refreshes on the next turn.** A hosted agent's History reads again when a chat turn ends, the peer reconnects, or the laptop wakes. A host-started run's entry shows up at the next of those.
-- **Some queue actions are local only.** On a mirrored agent's queued cards you can remove, hold, resume, merge, steer, and edit a message. Steer works as it does on a local agent, because the host runs the turn on its own machine; a headless host cannot steer, so the message stays queued. An edit keeps the images the message already has on the host; the card does not show them yet. Reorder and Force Send stay off, because the host does not serve them.
+- **`@mention` of a hosted agent is a consult on its host.** The host runs the consult in a hidden tab and records it in its History. The answer comes back into your tab, as for a local agent. From a script, use `maestro-cli ask peer:agent`.
+- **Cue status is not mirrored.** Cue runs on the host. Check it there with `maestro-cli` over SSH. A hosted agent's Auto Run is shown here (progress, Stop, Skip, Resume).
+- **History from an older host refreshes later.** A current host says when it writes History, and an open History panel reads it again at once. A host on an older version does not say it, so its entries (Auto Run and Cue runs included) show up when a chat turn ends, the peer reconnects, or the laptop wakes.
+- **Queue actions act on the host's queue.** On a hosted agent's queued cards you can remove, hold, resume, merge, reorder, edit, steer, and Force Send a message. A card cannot move between the messages still kept on this machine and the ones already on the host. Steer works as it does on a local agent, because the host runs the turn on its own machine. A headless host steers a Claude Code turn that runs through maestro-p and a Codex turn on `codex app-server`; for any other turn it refuses with the reason, and the message stays queued. An edit keeps the images the message already has on the host; the card does not show them yet.
 - **The queue lives in the host's memory.** If the host process stops or the machine reboots, the messages still waiting are lost, and a turn that was running is recorded as interrupted. Run the host as a service (see [Durability](#durability)).
 - **Some agent settings stay on this machine for now.** Extra directories, the Agent Resilience retry switches, Codex automatic reset, and env vars you parked with the eye button are not sent to the host yet, so a hosted agent runs without them. Set them on the host's own Maestro if you need them there.
 - **The model list in a hosted agent's message box** is the one this machine finds. **Edit Agent** shows the host's list.

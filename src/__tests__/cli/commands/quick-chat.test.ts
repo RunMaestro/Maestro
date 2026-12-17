@@ -20,6 +20,7 @@ import {
 } from '../../../cli/commands/quick-chat';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { EMPTY_QUICK_CHAT_SNAPSHOT } from '../../../shared/quickChat';
+import { quickChatDailyTabName } from '../../../shared/quickChatDaily';
 
 describe('parseQuickChatFontArg', () => {
 	it.each([
@@ -134,8 +135,13 @@ describe('describeQuickChatNextTarget', () => {
 			describeQuickChatNextTarget({ kind: 'tab', tabId: 't1', name: 'Build', chosen: true })
 		).toBe('tab "Build" (t1), chosen');
 		expect(describeQuickChatNextTarget({ kind: 'auto' })).toMatch(/^any tab/);
-		expect(describeQuickChatNextTarget({ kind: 'daily', name: 'Quick Chat 2026-12-09' })).toBe(
-			`today's tab "Quick Chat 2026-12-09"`
+		const today = quickChatDailyTabName(Date.now());
+		expect(describeQuickChatNextTarget({ kind: 'daily', name: today })).toBe(
+			`today's tab "${today}"`
+		);
+		// An earlier day's tab, picked with `yesterday`, is not called today's.
+		expect(describeQuickChatNextTarget({ kind: 'daily', name: 'Quick Chat 2020-01-01' })).toBe(
+			'daily tab "Quick Chat 2020-01-01"'
 		);
 	});
 });

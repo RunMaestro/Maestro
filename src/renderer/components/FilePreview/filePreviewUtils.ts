@@ -101,6 +101,16 @@ export const FAST_TIER_BYTES = 256 * 1024; // 256KB
 export const FAST_TIER_LINES = 5_000;
 
 /**
+ * Bytes above this route non-markdown code files to Fast tier (`TextPreviewFast`)
+ * instead of unvirtualized `CodeSyntaxPreview`. Keeps large source files (e.g.
+ * 200 KB TypeScript) off the eager full-file Shiki span tree.
+ */
+export const CODE_FAST_TIER_BYTES = 48 * 1024; // 48KB
+
+/** Lines above this route non-markdown code files to Fast tier instead of Rich. */
+export const CODE_FAST_TIER_LINES = 1_200;
+
+/**
  * Bytes above this route to Giant tier (CodeMirror 6) instead of Fast.
  *
  * Bumped from the original plan's 4 MB to 8 MB so the Fast tier still owns
@@ -130,6 +140,11 @@ export const LINE_LENGTH_GIANT_THRESHOLD = 10_000;
 
 export type PreviewTier = 'rich' | 'fast' | 'giant';
 
+export interface PickPreviewTierOptions {
+	isMarkdown?: boolean;
+	isCode?: boolean;
+}
+
 /**
  * Pick a preview tier based on file size shape. Pass `bytes` (content length),
  * `lines` (newline count + 1), and `maxLineLength` (longest single line).
@@ -151,13 +166,28 @@ export type PreviewTier = 'rich' | 'fast' | 'giant';
  * transcript) would otherwise demote a perfectly renderable note to Giant's
  * raw-source view, so markdown keeps the byte/line thresholds but ignores
  * maxLineLength.
+ *
+ * `isCode` lowers the Fast-tier threshold to `CODE_FAST_TIER_BYTES` /
+ * `CODE_FAST_TIER_LINES` (48 KB / 1,200 lines) for non-markdown code files so
+ * large source files virtualize via `TextPreviewFast` instead of building a
+ * massive non-virtualized Shiki DOM tree.
  */
 export function pickPreviewTier(
 	bytes: number,
 	lines: number,
 	maxLineLength = 0,
-	isMarkdown = false
+	isMarkdownOrOptions: boolean | PickPreviewTierOptions = false,
+	options?: { isCode?: boolean }
 ): PreviewTier {
+	const isMarkdown =
+		typeof isMarkdownOrOptions === 'boolean'
+			? isMarkdownOrOptions
+			: (isMarkdownOrOptions.isMarkdown ?? false);
+	const isCode =
+		typeof isMarkdownOrOptions === 'boolean'
+			? (options?.isCode ?? false)
+			: (isMarkdownOrOptions.isCode ?? false);
+
 	if (
 		bytes > GIANT_TIER_BYTES ||
 		lines > GIANT_TIER_LINES ||
@@ -165,7 +195,9 @@ export function pickPreviewTier(
 	) {
 		return 'giant';
 	}
-	if (bytes > FAST_TIER_BYTES || lines > FAST_TIER_LINES) {
+	const fastBytes = isCode && !isMarkdown ? CODE_FAST_TIER_BYTES : FAST_TIER_BYTES;
+	const fastLines = isCode && !isMarkdown ? CODE_FAST_TIER_LINES : FAST_TIER_LINES;
+	if (bytes > fastBytes || lines > fastLines) {
 		return 'fast';
 	}
 	return 'rich';

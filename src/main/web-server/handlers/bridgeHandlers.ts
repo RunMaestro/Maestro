@@ -26,7 +26,7 @@ import {
 	type BrowserEffectActor,
 } from '../../enterprise/local-effects-policy';
 import { isDesktopOnlyChannel } from '../../ipc/desktop-only-channels';
-import { bridgeGuardViolation } from './bridgePathGuard';
+import { bridgeGuardMayRequireCheck, bridgeGuardViolationAsync } from './bridgePathGuard';
 import {
 	isRemoteMethodAllowed,
 	isRemoteEventAllowed,
@@ -39,8 +39,124 @@ import {
 } from './bridgeDenyList';
 import { withHostAgentEnv } from './remoteSpawnEnv';
 import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
+import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 
 const LOG_CONTEXT = 'WebServer:Bridge';
+
+/**
+ * Serializes the async guard-to-dispatch-entry boundary per client/entity key
+ * so concurrent non-blocking path-guard checks cannot reorder consecutive calls
+ * (e.g. `process:write(sid, 'ls')` followed by `process:write(sid, '\r')`).
+ * Entries are deleted automatically once settled, so disconnecting clients
+ * never retain queue state.
+ */
+const bridgeDispatchQueue = createKeyedWriteQueue();
+const pendingBridgeDispatches = new Map<string, number>();
+
+type GuardOutcome = { violation: string | null; error?: unknown };
+
+type DispatchStepResult =
+	| { kind: 'done' }
+	| {
+			kind: 'promise';
+			outcome: Promise<{ ok: true; value: unknown } | { ok: false; error: unknown }>;
+	  };
+
+function getBridgeDispatchKey(
+	kind: 'invoke' | 'send',
+	clientId: string,
+	channel: string,
+	args: readonly unknown[]
+): string {
+	const clientKey = clientId ?? '';
+	if (channel.startsWith('process:')) {
+		const first = args[0];
+		if (typeof first === 'string' && first.length > 0) {
+			return `${clientKey}:process:${first}`;
+		}
+		if (
+			first !== null &&
+			typeof first === 'object' &&
+			typeof (first as { sessionId?: unknown }).sessionId === 'string' &&
+			(first as { sessionId: string }).sessionId.length > 0
+		) {
+			return `${clientKey}:process:${(first as { sessionId: string }).sessionId}`;
+		}
+	}
+	return kind === 'send' ? `${clientKey}:send` : `${clientKey}:invoke:${channel}`;
+}
+
+type BridgeAuthClient = Pick<WebClient, 'id'> & Partial<Pick<WebClient, 'socket' | 'isAuthorized'>>;
+
+function isBridgeClientStillAuthorized(client: BridgeAuthClient): boolean {
+	if (typeof client.socket?.readyState === 'number' && client.socket.readyState !== 1) {
+		return false;
+	}
+	if (typeof client.isAuthorized === 'function' && client.isAuthorized() !== true) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Run `dispatch` in FIFO order for `dispatchKey` across the async path-guard
+ * boundary. Zero-string calls with no prior work pending on the same key take
+ * a synchronous fast path so callers/tests do not pay an extra microtask hop.
+ */
+async function runOrderedBridgeDispatch(
+	client: BridgeAuthClient,
+	dispatchKey: string,
+	needsGuard: boolean,
+	channel: string,
+	args: readonly unknown[],
+	onGuardViolation: (violation: string) => void,
+	onGuardError: (error: unknown) => void,
+	dispatch: () => DispatchStepResult
+): Promise<DispatchStepResult> {
+	if (!needsGuard && (pendingBridgeDispatches.get(dispatchKey) ?? 0) === 0) {
+		if (!isBridgeClientStillAuthorized(client)) {
+			return { kind: 'done' as const };
+		}
+		return dispatch();
+	}
+
+	const guardPromise: Promise<GuardOutcome> | null = needsGuard
+		? bridgeGuardViolationAsync(channel, args).then(
+				(violation): GuardOutcome => ({ violation }),
+				(error): GuardOutcome => ({ violation: null, error })
+			)
+		: null;
+
+	pendingBridgeDispatches.set(dispatchKey, (pendingBridgeDispatches.get(dispatchKey) ?? 0) + 1);
+	try {
+		return await bridgeDispatchQueue.enqueue(dispatchKey, async () => {
+			if (guardPromise) {
+				const { violation, error } = await guardPromise;
+				if (!isBridgeClientStillAuthorized(client)) {
+					return { kind: 'done' as const };
+				}
+				if (error !== undefined) {
+					onGuardError(error);
+					return { kind: 'done' as const };
+				}
+				if (violation) {
+					onGuardViolation(violation);
+					return { kind: 'done' as const };
+				}
+			} else if (!isBridgeClientStillAuthorized(client)) {
+				return { kind: 'done' as const };
+			}
+			return dispatch();
+		});
+	} finally {
+		const remaining = (pendingBridgeDispatches.get(dispatchKey) ?? 1) - 1;
+		if (remaining <= 0) {
+			pendingBridgeDispatches.delete(dispatchKey);
+		} else {
+			pendingBridgeDispatches.set(dispatchKey, remaining);
+		}
+	}
+}
 
 interface InvokeMessage {
 	type: 'bridge.invoke';
@@ -222,12 +338,12 @@ export function broadcastBridgeEvent(
 		return;
 	}
 	try {
-		const isLifecycle = channel === 'sessions:lifecycleSync';
+		const needsSanitize = channel === 'sessions:lifecycleSync' || channel === 'federation:event';
 		broadcastSink(
 			channel,
-			isLifecycle ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
+			needsSanitize ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
 			sparseArgs
-				? isLifecycle
+				? needsSanitize
 					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
 					: sparseArgs
 				: undefined,
@@ -266,7 +382,7 @@ export function isBridgeSessionOwner(clientId: string, sessionId: string): boole
  */
 export async function handleBridgeInvoke<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
 >(
 	client: TClient,
 	message: InvokeMessage,
@@ -286,6 +402,7 @@ export async function handleBridgeInvoke<
 		...FAKE_EVENT,
 		clientId: client.id,
 		cli: client.cli === true,
+		federationPeer: client.federationPeer === true,
 		// Host closure, never a bridge argument. Rechecked after native consent.
 		/**
 		 * Check that the bridge caller is still connected and authorized. Known run clients must
@@ -310,6 +427,21 @@ export async function handleBridgeInvoke<
 			requestId,
 			ok: false,
 			error: 'bridge.invoke requires a channel string',
+		});
+		return;
+	}
+
+	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
+	if (client.federationPeer === true && channel.startsWith('federation:')) {
+		logger.warn(
+			`Refused federation channel "${channel}" from federationPeer ${client.id}`,
+			LOG_CONTEXT
+		);
+		send(client, {
+			type: 'bridge.response',
+			requestId,
+			ok: false,
+			error: remoteDeniedChannelError(channel),
 		});
 		return;
 	}
@@ -374,50 +506,28 @@ export async function handleBridgeInvoke<
 	// secret through generic handlers like `fs:readFile`, and no toggling the
 	// Computer History flag. maestro-cli (`client.cli`) is exempt. See
 	// bridgePathGuard.ts.
-	if (!client.cli) {
-		const violation = bridgeGuardViolation(channel, args);
-		if (violation) {
-			logger.warn(`Refused bridge call "${channel}" from ${client.id}: ${violation}`, LOG_CONTEXT);
-			send(client, { type: 'bridge.response', requestId, ok: false, error: violation });
-			return;
-		}
-	}
+	//
+	// Serialize the guard-to-dispatch-entry boundary per client/session key so
+	// concurrent async path-guard checks cannot deliver consecutive PTY writes
+	// or other ordered invocations out of order.
+	const needsGuard = !client.cli && bridgeGuardMayRequireCheck(channel, args);
+	const dispatchKey = getBridgeDispatchKey('invoke', client.id, channel, args);
 
-	// A desktop-only channel is answered as if nobody had registered it: no
-	// handler is looked up and no listener is run, so the reply below is the one
-	// an unknown channel gets. See ipc/desktop-only-channels.ts.
-	const desktopOnly = isDesktopOnlyChannel(channel);
-	if (
-		(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
-		(channel === 'agents:getConfigValue' &&
-			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
-	) {
-		send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
-		return;
-	}
-	const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
-	const handler = desktopOnly ? undefined : handlers?.get(channel);
-	if (!handler) {
-		// Electron has TWO renderer→main directions and the bridge carries both
-		// over this one frame. `ipcRenderer.invoke` pairs with `ipcMain.handle`
-		// (an entry in `_invokeHandlers`, above); `ipcRenderer.send` is
-		// fire-and-forget and pairs with `ipcMain.on`, which is an ordinary
-		// EventEmitter listener and appears nowhere in that map.
-		//
-		// The web shim routes BOTH through `bridge.invoke`, because a WebSocket
-		// has no second channel to send on. So before this, every `send`-based
-		// API was a silent no-op on web-desktop: the server answered "No ipcMain
-		// handler registered", and the shim's `send` wrapper - fire-and-forget by
-		// contract, so it cannot throw at the caller - logged it to the console
-		// and swallowed it. `tabs:aiTabClosed` is the one that bites in practice
-		// (closing a tab from a browser left its armed dispatch callbacks armed),
-		// but the failure is per-DIRECTION, not per-channel: any `send` API added
-		// later is born broken on the web the same way.
-		//
-		// Emitting is the honest equivalent of what `ipcRenderer.send` does, and
-		// it grants no new authority: this same function already dispatches every
-		// registered invoke handler to an authenticated client, so a `send`
-		// listener is strictly less reachable than what is already exposed.
+	const dispatchInvoke = (): DispatchStepResult => {
+		// A desktop-only channel is answered as if nobody had registered it: no
+		// handler is looked up and no listener is run, so the reply below is the one
+		// an unknown channel gets. See ipc/desktop-only-channels.ts.
+		const desktopOnly = isDesktopOnlyChannel(channel);
+		if (
+			(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
+			(channel === 'agents:getConfigValue' &&
+				(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+		) {
+			send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
+			return { kind: 'done' };
+		}
+		const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
+		const handler = desktopOnly ? undefined : handlers?.get(channel);
 		const bridgeActor: BrowserEffectActor = client.cli
 			? { actor: 'cli', clientId: client.id }
 			: {
@@ -425,81 +535,148 @@ export async function handleBridgeInvoke<
 					clientId: client.id,
 					...(client.user?.id ? { userId: client.user.id } : {}),
 				};
-		if (!desktopOnly && ipcMain.listenerCount(channel) > 0) {
-			try {
-				// Same acting-user context as the invoke path below: a `send`-style
-				// API mutates state too, and a turn started through one has to be
-				// attributed to the account that asked for it.
-				runWithLocalEffectActor(bridgeActor, () =>
-					runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
-				);
-				send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
-			} catch (err) {
-				const error = err instanceof Error ? err.message : String(err);
-				send(client, { type: 'bridge.response', requestId, ok: false, error });
+		if (!handler) {
+			// Electron has TWO renderer→main directions and the bridge carries both
+			// over this one frame. `ipcRenderer.invoke` pairs with `ipcMain.handle`
+			// (an entry in `_invokeHandlers`, above); `ipcRenderer.send` is
+			// fire-and-forget and pairs with `ipcMain.on`, which is an ordinary
+			// EventEmitter listener and appears nowhere in that map.
+			//
+			// The web shim routes BOTH through `bridge.invoke`, because a WebSocket
+			// has no second channel to send on. So before this, every `send`-based
+			// API was a silent no-op on web-desktop: the server answered "No ipcMain
+			// handler registered", and the shim's `send` wrapper - fire-and-forget by
+			// contract, so it cannot throw at the caller - logged it to the console
+			// and swallowed it. `tabs:aiTabClosed` is the one that bites in practice
+			// (closing a tab from a browser left its armed dispatch callbacks armed),
+			// but the failure is per-DIRECTION, not per-channel: any `send` API added
+			// later is born broken on the web the same way.
+			//
+			// Emitting is the honest equivalent of what `ipcRenderer.send` does, and
+			// it grants no new authority: this same function already dispatches every
+			// registered invoke handler to an authenticated client, so a `send`
+			// listener is strictly less reachable than what is already exposed.
+			if (!desktopOnly && ipcMain.listenerCount(channel) > 0) {
+				try {
+					// Same acting-user context as the invoke path below: a `send`-style
+					// API mutates state too, and a turn started through one has to be
+					// attributed to the account that asked for it.
+					runWithLocalEffectActor(bridgeActor, () =>
+						runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
+					);
+					send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
+				} catch (err) {
+					const error = err instanceof Error ? err.message : String(err);
+					send(client, { type: 'bridge.response', requestId, ok: false, error });
+				}
+				return { kind: 'done' };
 			}
-			return;
+			send(client, {
+				type: 'bridge.response',
+				requestId,
+				ok: false,
+				error: `No ipcMain handler registered for channel "${channel}"`,
+			});
+			return { kind: 'done' };
 		}
+
+		try {
+			// The handler runs INSIDE the acting-user context, not beside it: the
+			// context has to be established before the call so every await the
+			// handler performs still reads the same account from `getActingUser()`.
+			// `client.user` is undefined for maestro-cli (admitted by its secret) and
+			// for every client when the gate is off, which reads as "the desktop".
+			if (channel === 'process:spawn') {
+				const config = args[0];
+				if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1)
+					throw new Error('Invalid remote spawn configuration');
+				// Admission to the generic bridge proves no human origin for this turn.
+				// Override caller claims before the native handler can mint its proof.
+				// The browser never sees the agent's own env vars (stripped from every
+				// reply), so restore them from the host record (#2088).
+				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
+			}
+			if (channel === 'agents:setConfig') {
+				const incoming = args[1];
+				const sanitizedIncoming =
+					incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+						? sanitizeRemoteConfiguration(incoming)
+						: null;
+				if (
+					!incoming ||
+					typeof incoming !== 'object' ||
+					Array.isArray(incoming) ||
+					(sanitizedIncoming !== incoming &&
+						JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
+				) {
+					throw new Error('Provider credentials must be managed on the host');
+				}
+				const getConfig = handlers?.get('agents:getConfig');
+				if (!getConfig) throw new Error('Host agent configuration is unavailable');
+				const outcome = Promise.resolve()
+					.then(async () => {
+						const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
+						const mergedArgs = [args[0], { ...existing, ...incoming }];
+						return await runWithLocalEffectActor(bridgeActor, () =>
+							runAsActingUser(client.user, () => handler(event, ...mergedArgs))
+						);
+					})
+					.then(
+						(value) => ({ ok: true as const, value }),
+						(error) => ({ ok: false as const, error })
+					);
+				return { kind: 'promise', outcome };
+			}
+			const rawResult = runWithLocalEffectActor(bridgeActor, () =>
+				runAsActingUser(client.user, () => handler(event, ...args))
+			);
+			const outcome = Promise.resolve(rawResult).then(
+				(value) => ({ ok: true as const, value }),
+				(error) => ({ ok: false as const, error })
+			);
+			return { kind: 'promise', outcome };
+		} catch (error) {
+			return { kind: 'promise', outcome: Promise.resolve({ ok: false as const, error }) };
+		}
+	};
+
+	const dispatchResult = await runOrderedBridgeDispatch(
+		client,
+		dispatchKey,
+		needsGuard,
+		channel,
+		args,
+		(violation) => {
+			logger.warn(`Refused bridge call "${channel}" from ${client.id}: ${violation}`, LOG_CONTEXT);
+			send(client, { type: 'bridge.response', requestId, ok: false, error: violation });
+		},
+		(err) => {
+			const error = err instanceof Error ? err.message : String(err);
+			logger.warn(`Bridge guard failed for "${channel}" from ${client.id}: ${error}`, LOG_CONTEXT);
+			send(client, { type: 'bridge.response', requestId, ok: false, error });
+		},
+		dispatchInvoke
+	);
+
+	if (dispatchResult.kind !== 'promise') return;
+
+	const settled = await dispatchResult.outcome;
+	if (!settled.ok) {
+		const error = settled.error instanceof Error ? settled.error.message : String(settled.error);
 		send(client, {
 			type: 'bridge.response',
 			requestId,
 			ok: false,
-			error: `No ipcMain handler registered for channel "${channel}"`,
+			error,
 		});
 		return;
 	}
-
 	try {
-		// The handler runs INSIDE the acting-user context, not beside it: the
-		// context has to be established before the call so every await the
-		// handler performs still reads the same account from `getActingUser()`.
-		// `client.user` is undefined for maestro-cli (admitted by its secret) and
-		// for every client when the gate is off, which reads as "the desktop".
-		if (channel === 'process:spawn') {
-			const config = args[0];
-			if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1)
-				throw new Error('Invalid remote spawn configuration');
-			// Admission to the generic bridge proves no human origin for this turn.
-			// Override caller claims before the native handler can mint its proof.
-			// The browser never sees the agent's own env vars (stripped from every
-			// reply), so restore them from the host record (#2088).
-			args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
-		}
-		if (channel === 'agents:setConfig') {
-			const incoming = args[1];
-			const sanitizedIncoming =
-				incoming && typeof incoming === 'object' && !Array.isArray(incoming)
-					? sanitizeRemoteConfiguration(incoming)
-					: null;
-			if (
-				!incoming ||
-				typeof incoming !== 'object' ||
-				Array.isArray(incoming) ||
-				(sanitizedIncoming !== incoming &&
-					JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
-			) {
-				throw new Error('Provider credentials must be managed on the host');
-			}
-			const getConfig = handlers?.get('agents:getConfig');
-			if (!getConfig) throw new Error('Host agent configuration is unavailable');
-			const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
-			args = [args[0], { ...existing, ...incoming }];
-		}
-		const bridgeActor: BrowserEffectActor = client.cli
-			? { actor: 'cli', clientId: client.id }
-			: {
-					actor: 'browser',
-					clientId: client.id,
-					...(client.user?.id ? { userId: client.user.id } : {}),
-				};
-		const result = await runWithLocalEffectActor(bridgeActor, () =>
-			runAsActingUser(client.user, () => handler(event, ...args))
-		);
 		send(client, {
 			type: 'bridge.response',
 			requestId,
 			ok: true,
-			result: sanitizeRemoteResult(channel, result),
+			result: sanitizeRemoteResult(channel, settled.value),
 		});
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
@@ -520,10 +697,19 @@ export async function handleBridgeInvoke<
  */
 export async function handleBridgeSend<
 	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
-		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated' | 'federationPeer'>>,
 >(client: TClient, message: SendMessage): Promise<void> {
 	const channel = message.channel;
 	if (typeof channel !== 'string' || !channel) return;
+
+	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
+	if (client.federationPeer === true && channel.startsWith('federation:')) {
+		logger.warn(
+			`Refused bridge.send federation channel "${channel}" from federationPeer ${client.id}`,
+			LOG_CONTEXT
+		);
+		return;
+	}
 
 	let args = Array.isArray(message.args) ? message.args.slice() : [];
 	if (Array.isArray(message.undefinedArgIndices)) {
@@ -550,96 +736,136 @@ export async function handleBridgeSend<
 		return;
 	}
 
-	if (!client.cli) {
-		const violation = bridgeGuardViolation(channel, args);
-		if (violation) {
+	const needsGuard = !client.cli && bridgeGuardMayRequireCheck(channel, args);
+	const dispatchKey = getBridgeDispatchKey('send', client.id, channel, args);
+
+	const dispatchSend = (): DispatchStepResult => {
+		if (isDesktopOnlyChannel(channel)) return { kind: 'done' };
+		if (
+			(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
+			(channel === 'agents:getConfigValue' &&
+				(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+		) {
+			return { kind: 'done' };
+		}
+
+		const event = {
+			...FAKE_EVENT,
+			clientId: client.id,
+			cli: client.cli === true,
+			federationPeer: client.federationPeer === true,
+			isCallerActive: () => {
+				if (client.socket?.readyState !== 1 || client.isAuthorized?.() !== true) return false;
+				if (!hostCallerRuns.isRunClient(client)) return true;
+				const caller = hostCallerRuns.resolve(client);
+				if (!caller) return false;
+				caller.assertActive();
+				return true;
+			},
+		};
+		const bridgeActor: BrowserEffectActor = client.cli
+			? { actor: 'cli', clientId: client.id }
+			: {
+					actor: 'browser',
+					clientId: client.id,
+					...(client.user?.id ? { userId: client.user.id } : {}),
+				};
+
+		if (ipcMain.listenerCount(channel) > 0) {
+			try {
+				runWithLocalEffectActor(bridgeActor, () =>
+					runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
+				);
+			} catch (err) {
+				const error = err instanceof Error ? err.message : String(err);
+				logger.warn(`bridge.send listener "${channel}" failed: ${error}`, LOG_CONTEXT);
+			}
+			return { kind: 'done' };
+		}
+
+		const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
+		const handler = handlers?.get(channel);
+		if (!handler) return { kind: 'done' };
+
+		try {
+			if (channel === 'process:spawn') {
+				const config = args[0];
+				if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1) {
+					throw new Error('Invalid remote spawn configuration');
+				}
+				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
+			}
+			if (channel === 'agents:setConfig') {
+				const incoming = args[1];
+				const sanitizedIncoming =
+					incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+						? sanitizeRemoteConfiguration(incoming)
+						: null;
+				if (
+					!incoming ||
+					typeof incoming !== 'object' ||
+					Array.isArray(incoming) ||
+					(sanitizedIncoming !== incoming &&
+						JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
+				) {
+					throw new Error('Provider credentials must be managed on the host');
+				}
+				const getConfig = handlers?.get('agents:getConfig');
+				if (!getConfig) throw new Error('Host agent configuration is unavailable');
+				const outcome = Promise.resolve()
+					.then(async () => {
+						const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
+						const mergedArgs = [args[0], { ...existing, ...incoming }];
+						return await runWithLocalEffectActor(bridgeActor, () =>
+							runAsActingUser(client.user, () => handler(event, ...mergedArgs))
+						);
+					})
+					.then(
+						(value) => ({ ok: true as const, value }),
+						(error) => ({ ok: false as const, error })
+					);
+				return { kind: 'promise', outcome };
+			}
+			const rawResult = runWithLocalEffectActor(bridgeActor, () =>
+				runAsActingUser(client.user, () => handler(event, ...args))
+			);
+			const outcome = Promise.resolve(rawResult).then(
+				(value) => ({ ok: true as const, value }),
+				(error) => ({ ok: false as const, error })
+			);
+			return { kind: 'promise', outcome };
+		} catch (error) {
+			return { kind: 'promise', outcome: Promise.resolve({ ok: false as const, error }) };
+		}
+	};
+
+	const dispatchResult = await runOrderedBridgeDispatch(
+		client,
+		dispatchKey,
+		needsGuard,
+		channel,
+		args,
+		(violation) => {
 			logger.warn(
 				`Refused bridge.send call "${channel}" from ${client.id}: ${violation}`,
 				LOG_CONTEXT
 			);
-			return;
-		}
-	}
-
-	if (isDesktopOnlyChannel(channel)) return;
-	if (
-		(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
-		(channel === 'agents:getConfigValue' &&
-			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
-	) {
-		return;
-	}
-
-	const event = {
-		...FAKE_EVENT,
-		clientId: client.id,
-		cli: client.cli === true,
-		isCallerActive: () => {
-			if (client.socket?.readyState !== 1 || client.isAuthorized?.() !== true) return false;
-			if (!hostCallerRuns.isRunClient(client)) return true;
-			const caller = hostCallerRuns.resolve(client);
-			if (!caller) return false;
-			caller.assertActive();
-			return true;
 		},
-	};
-	const bridgeActor: BrowserEffectActor = client.cli
-		? { actor: 'cli', clientId: client.id }
-		: {
-				actor: 'browser',
-				clientId: client.id,
-				...(client.user?.id ? { userId: client.user.id } : {}),
-			};
-
-	if (ipcMain.listenerCount(channel) > 0) {
-		try {
-			runWithLocalEffectActor(bridgeActor, () =>
-				runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
-			);
-		} catch (err) {
+		(err) => {
 			const error = err instanceof Error ? err.message : String(err);
-			logger.warn(`bridge.send listener "${channel}" failed: ${error}`, LOG_CONTEXT);
-		}
-		return;
-	}
+			logger.warn(
+				`Bridge guard failed for bridge.send "${channel}" from ${client.id}: ${error}`,
+				LOG_CONTEXT
+			);
+		},
+		dispatchSend
+	);
 
-	const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
-	const handler = handlers?.get(channel);
-	if (!handler) return;
+	if (dispatchResult.kind !== 'promise') return;
 
-	try {
-		if (channel === 'process:spawn') {
-			const config = args[0];
-			if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1) {
-				throw new Error('Invalid remote spawn configuration');
-			}
-			args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
-		}
-		if (channel === 'agents:setConfig') {
-			const incoming = args[1];
-			const sanitizedIncoming =
-				incoming && typeof incoming === 'object' && !Array.isArray(incoming)
-					? sanitizeRemoteConfiguration(incoming)
-					: null;
-			if (
-				!incoming ||
-				typeof incoming !== 'object' ||
-				Array.isArray(incoming) ||
-				(sanitizedIncoming !== incoming &&
-					JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
-			) {
-				throw new Error('Provider credentials must be managed on the host');
-			}
-			const getConfig = handlers?.get('agents:getConfig');
-			if (!getConfig) throw new Error('Host agent configuration is unavailable');
-			const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
-			args = [args[0], { ...existing, ...incoming }];
-		}
-		await runWithLocalEffectActor(bridgeActor, () =>
-			runAsActingUser(client.user, () => handler(event, ...args))
-		);
-	} catch (err) {
-		const error = err instanceof Error ? err.message : String(err);
+	const settled = await dispatchResult.outcome;
+	if (!settled.ok) {
+		const error = settled.error instanceof Error ? settled.error.message : String(settled.error);
 		logger.warn(`bridge.send handler "${channel}" failed: ${error}`, LOG_CONTEXT);
 	}
 }
@@ -668,4 +894,11 @@ export function isBridgeInvokeEvent(event: unknown): boolean {
 /** Whether the bridge admitted this caller with the CLI secret (including Federation peers). */
 export function isCliBridgeInvokeEvent(event: unknown): boolean {
 	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
+}
+
+/** Whether the bridge admitted this caller as a paired Federation peer (`?federationPeer=1`). */
+export function isFederationPeerBridgeInvokeEvent(event: unknown): boolean {
+	return (
+		isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true
+	);
 }

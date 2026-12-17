@@ -40,7 +40,11 @@ import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
-import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
+import {
+	handleProcessSpawn,
+	cancelPendingDesktopSpawns,
+	registerPendingDesktopSpawn,
+} from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
@@ -48,6 +52,11 @@ import {
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
 import {
 	TRANSCRIPT_CHANGED_CHANNEL,
@@ -326,9 +335,28 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		resolveHarnessInteractionResponse(response, harnessControlOwner(event))
 	);
 
+	const isPairedStationProcess = (
+		processSessionId: string,
+		sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: string | null }
+	): boolean => {
+		if (isPairedStationRemoteId(sessionSshRemoteConfig?.remoteId)) return true;
+		const sessions = deps.sessionsStore?.get('sessions', []) ?? [];
+		return sessions.some(
+			(session) =>
+				!!session &&
+				typeof session.id === 'string' &&
+				(processSessionId === session.id || processSessionId.startsWith(`${session.id}-`)) &&
+				isPairedStationSession(session)
+		);
+	};
+
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
+		// Paired Zero-SSH Federation station sessions never spawn local or SSH processes on the hub.
+		if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+			throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		}
 		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
 		// and so does a named stateless helper (`HOSTED_STATELESS_HELPERS`): it writes nothing into
@@ -623,9 +651,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		withIpcErrorLogging(handlerOpts('interrupt'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
 			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Interrupting process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -639,9 +668,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		withIpcErrorLogging(handlerOpts('kill'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
 			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Killing process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -869,6 +899,17 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				) {
 					return changedDestination;
 				}
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn(
+						'Refusing terminal tab spawn for paired Zero-SSH station session',
+						LOG_CONTEXT,
+						{
+							sessionId: config.sessionId,
+						}
+					);
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
+
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -946,8 +987,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						if (sshResult.config.privateKeyPath) {
 							sshArgs.push('-i', sshResult.config.privateKeyPath);
 						}
-						if (sshResult.config.port && sshResult.config.port !== 22) {
-							sshArgs.push('-p', String(sshResult.config.port));
+						// Match agent launches so a default Port in ~/.ssh/config cannot
+						// redirect commands for a remote configured with an explicit port.
+						const port = sshResult.config.port ?? 22;
+						if (!sshResult.config.useSshConfig || port !== 22) {
+							sshArgs.push('-p', String(port));
 						}
 
 						// -t forces PTY allocation, required for interactive SSH terminals
@@ -1002,10 +1046,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						// tracker, so a host that dropped raises the same dialog as an agent.
 						const terminalSessionId = config.sessionId;
 						const remoteId = sshResult.config.id;
+						const pending = oneShotCommand
+							? registerPendingDesktopSpawn(terminalSessionId)
+							: undefined;
 						let dispose: (() => void) | undefined;
 						let settledSuccessfully = false;
 						try {
 							const command = await resolveSshPath();
+							if (pending?.signal.aborted) {
+								return { success: false, pid: 0, error: 'The terminal command was cancelled.' };
+							}
 							const result = processManager.spawn({
 								sessionId: config.sessionId,
 								reuseTerminal: true,
@@ -1053,6 +1103,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							invalidateActiveProcessesCache();
 							return settled;
 						} finally {
+							pending?.release();
 							if (!settledSuccessfully) dispose?.();
 							const current = sshTerminalExits.get(terminalSessionId);
 							if (current && current.process !== processManager.get(terminalSessionId))
@@ -1108,6 +1159,13 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn('Refusing runCommand for paired Zero-SSH station session', LOG_CONTEXT, {
+						sessionId: config.sessionId,
+					});
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
+
 				logger.warn(
 					'process:runCommand is deprecated - use process:spawnTerminalTab for persistent PTY sessions'
 				);

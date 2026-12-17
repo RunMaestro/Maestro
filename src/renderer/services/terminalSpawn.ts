@@ -32,6 +32,10 @@ import { captureException } from '../utils/sentry';
 import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
 import { canonicalJson } from '../../shared/canonicalJson';
+import {
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../shared/executionTarget';
 import type { Session, TerminalTab } from '../types';
 
 /**
@@ -180,6 +184,12 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		spawnInFlight.has(terminalSessionId)
 	)
 		return;
+
+	if (isPairedStationSession(session)) {
+		onSpawnFailure(tabId, PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		return;
+	}
+
 	spawnInFlight.add(terminalSessionId);
 	const pending = pendingCommands.get(terminalSessionId);
 	pending?.clear();

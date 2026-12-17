@@ -46,7 +46,7 @@ import { formatCost, formatRelativeTime, formatTokensCompact } from '../../../sh
 import { FilterInput } from '../ui/FilterInput';
 import { buildSampleCrewRoster, buildSampleCrewTask, useCrewStore } from '../../stores/crewStore';
 import { useModalStore } from '../../stores/modalStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { useSessionStore, updateAiTab } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
@@ -676,18 +676,7 @@ export function CrewStageView({
 				});
 				return;
 			}
-			useSessionStore.getState().setSessions((prev) =>
-				prev.map((s) =>
-					s.id !== liveSession.id
-						? s
-						: {
-								...s,
-								aiTabs: s.aiTabs.map((t) =>
-									t.id === candidateTabId ? { ...t, inputValue: prompt } : t
-								),
-							}
-				)
-			);
+			updateAiTab(liveSession.id, candidateTabId, { inputValue: prompt });
 			useComposerInputStore.getState().loadAiDraft(candidateTabId, prompt, 'off');
 			notifyToast({
 				color: 'green',

@@ -8,7 +8,7 @@ import { useBridgeReconnectRetry } from './useBridgeRecoverableQuery';
 import { Modal } from '../ui/Modal';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { updateAiTab } from '../../stores/sessionStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -160,24 +160,10 @@ export function OmpStackModal({
 					? `${role.provider}/${role.modelId}`
 					: (role.modelId ?? role.spec);
 			if (session && activeTab) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) =>
-						s.id !== session.id
-							? s
-							: {
-									...s,
-									aiTabs: s.aiTabs.map((t) =>
-										t.id === activeTab.id
-											? {
-													...t,
-													customModel: fullModel,
-													...(role.effort ? { customEffort: role.effort } : {}),
-												}
-											: t
-									),
-								}
-					)
-				);
+				updateAiTab(session.id, activeTab.id, {
+					customModel: fullModel,
+					...(role.effort ? { customEffort: role.effort } : {}),
+				});
 			}
 			if (runtime?.warm && processKey) {
 				await switchModelRole(processKey, activeTab?.id, role);
@@ -197,18 +183,7 @@ export function OmpStackModal({
 		setBusyKey(`think:${level}`);
 		try {
 			if (session && activeTab) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) =>
-						s.id !== session.id
-							? s
-							: {
-									...s,
-									aiTabs: s.aiTabs.map((t) =>
-										t.id === activeTab.id ? { ...t, customEffort: level } : t
-									),
-								}
-					)
-				);
+				updateAiTab(session.id, activeTab.id, { customEffort: level });
 			}
 			if (runtime?.warm && processKey) {
 				await setThinkingLevel(processKey, activeTab?.id, level);
@@ -262,18 +237,7 @@ export function OmpStackModal({
 		setBusyKey(`model:${modelId}`);
 		try {
 			if (session && activeTab) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) =>
-						s.id !== session.id
-							? s
-							: {
-									...s,
-									aiTabs: s.aiTabs.map((t) =>
-										t.id === activeTab.id ? { ...t, customModel: modelId } : t
-									),
-								}
-					)
-				);
+				updateAiTab(session.id, activeTab.id, { customModel: modelId });
 			}
 			if (runtime?.warm && processKey) {
 				await switchModelRole(processKey, activeTab?.id, {

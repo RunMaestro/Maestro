@@ -16,7 +16,7 @@
  * - /:token - Invalid token catch-all, redirect to GitHub
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
@@ -40,9 +40,10 @@ const REDIRECT_URL = 'https://runmaestro.ai';
  * Prevents blocking file reads on every request.
  */
 const MIN_STATIC_COMPRESS_BYTES = 1024;
+const MAX_STATIC_CACHE_ENTRIES = 16;
+const MAX_STATIC_CACHE_BYTES = 2 * 1024 * 1024;
 
 interface CachedFile {
-	content: string;
 	buf: Buffer;
 	etag: string;
 	br?: Buffer;
@@ -51,6 +52,43 @@ interface CachedFile {
 }
 
 const fileCache = new Map<string, CachedFile>();
+let fileCacheBytes = 0;
+
+function cachedFileSize(entry: CachedFile): number {
+	return entry.buf.length + (entry.br?.length ?? 0) + (entry.gzip?.length ?? 0);
+}
+
+function evictFileCache(incomingBytes: number): void {
+	while (
+		fileCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(fileCacheBytes + incomingBytes > MAX_STATIC_CACHE_BYTES && fileCache.size > 0)
+	) {
+		const oldestKey = fileCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = fileCache.get(oldestKey);
+		if (oldest) fileCacheBytes -= cachedFileSize(oldest);
+		fileCache.delete(oldestKey);
+	}
+}
+
+function putFileCache(filePath: string, entry: CachedFile): void {
+	const size = cachedFileSize(entry);
+	if (size > MAX_STATIC_CACHE_BYTES) return;
+	const existing = fileCache.get(filePath);
+	if (existing) {
+		fileCacheBytes -= cachedFileSize(existing);
+		fileCache.delete(filePath);
+	}
+	evictFileCache(size);
+	if (fileCacheBytes + size > MAX_STATIC_CACHE_BYTES) return;
+	fileCache.set(filePath, entry);
+	fileCacheBytes += size;
+}
+
+function touchFileCache(filePath: string, entry: CachedFile): void {
+	fileCache.delete(filePath);
+	fileCache.set(filePath, entry);
+}
 
 function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
 	if (!header) return false;
@@ -72,74 +110,182 @@ interface CachedBinaryAsset {
 
 interface CachedIndexTemplate {
 	html: string;
+	bytes: number;
 	mtimeNs: bigint;
 	ctimeNs: bigint;
 	size: bigint;
 }
 
 const ogImageCache = new Map<string, CachedBinaryAsset>();
+let ogImageCacheBytes = 0;
 const indexTemplateCache = new Map<string, CachedIndexTemplate>();
+let indexTemplateCacheBytes = 0;
+// Monotonic generation bumped on every cache clear so in-flight async reads
+// that started before clear/stop cannot repopulate cleared caches when they settle.
+let staticCacheGeneration = 0;
+
+/** Clear all in-memory static route caches (invoked on `WebServer.stop()`). */
+export function clearStaticRouteCaches(): void {
+	staticCacheGeneration += 1;
+	fileCache.clear();
+	fileCacheBytes = 0;
+	ogImageCache.clear();
+	ogImageCacheBytes = 0;
+	indexTemplateCache.clear();
+	indexTemplateCacheBytes = 0;
+}
+
+/** Inspect static route cache utilization (used in tests and diagnostics). */
+export function getStaticRouteCacheStats(): {
+	fileEntries: number;
+	fileBytes: number;
+	ogImageEntries: number;
+	ogImageBytes: number;
+	indexTemplateEntries: number;
+	indexTemplateBytes: number;
+} {
+	return {
+		fileEntries: fileCache.size,
+		fileBytes: fileCacheBytes,
+		ogImageEntries: ogImageCache.size,
+		ogImageBytes: ogImageCacheBytes,
+		indexTemplateEntries: indexTemplateCache.size,
+		indexTemplateBytes: indexTemplateCacheBytes,
+	};
+}
+
+function putOgImageCache(filePath: string, entry: CachedBinaryAsset): void {
+	const size = entry.data.length;
+	if (size > MAX_STATIC_CACHE_BYTES) return;
+	const existing = ogImageCache.get(filePath);
+	if (existing) {
+		ogImageCacheBytes -= existing.data.length;
+		ogImageCache.delete(filePath);
+	}
+	while (
+		ogImageCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(ogImageCacheBytes + size > MAX_STATIC_CACHE_BYTES && ogImageCache.size > 0)
+	) {
+		const oldestKey = ogImageCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = ogImageCache.get(oldestKey);
+		if (oldest) ogImageCacheBytes -= oldest.data.length;
+		ogImageCache.delete(oldestKey);
+	}
+	if (ogImageCacheBytes + size > MAX_STATIC_CACHE_BYTES) return;
+	ogImageCache.set(filePath, entry);
+	ogImageCacheBytes += size;
+}
+
+function putIndexTemplateCache(cacheKey: string, entry: CachedIndexTemplate): void {
+	if (entry.bytes > MAX_STATIC_CACHE_BYTES) return;
+	const existing = indexTemplateCache.get(cacheKey);
+	if (existing) {
+		indexTemplateCacheBytes -= existing.bytes;
+		indexTemplateCache.delete(cacheKey);
+	}
+	while (
+		indexTemplateCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(indexTemplateCacheBytes + entry.bytes > MAX_STATIC_CACHE_BYTES && indexTemplateCache.size > 0)
+	) {
+		const oldestKey = indexTemplateCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = indexTemplateCache.get(oldestKey);
+		if (oldest) indexTemplateCacheBytes -= oldest.bytes;
+		indexTemplateCache.delete(oldestKey);
+	}
+	if (indexTemplateCacheBytes + entry.bytes > MAX_STATIC_CACHE_BYTES) return;
+	indexTemplateCache.set(cacheKey, entry);
+	indexTemplateCacheBytes += entry.bytes;
+}
 
 async function readMtimeCachedBuffer(filePath: string): Promise<Buffer | null> {
+	const cacheGeneration = staticCacheGeneration;
 	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
 	try {
 		stat = await fsPromises.stat(filePath, { bigint: true });
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-			ogImageCache.delete(filePath);
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = ogImageCache.get(filePath);
+				if (existing) {
+					ogImageCacheBytes -= existing.data.length;
+					ogImageCache.delete(filePath);
+				}
+			}
 			return null;
 		}
 		throw err;
 	}
-	const cached = ogImageCache.get(filePath);
-	if (
-		cached &&
-		cached.mtimeNs === stat.mtimeNs &&
-		cached.ctimeNs === stat.ctimeNs &&
-		cached.size === stat.size
-	) {
-		return cached.data;
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = ogImageCache.get(filePath);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			ogImageCache.delete(filePath);
+			ogImageCache.set(filePath, cached);
+			return cached.data;
+		}
 	}
 	const data = await fsPromises.readFile(filePath);
-	ogImageCache.set(filePath, {
-		data,
-		mtimeNs: stat.mtimeNs,
-		ctimeNs: stat.ctimeNs,
-		size: stat.size,
-	});
+	if (cacheGeneration === staticCacheGeneration) {
+		putOgImageCache(filePath, {
+			data,
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
 	return data;
 }
 
 async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promise<string | null> {
+	const cacheGeneration = staticCacheGeneration;
 	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
+	const cacheKey = `${token}\0${indexPath}`;
 	try {
 		stat = await fsPromises.stat(indexPath, { bigint: true });
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-			indexTemplateCache.delete(`${token}\0${indexPath}`);
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = indexTemplateCache.get(cacheKey);
+				if (existing) {
+					indexTemplateCacheBytes -= existing.bytes;
+					indexTemplateCache.delete(cacheKey);
+				}
+			}
 			return null;
 		}
 		throw err;
 	}
-	const cacheKey = `${token}\0${indexPath}`;
-	const cached = indexTemplateCache.get(cacheKey);
-	if (
-		cached &&
-		cached.mtimeNs === stat.mtimeNs &&
-		cached.ctimeNs === stat.ctimeNs &&
-		cached.size === stat.size
-	) {
-		return cached.html;
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = indexTemplateCache.get(cacheKey);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			indexTemplateCache.delete(cacheKey);
+			indexTemplateCache.set(cacheKey, cached);
+			return cached.html;
+		}
 	}
 	let html = await fsPromises.readFile(indexPath, 'utf-8');
 	html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
 	html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
-	indexTemplateCache.set(cacheKey, {
-		html,
-		mtimeNs: stat.mtimeNs,
-		ctimeNs: stat.ctimeNs,
-		size: stat.size,
-	});
+	if (cacheGeneration === staticCacheGeneration) {
+		putIndexTemplateCache(cacheKey, {
+			html,
+			bytes: Buffer.byteLength(html, 'utf8'),
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
 	return html;
 }
 
@@ -150,29 +296,28 @@ async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promi
 function getCachedStaticFile(filePath: string): CachedFile | null {
 	const cached = fileCache.get(filePath);
 	if (cached !== undefined) {
+		touchFileCache(filePath, cached);
 		return cached.exists ? cached : null;
 	}
 
 	// First access - read from disk and cache
 	if (!existsSync(filePath)) {
-		fileCache.set(filePath, { content: '', buf: Buffer.alloc(0), etag: '', exists: false });
+		putFileCache(filePath, { buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
 
 	try {
-		const content = readFileSync(filePath, 'utf-8');
-		const buf = Buffer.from(content, 'utf8');
+		const buf = readFileSync(filePath);
 		const digest = createHash('sha256').update(buf).digest('base64url').slice(0, 16);
 		const entry: CachedFile = {
-			content,
 			buf,
 			etag: `W/"${digest}"`,
 			exists: true,
 		};
-		fileCache.set(filePath, entry);
+		putFileCache(filePath, entry);
 		return entry;
 	} catch {
-		fileCache.set(filePath, { content: '', buf: Buffer.alloc(0), etag: '', exists: false });
+		putFileCache(filePath, { buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
 }
@@ -184,6 +329,7 @@ function getCachedStaticFile(filePath: string): CachedFile | null {
 function sendCachedPwaAsset(
 	request: FastifyRequest,
 	reply: FastifyReply,
+	filePath: string,
 	entry: CachedFile,
 	contentType: string
 ) {
@@ -199,25 +345,53 @@ function sendCachedPwaAsset(
 			? negotiateAssetEncoding(request?.headers?.['accept-encoding'])
 			: null;
 	if (encoding === 'br') {
-		entry.br ??= brotliCompressSync(entry.buf, {
-			params: {
-				[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
-				[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-			},
-		});
+		if (!entry.br) {
+			const compressed = brotliCompressSync(entry.buf, {
+				params: {
+					[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+					[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+				},
+			});
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
+				entry.br = compressed;
+				fileCacheBytes += compressed.length;
+			} else {
+				if (typeof reply.header === 'function') {
+					reply.header('Content-Encoding', 'br');
+				}
+				return reply.type(contentType).send(compressed);
+			}
+		}
 		if (typeof reply.header === 'function') {
 			reply.header('Content-Encoding', 'br');
 		}
 		return reply.type(contentType).send(entry.br);
 	}
 	if (encoding === 'gzip') {
-		entry.gzip ??= gzipSync(entry.buf, { level: 6 });
+		if (!entry.gzip) {
+			const compressed = gzipSync(entry.buf, { level: 6 });
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
+				entry.gzip = compressed;
+				fileCacheBytes += compressed.length;
+			} else {
+				if (typeof reply.header === 'function') {
+					reply.header('Content-Encoding', 'gzip');
+				}
+				return reply.type(contentType).send(compressed);
+			}
+		}
 		if (typeof reply.header === 'function') {
 			reply.header('Content-Encoding', 'gzip');
 		}
 		return reply.type(contentType).send(entry.gzip);
 	}
-	return reply.type(contentType).send(entry.content);
+	return reply.type(contentType).send(entry.buf.toString('utf8'));
 }
 
 /**
@@ -360,7 +534,17 @@ export class StaticRoutes {
 			const origin = resolveRequestOrigin(request.headers as Record<string, unknown> | undefined);
 			const socialTags = origin ? buildSocialPreviewTags(origin) : '';
 
-			const html = baseHtml.replace('</head>', `${socialTags}${configScript}${pwaLinks}</head>`);
+			// Random 16-32 byte hex comment masks compressed HTML length per request
+			// as a BREACH mitigation for token-bearing desktop HTML (which is already
+			// same-origin only with no CORS). Preserves CSP and HTML validity.
+			const padLen = 16 + randomInt(17);
+			const breachMask = `<!--${randomBytes(Math.ceil(padLen / 2))
+				.toString('hex')
+				.slice(0, padLen)}-->`;
+			const html = baseHtml.replace(
+				'</head>',
+				`${socialTags}${configScript}${pwaLinks}${breachMask}</head>`
+			);
 
 			reply.type('text/html').send(html);
 		} catch (err) {
@@ -416,7 +600,7 @@ export class StaticRoutes {
 			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return sendCachedPwaAsset(request, reply, entry, 'application/json');
+			return sendCachedPwaAsset(request, reply, manifestPath, entry, 'application/json');
 		});
 
 		// PWA service worker (cached, token-free: safe for ETag + br/gzip)
@@ -429,7 +613,7 @@ export class StaticRoutes {
 			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return sendCachedPwaAsset(request, reply, entry, 'application/javascript');
+			return sendCachedPwaAsset(request, reply, swPath, entry, 'application/javascript');
 		});
 
 		// Web-desktop interface - the default UI at the token root.

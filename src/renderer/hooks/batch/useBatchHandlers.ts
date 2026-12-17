@@ -43,6 +43,7 @@ import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
 import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
+import { quitApp } from '../../services/appQuit';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
 import { captureException } from '../../utils/sentry';
@@ -860,6 +861,14 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// which is why this runs here rather than being surfaced as a warning
 			// the user has to act on.
 			await useFeedbackDraftStore.getState().saveActiveDraft();
+
+			// The user turned the warning off: quit (or close the window) at once.
+			// Same resume save as the modal's confirm path, so a running Auto Run
+			// still continues on the next launch.
+			if (!useSettingsStore.getState().confirmQuitWhileBusy) {
+				await quitApp();
+				return;
+			}
 
 			// Snapshot every active-operation source (busy agents, Auto Run, terminal
 			// tasks, Maestro Cue runs, group chats).

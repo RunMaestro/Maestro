@@ -363,6 +363,7 @@ export function createMockMaestro() {
 		},
 		autorun: {
 			readDoc: vi.fn().mockResolvedValue({ success: true, content: '' }),
+			countTasks: vi.fn().mockResolvedValue({ success: true, counts: {}, unreadable: [] }),
 			writeDoc: vi.fn().mockResolvedValue({ success: true }),
 			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
 			saveImage: vi.fn().mockResolvedValue({ success: true, path: 'images/test.png' }),
@@ -698,6 +699,11 @@ export function createMockMaestro() {
 			resendConfirmation: vi.fn().mockResolvedValue({ success: true }),
 			sync: vi.fn().mockResolvedValue({ success: true }),
 			getInstallationId: vi.fn().mockResolvedValue('test-installation-id'),
+			getStanding: vi.fn().mockResolvedValue({
+				success: false,
+				reason: 'not-registered',
+				error: 'This install is not registered on the leaderboard',
+			}),
 		},
 		symphony: {
 			getRegistry: vi.fn().mockResolvedValue({
@@ -730,6 +736,14 @@ export function createMockMaestro() {
 			onContributionStarted: vi.fn().mockReturnValue(() => {}),
 		},
 		app: {
+			getDiagnostics: vi.fn().mockResolvedValue({
+				version: '0.0.0-test',
+				commitHash: 'testhash',
+				platform: 'darwin',
+				arch: 'arm64',
+				osVersion: '15.0',
+				electron: '0.0.0',
+			}),
 			onQuitConfirmationRequest: vi.fn().mockReturnValue(() => {}),
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
@@ -1004,6 +1018,38 @@ export function createMockMaestro() {
 			onAuto: vi.fn(() => () => {}),
 			onEvent: vi.fn(() => () => {}),
 			onReset: vi.fn(() => () => {}),
+			onStationsChanged: vi.fn(() => () => {}),
+			createAgent: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
+			listProviders: vi.fn().mockResolvedValue({ ok: true, providers: [] }),
+			listModels: vi.fn().mockResolvedValue({ ok: true, models: [] }),
+			listPairedStations: vi.fn().mockResolvedValue([]),
+			removePairedStation: vi.fn().mockResolvedValue(false),
+			pairStatus: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairStart: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairStop: vi.fn().mockResolvedValue(undefined),
+			pairImport: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairRequest: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairSubmit: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairCancel: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			onPairState: vi.fn(() => () => {}),
 		},
 		// Synchronous platform string (replaces async os.getPlatform IPC)
 		platform: 'darwin',

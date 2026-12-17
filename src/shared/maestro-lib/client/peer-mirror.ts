@@ -90,6 +90,14 @@ export interface MirroredPeer {
 	 * no end stamp means (`turnFateAfter()`). Kept through a disconnect.
 	 */
 	hostKind?: HostKind;
+	/** High-level transport family (`ssh` or `paired`). */
+	transport?: 'ssh' | 'paired';
+	/** Specific transport mechanism used to reach this peer. */
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	/** Paired host's stable Maestro instance ID. */
+	instanceId?: string;
+	/** True for ephemeral transports such as Cloudflare quick tunnels. */
+	temporary?: boolean;
 }
 
 /**
@@ -115,6 +123,14 @@ export interface MirrorPeerSummary {
 	reportedSinceLink?: boolean;
 	/** `MirroredPeer.hostKind`. */
 	hostKind?: HostKind;
+	/** `MirroredPeer.transport`. */
+	transport?: 'ssh' | 'paired';
+	/** `MirroredPeer.transportKind`. */
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	/** `MirroredPeer.instanceId`. */
+	instanceId?: string;
+	/** `MirroredPeer.temporary`. */
+	temporary?: boolean;
 }
 
 /** A change a window applies to its own copy of a peer. */
@@ -159,6 +175,10 @@ export type MirrorEvent =
 export interface MirrorPush {
 	peerId: string;
 	event: MirrorEvent;
+	/** Monotonic event revision within the current PeerMirrorService generation. */
+	revision?: number;
+	/** Unique generation number for the PeerMirrorService instance that emitted this push. */
+	generation?: number;
 }
 
 /** The result of a rule: the next peer, and what to push. */
@@ -188,6 +208,10 @@ export function createMirroredPeer(input: {
 	peerId: string;
 	remoteId: string;
 	name: string;
+	transport?: 'ssh' | 'paired';
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	instanceId?: string;
+	temporary?: boolean;
 }): MirroredPeer {
 	return {
 		...input,
@@ -212,6 +236,10 @@ export function summarizePeer(peer: MirroredPeer): MirrorPeerSummary {
 		...(peer.lastSyncAt !== undefined ? { lastSyncAt: peer.lastSyncAt } : {}),
 		...(peer.reportedSinceLink ? { reportedSinceLink: true } : {}),
 		...(peer.hostKind ? { hostKind: peer.hostKind } : {}),
+		...(peer.transport ? { transport: peer.transport } : {}),
+		...(peer.transportKind ? { transportKind: peer.transportKind } : {}),
+		...(peer.instanceId ? { instanceId: peer.instanceId } : {}),
+		...(peer.temporary !== undefined ? { temporary: peer.temporary } : {}),
 	};
 }
 
@@ -652,7 +680,11 @@ export function applyPeerEvent(
 		case 'host.reconnecting':
 			return setPeerConnection(peer, 'reconnecting', peer.error);
 		case 'host.lost':
-			return setPeerConnection(peer, 'lost', event.reason);
+			return setPeerConnection(
+				peer,
+				event.code === 'pairing-revoked' ? 'pairing-revoked' : 'lost',
+				event.reason
+			);
 		case 'snapshot':
 			return replacePeerAgents(peer, event.agents, event.groups, ctx.now());
 		case 'agent.added':

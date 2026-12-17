@@ -251,6 +251,7 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.fileExplorerExpanded !== b.fileExplorerExpanded ||
 		a.customModel !== b.customModel ||
 		a.customEffort !== b.customEffort ||
+		a.cyberAccessProgram !== b.cyberAccessProgram ||
 		a.projectRoot !== b.projectRoot ||
 		a.fileTreeRoot !== b.fileTreeRoot ||
 		a.additionalDirectories !== b.additionalDirectories ||

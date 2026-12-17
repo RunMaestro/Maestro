@@ -21,7 +21,8 @@ import {
 	DownloadCloud,
 	UploadCloud,
 } from 'lucide-react';
-import { Modal } from './ui/Modal';
+import { TheatreModal } from './ui/TheatreModal';
+import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { Spinner } from './ui/Spinner';
 import { getStatusForeground } from '../../shared/colorContrast';
 import type { Theme, AutoRunStats, LeaderboardRegistration, KeyboardMasteryStats } from '../types';
@@ -943,14 +944,21 @@ export function LeaderboardRegistrationModal({
 	};
 
 	return (
-		<Modal
+		// Hung in the same gilt frame and velvet bar as About, which opens it.
+		<TheatreModal
 			theme={theme}
 			title={existingRegistration ? 'Update Leaderboard Registration' : 'Register for Leaderboard'}
-			headerIcon={<Trophy className="w-5 h-5" style={{ color: '#FFD700' }} />}
+			barLeading={
+				<Trophy
+					className="w-4 h-4 ml-1"
+					style={{ color: THEATRE_COLORS.goldBright }}
+					aria-hidden="true"
+				/>
+			}
 			priority={MODAL_PRIORITIES.LEADERBOARD_REGISTRATION}
 			onClose={onClose}
 			resizeKey="leaderboard-registration"
-			defaultSize={{ width: 480, height: 680 }}
+			width={480}
 			minSize={{ width: 360, height: 360 }}
 			cardClassName="select-none"
 			contentClassName="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 select-text"
@@ -1449,7 +1457,7 @@ export function LeaderboardRegistrationModal({
 					</p>
 				</div>
 			)}
-		</Modal>
+		</TheatreModal>
 	);
 }
 

@@ -11,6 +11,7 @@ import {
 	toggleCurtains,
 } from '../../../renderer/services/curtains';
 import { useCurtainsStore } from '../../../renderer/stores/curtainsStore';
+import { beginImeComposition } from '../../helpers/ime';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { CURTAIN_UP_STORAGE_KEY } from '../../../shared/curtains';
 
@@ -125,6 +126,7 @@ describe('installCurtainsKeyGuard', () => {
 			press('keydown', { key: 'Enter', code: 'Enter', isComposing: true }).defaultPrevented
 		).toBe(true);
 		// Safari confirms after compositionend: isComposing is false, keyCode is 229.
+		beginImeComposition();
 		expect(press('keydown', { key: 'Enter', code: 'Enter', keyCode: 229 }).defaultPrevented).toBe(
 			true
 		);

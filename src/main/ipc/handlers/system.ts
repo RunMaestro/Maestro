@@ -28,6 +28,7 @@ import { checkForUpdates, listRollbackTargets } from '../../update-checker';
 import { sendCheckin } from '../../checkin';
 import { setAllowPrerelease } from '../../auto-updater';
 import { getLiveModeController } from '../../web-server/live-mode';
+import type { StableLinkAction } from '../../../shared/stableLink';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
 import { MaestroSettings, SessionsData } from './persistence';
@@ -37,6 +38,7 @@ import type { BootstrapSettings } from '../../stores/types';
 import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
+import { getAppDiagnostics } from '../../utils/app-diagnostics';
 import { evaluateHostDeletePathSafety } from './ompWorkbench';
 
 /** Answered while startup has not registered the Live mode controller yet. */
@@ -506,6 +508,41 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			error: status?.remoteControlError ?? null,
 		};
 	});
+
+	// The user's own Cloudflare tunnel (fixed Remote Control address), through
+	// the same controller `maestro-cli live tunnel-config` reaches. The read never
+	// returns the token.
+	ipcMain.handle(
+		'tunnel:getNamedTunnel',
+		async () => getLiveModeController()?.getNamedTunnel() ?? null
+	);
+
+	ipcMain.handle(
+		'tunnel:setNamedTunnel',
+		async (_event, input: { hostname: string; tunnel: string } | null) => {
+			const liveMode = getLiveModeController();
+			if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, namedTunnel: null };
+			return liveMode.setNamedTunnel(input);
+		}
+	);
+
+	// The stable link through runmaestro.ai, through the same controller
+	// `maestro-cli live stable-link` reaches. The read never returns the write key.
+	ipcMain.handle(
+		'tunnel:getStableLink',
+		async () => getLiveModeController()?.getStableLink() ?? null
+	);
+
+	ipcMain.handle('tunnel:setStableLink', async (_event, action: StableLinkAction) => {
+		const liveMode = getLiveModeController();
+		if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, stableLink: null };
+		return liveMode.setStableLink(action);
+	});
+
+	// ============ App Handlers ============
+
+	// Version, build commit, OS and architecture (About Maestro's version plate)
+	ipcMain.handle('app:getDiagnostics', async () => getAppDiagnostics());
 
 	// ============ DevTools Handlers ============
 

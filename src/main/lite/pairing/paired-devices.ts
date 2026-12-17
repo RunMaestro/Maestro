@@ -3,7 +3,7 @@ import path from 'node:path';
 import { displayName, connectionOrigin } from '../discovery/types';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { createPrivateJsonStore, type PrivateJsonStore } from '../private-json-store';
-import { isValidDeviceCredential } from './protocol';
+import { isValidDeviceCredential, type PairedDevicePurpose } from './protocol';
 
 export interface PairedDevice {
 	id: string;
@@ -11,6 +11,7 @@ export interface PairedDevice {
 	instanceId: string;
 	origin: string;
 	createdAt: number;
+	purpose?: PairedDevicePurpose;
 }
 interface DeviceRecord extends PairedDevice {
 	verifier: string;
@@ -56,6 +57,7 @@ export class PairedDevices {
 				typeof row.instanceId !== 'string' ||
 				!row.instanceId ||
 				!Number.isSafeInteger(row.createdAt) ||
+				!(row.purpose === undefined || row.purpose === 'lite' || row.purpose === 'federation') ||
 				records.has(row.id)
 			)
 				throw new Error('Paired device registry is invalid.');
@@ -65,6 +67,7 @@ export class PairedDevices {
 				instanceId: row.instanceId,
 				origin: connectionOrigin(row.origin),
 				createdAt: row.createdAt,
+				...(row.purpose !== undefined ? { purpose: row.purpose } : {}),
 				verifier: row.verifier,
 			});
 		}
@@ -75,11 +78,19 @@ export class PairedDevices {
 			.filter((r) => r.instanceId === instanceId)
 			.map(({ verifier: _verifier, ...record }) => record);
 	}
-	async add(credential: string, name: string, instanceId: string, origin: string): Promise<void> {
+	async add(
+		credential: string,
+		name: string,
+		instanceId: string,
+		origin: string,
+		purpose?: PairedDevicePurpose
+	): Promise<void> {
 		await this.writes.enqueue(this.store?.file ?? 'devices', async () => {
 			await this.load();
 			if (!isValidDeviceCredential(credential) || !instanceId)
 				throw new Error('invalid-device-credential');
+			if (purpose !== undefined && purpose !== 'lite' && purpose !== 'federation')
+				throw new Error('invalid-device-purpose');
 			if (this.records.size >= 128) throw new Error('paired-device-limit');
 			const id = credential.split('.')[0];
 			if (this.records.has(id)) throw new Error('device-already-paired');
@@ -89,6 +100,7 @@ export class PairedDevices {
 				instanceId,
 				origin: connectionOrigin(origin),
 				createdAt: Date.now(),
+				...(purpose !== undefined ? { purpose } : {}),
 				verifier: digest(credential),
 			});
 			try {

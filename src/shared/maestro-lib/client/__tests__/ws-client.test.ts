@@ -2219,6 +2219,51 @@ describe('createWsMaestroClient', () => {
 				expect(tabs.ok && tabs.value[0].state).toBe('idle');
 			});
 
+			// CodeRabbit on #2359: a short turn can exit before its admission reply lands. The late
+			// reply must not start that turn again, or the tab stays busy with no exit to come.
+			it('leaves a tab idle when its turn exits before the admission reply lands', async () => {
+				let held: unknown;
+				bridge.typed.set('enqueue_command', (message) => {
+					held = message.requestId;
+					return 'silent';
+				});
+				const pending = client.turns.send(A1, A1_TAB, { text: 'quick' });
+				await vi.waitFor(() => expect(bridge.sent('enqueue_command')).toHaveLength(1));
+
+				bridge.pushBridgeEvent('process:data', PID, 'done');
+				bridge.pushBridgeEvent('process:exit', PID, 0, null);
+				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
+
+				bridge.push({
+					type: 'enqueue_command_result',
+					success: true,
+					tabId: A1_TAB,
+					queued: false,
+					requestId: held,
+				});
+				expect(await pending).toEqual({ ok: true, value: { status: 'started' } });
+				let tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+
+				// A stored record pushed afterwards keeps it idle: no running turn is left to re-mark it.
+				bridge.pushBridgeEvent('sessions:lifecycleSync', {
+					added: [],
+					updated: [agentRecord(A1, { name: 'After the quick turn' })],
+					removedIds: [],
+				});
+				await vi.waitFor(() =>
+					expect(events).toContainEqual(
+						expect.objectContaining({
+							type: 'agent.updated',
+							agent: expect.objectContaining({ name: 'After the quick turn' }),
+						})
+					)
+				);
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+				expect(turnKinds().filter((kind) => kind === 'started')).toHaveLength(1);
+			});
+
 			it('resolves the legacy process id to the agent active tab', async () => {
 				bridge.pushBridgeEvent('process:data', `${A1}-ai`, 'legacy');
 				await vi.waitFor(() => expect(turnKinds()).toContain('text'));

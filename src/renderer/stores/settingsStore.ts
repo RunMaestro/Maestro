@@ -80,6 +80,8 @@ import {
 import { sanitizeMediaItems, sanitizeMediaTimes } from '../utils/mediaItems';
 import { sanitizeMediaFloat } from '../utils/mediaFloatGeometry';
 import { logger } from '../utils/logger';
+import { persistSidePanelWidth, readPersistedSidePanelWidth } from '../utils/sidePanelWidth';
+import { persistClientViewSetting, readClientViewSetting } from '../utils/clientViewSettings';
 import { useUIStore } from './uiStore';
 import {
 	useSnoozeHistoryStore,
@@ -467,19 +469,39 @@ const corePersistedSettings = createPersistedSettings({
 		hydrate: (raw) => (typeof raw === 'boolean' ? (raw ? 'on' : 'off') : (raw as ThinkingMode)),
 	}),
 	showToolCalls: false,
+	// Side panel widths are per client: a web-desktop browser keeps its own copy
+	// and ignores the desktop's, so a reload triggered by a desktop change cannot
+	// resize the browser's panels (see sidePanelWidth.ts).
 	leftSidebarWidth: persistedSetting(256, {
 		sanitize: (value) => Math.max(256, Math.min(600, value)),
-		hydrate: (raw) => Math.max(256, Math.min(600, raw as number)),
+		persist: (value) => persistSidePanelWidth('leftSidebarWidth', value),
+		hydrate: (raw) => {
+			const width = readPersistedSidePanelWidth('leftSidebarWidth', raw);
+			return width === undefined ? undefined : Math.max(256, Math.min(600, width));
+		},
+		hydrateWhenMissing: true,
 	}),
 	rightPanelWidth: persistedSetting(384, {
 		sanitize: (value) => Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, value)),
-		hydrate: (raw) =>
-			Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, raw as number)),
+		persist: (value) => persistSidePanelWidth('rightPanelWidth', value),
+		hydrate: (raw) => {
+			const width = readPersistedSidePanelWidth('rightPanelWidth', raw);
+			return width === undefined
+				? undefined
+				: Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, width));
+		},
+		hydrateWhenMissing: true,
 	}),
 	concertoStageFloating: persistedSetting(false, { hydrate: isTrue }),
 	concertoStagePosition: persistedSetting<ModalPosition | null>(null, {
 		sanitize: (value) => (value ? normalizeModalPosition(value) : null),
-		hydrate: normalizeModalPosition,
+		// Per client, like the side panel widths above (see clientViewSettings.ts).
+		persist: (value) => persistClientViewSetting('concertoStagePosition', value),
+		hydrate: (raw) => {
+			const position = readClientViewSetting('concertoStagePosition', raw);
+			return position === undefined ? undefined : normalizeModalPosition(position);
+		},
+		hydrateWhenMissing: true,
 	}),
 	markdownEditMode: false,
 	chatRawTextMode: false,
@@ -647,6 +669,8 @@ const corePersistedSettings = createPersistedSettings({
 	bmadEnabled: true,
 	lastSelectedPromptId: persistedSetting<string | null>(null),
 	spellCheck: false,
+	// Ask before quitting or closing the main window while agents are working.
+	confirmQuitWhileBusy: true,
 	userJourneyEnabled: persistedSetting(true, {
 		// On unless explicitly switched off.
 		hydrateWhenMissing: true,
@@ -896,7 +920,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 				[key]: normalized,
 			};
 			set({ modalSizes: next });
-			window.maestro.settings.set('modalSizes', next);
+			persistClientViewSetting('modalSizes', next);
 		},
 
 		// Single-key counterpart to resetModalSizes, backing the double-click-to-reset
@@ -908,12 +932,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			const next = { ...current };
 			delete next[key];
 			set({ modalSizes: next });
-			window.maestro.settings.set('modalSizes', next);
+			persistClientViewSetting('modalSizes', next);
 		},
 
 		resetModalSizes: () => {
 			set({ modalSizes: {} });
-			window.maestro.settings.set('modalSizes', {});
+			persistClientViewSetting('modalSizes', {});
 		},
 
 		setTextareaHeight: (key, value) => {
@@ -925,7 +949,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 				[key]: normalized,
 			};
 			set({ textareaHeights: next });
-			window.maestro.settings.set('textareaHeights', next);
+			persistClientViewSetting('textareaHeights', next);
 		},
 
 		setCustomAICommands: (value) => {
@@ -1588,11 +1612,17 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['hasPriorInstallation'] !== undefined)
 			patch.hasPriorInstallation = Boolean(allSettings['hasPriorInstallation']);
 
-		if (allSettings['modalSizes'] !== undefined)
-			patch.modalSizes = sanitizeModalSizes(allSettings['modalSizes']);
+		// Modal sizes and textarea heights are per-screen like the panel widths: a
+		// web-desktop client reads its own copy (see clientViewSettings.ts).
+		const modalSizes = readClientViewSetting('modalSizes', allSettings['modalSizes']);
+		if (modalSizes !== undefined) patch.modalSizes = sanitizeModalSizes(modalSizes);
 
-		if (allSettings['textareaHeights'] !== undefined)
-			patch.textareaHeights = sanitizeTextareaHeights(allSettings['textareaHeights']);
+		const textareaHeights = readClientViewSetting(
+			'textareaHeights',
+			allSettings['textareaHeights']
+		);
+		if (textareaHeights !== undefined)
+			patch.textareaHeights = sanitizeTextareaHeights(textareaHeights);
 
 		// Logger settings
 		if (savedLogLevel !== undefined) patch.logLevel = savedLogLevel;
@@ -1730,8 +1760,13 @@ export async function loadAllSettings(): Promise<void> {
 		// Position and per-kind width only: the player's height is derived from
 		// whatever is loaded (audio has no picture, video wants its own aspect
 		// ratio), so it is not a stored number.
-		if (allSettings[MEDIA_FLOAT_SETTINGS_KEY] !== undefined) {
-			const float = sanitizeMediaFloat(allSettings[MEDIA_FLOAT_SETTINGS_KEY]);
+		// Per-screen too: a web-desktop client reads its own copy.
+		const mediaFloat = readClientViewSetting(
+			MEDIA_FLOAT_SETTINGS_KEY,
+			allSettings[MEDIA_FLOAT_SETTINGS_KEY]
+		);
+		if (mediaFloat !== undefined) {
+			const float = sanitizeMediaFloat(mediaFloat);
 			if (float)
 				useMediaPlaybackStore.setState({
 					floatPosition: { top: float.top, left: float.left },

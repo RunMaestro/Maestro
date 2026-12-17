@@ -9,7 +9,22 @@
 
 import { describe, it, expect } from 'vitest';
 
-import { validateSubscription } from '../../../../main/cue/config/cue-config-validator';
+import {
+	validateSettings,
+	validateSubscription,
+} from '../../../../main/cue/config/cue-config-validator';
+import {
+	CUE_CHAIN_DEPTH_BOUNDS,
+	CUE_CHAIN_RUNS_BOUNDS,
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
+	CUE_POLL_INTERVAL_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
+	getCuePolicyRule,
+} from '../../../../shared/cue/policy-registry';
 
 function errs(sub: unknown): string[] {
 	return validateSubscription(sub, 'sub');
@@ -530,7 +545,17 @@ describe('validateSubscription - github.label', () => {
 
 	it('rejects poll_minutes below 1', () => {
 		const found = errs({ ...base, poll_minutes: 0 });
-		expect(found.some((e) => /"poll_minutes" must be a number >= 1/.test(e))).toBe(true);
+		expect(found.some((e) => /"poll_minutes" must be a number between 1 and 1440/.test(e))).toBe(
+			true
+		);
+	});
+
+	it('rejects poll_minutes above the poll-interval policy ceiling', () => {
+		const max = CUE_POLL_INTERVAL_BOUNDS.maxAllowed;
+		expect(errs({ ...base, poll_minutes: max })).toEqual([]);
+		expect(errs({ ...base, poll_minutes: max + 1 }).some((e) => /"poll_minutes"/.test(e))).toBe(
+			true
+		);
 	});
 
 	it('rejects gh_state "merged" combined with an issue-only target', () => {
@@ -688,5 +713,74 @@ describe('validateSubscription - tier / model / effort', () => {
 			effort: 'high',
 		});
 		expect(found.some((e) => /not supported when action is "command"/.test(e))).toBe(true);
+	});
+});
+
+/**
+ * The validator and the policy rules read one set of numbers (the policy
+ * registry). A value at a bound passes; one step past it fails, so a cue.yaml
+ * the validator accepts is never one the policy refuses outright.
+ */
+describe('validator limits agree with the policy registry', () => {
+	it("uses the policy rules' own bounds objects", () => {
+		expect(getCuePolicyRule('cue.guard.timeout-minutes')?.bounds).toEqual(
+			CUE_TIMEOUT_MINUTES_BOUNDS
+		);
+		expect(getCuePolicyRule('cue.guard.queue-size')?.bounds).toEqual(CUE_QUEUE_SIZE_BOUNDS);
+		expect(getCuePolicyRule('cue.guard.max-concurrent')?.bounds).toEqual(CUE_MAX_CONCURRENT_BOUNDS);
+		expect(getCuePolicyRule('cue.guard.chain-depth')?.bounds).toEqual(CUE_CHAIN_DEPTH_BOUNDS);
+	});
+
+	it.each([
+		['timeout_minutes', CUE_TIMEOUT_MINUTES_BOUNDS],
+		['queue_size', CUE_QUEUE_SIZE_BOUNDS],
+		['max_concurrent', CUE_MAX_CONCURRENT_BOUNDS],
+		['max_global_concurrent', CUE_GLOBAL_CONCURRENCY_BOUNDS],
+		['max_chain_depth', CUE_CHAIN_DEPTH_BOUNDS],
+		['max_chain_runs', CUE_CHAIN_RUNS_BOUNDS],
+		['circuit_breaker_cooldown_minutes', CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS],
+	] as const)('settings.%s accepts its bounds and rejects one past the ceiling', (key, bounds) => {
+		// max_chain_depth above 10 also needs max_chain_runs; supply it so only the bound decides.
+		const extra = key === 'max_chain_depth' ? { max_chain_runs: 25 } : {};
+		expect(validateSettings({ [key]: bounds.minAllowed, ...extra })).toEqual([]);
+		expect(validateSettings({ [key]: bounds.maxAllowed, ...extra })).toEqual([]);
+		const errors = validateSettings({ [key]: bounds.maxAllowed + 1, ...extra });
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(`${bounds.minAllowed} and ${bounds.maxAllowed}`);
+	});
+
+	it('keeps an older file above the timeout and queue ceilings loadable, with a warning', () => {
+		const warnings: string[] = [];
+		const errors = validateSettings(
+			{
+				timeout_minutes: CUE_TIMEOUT_MINUTES_BOUNDS.maxAllowed + 1,
+				queue_size: CUE_QUEUE_SIZE_BOUNDS.maxAllowed + 1,
+			},
+			{ legacyLoadWarnings: warnings }
+		);
+		expect(errors).toEqual([]);
+		expect(warnings).toHaveLength(2);
+		expect(warnings[0]).toContain('timeout_minutes');
+		expect(warnings[1]).toContain('queue_size');
+	});
+
+	describe('subscription payload and timing limits', () => {
+		const base = { name: 'w', event: 'file.changed', watch: 'src/**', prompt: 'p' };
+		const bounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS;
+
+		it.each([
+			['max_output_chars', bounds.source_output_max_chars],
+			['source_output_max_chars', bounds.source_output_max_chars],
+			['webhook_body_max_chars', bounds.webhook_body_max_chars],
+			['cli_send_timeout_ms', bounds.cli_send_timeout_ms],
+			['debounce_ms', bounds.file_debounce_ms],
+			['file_debounce_ms', bounds.file_debounce_ms],
+			['fan_in_timeout_minutes', bounds.fan_in_timeout_minutes],
+		] as const)('%s accepts its bounds and rejects values outside them', (key, b) => {
+			expect(errs({ ...base, [key]: b.minAllowed })).toEqual([]);
+			expect(errs({ ...base, [key]: b.maxAllowed })).toEqual([]);
+			expect(errs({ ...base, [key]: b.minAllowed - 1 }).some((e) => e.includes(key))).toBe(true);
+			expect(errs({ ...base, [key]: b.maxAllowed + 1 }).some((e) => e.includes(key))).toBe(true);
+		});
 	});
 });

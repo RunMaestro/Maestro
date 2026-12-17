@@ -70,6 +70,7 @@ import { CrewStagePneumatic } from './CrewStagePneumatic';
 import { CrewStageScore } from './CrewStageScore';
 import { CrewStageDiorama } from './CrewStageDiorama';
 import { usePrefersReducedMotion } from './crewStageHelpers';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import './crew.css';
 
 export interface CrewStageTooltipContent {
@@ -453,6 +454,14 @@ export function CrewChoreographyStage({
 			if (target) onSelectBeat(target.id);
 		}
 	}, [totalBeats, replayBeatIndex, setReplayBeatIndex, fullModel.beats, onSelectBeat]);
+
+	// Swipe left for the next beat, right for the previous one (phone, tablet),
+	// the same steps as the replay controls' Previous / Next buttons.
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: currentStep > 1 ? handlePrevBeat : undefined,
+		onNext: replayBeatIndex !== null ? handleNextBeat : undefined,
+		enabled: totalBeats > 0 && !collapsed,
+	});
 
 	const handleReturnToLive = useCallback(() => {
 		setIsPlaying(false);
@@ -971,6 +980,7 @@ export function CrewChoreographyStage({
 						style={{ backgroundColor: theme.colors.bgMain }}
 						onMouseLeave={() => tooltipOverlayRef.current?.setTooltip(null)}
 						data-testid="crew-stage-viewport"
+						{...swipeNavigation}
 					>
 						<ChartErrorBoundary theme={theme} chartName="Crew Choreography Stage">
 							<StageRenderer

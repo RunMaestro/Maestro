@@ -35,6 +35,34 @@ import {
 
 export { PeerMirrorService } from './peer-mirror-service';
 export {
+	createFederationStationsStore,
+	getFederationStationsStore,
+	setFederationStationsStoreForTests,
+	type FederationStationsStore,
+	type FederationStationsStoreOptions,
+	type LinkedStationRecord,
+	type LinkedStationsListener,
+} from './stations-store';
+export {
+	createPairedStationId,
+	createPairedStationsStore,
+	getPairedStationsStore,
+	isPairedStationId,
+	PAIRED_STATION_ID_PREFIX,
+	setPairedStationsStoreForTests,
+	type PairedStationConfig,
+	type PairedStationsStore,
+	type PairedStationsStoreOptions,
+	type PairedStationTransport,
+	type PairedStationTransportKind,
+} from './paired-stations-store';
+export {
+	acquirePairedTransportLease,
+	CLOUDFLARE_TUNNEL_CHANGED_MESSAGE,
+	formatPairedConnectError,
+	type PairedTransportDeps,
+} from './paired-transport';
+export {
 	autoFederationSnapshot,
 	FEDERATION_AUTO_CHANNEL,
 	getAutoFederation,
@@ -58,6 +86,12 @@ export interface FederationRuntimeDeps {
 	readRemotes(): SshRemoteConfig[];
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes(onChange: () => void): () => void;
+	/** Optional stored paired (zero-SSH) Federation stations. */
+	readPairedStations?: PeerMirrorServiceDeps['readPairedStations'];
+	/** Optional watcher for paired Federation station changes. */
+	watchPairedStations?: PeerMirrorServiceDeps['watchPairedStations'];
+	/** Optional transport lease factory for paired Federation stations. */
+	acquirePairedTransport?: PeerMirrorServiceDeps['acquirePairedTransport'];
 	/** The all-windows push. */
 	safeSend: SafeSendFn;
 	/** Whether an agent on this machine is hosted on `peerId` (`PeerMirrorServiceDeps.hostsAgents`). */
@@ -71,6 +105,9 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 	return {
 		readRemotes: deps.readRemotes,
 		watchRemotes: deps.watchRemotes,
+		...(deps.readPairedStations ? { readPairedStations: deps.readPairedStations } : {}),
+		...(deps.watchPairedStations ? { watchPairedStations: deps.watchPairedStations } : {}),
+		...(deps.acquirePairedTransport ? { acquirePairedTransport: deps.acquirePairedTransport } : {}),
 		acquireForward: (remote) => getSshForwardManager().acquire(remote),
 		createClient: (endpoint) => createWsMaestroClient({ endpoint }),
 		push: (payload: MirrorPush) => {

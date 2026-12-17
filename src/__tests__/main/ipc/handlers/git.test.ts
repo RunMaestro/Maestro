@@ -8,8 +8,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
+import { withPlatform } from '../../../helpers/pathExpect';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
-import { invalidateGitRemoteCache } from '../../../../main/ipc/handlers/git/read';
+import {
+	invalidateGitRemoteCache,
+	invalidateLocalGitLogCache,
+} from '../../../../main/ipc/handlers/git/read';
 import { invalidateDefaultBranchCache } from '../../../../main/ipc/handlers/git/branch';
 import * as execFile from '../../../../main/utils/execFile';
 import * as remoteGit from '../../../../main/utils/remote-git';
@@ -70,6 +74,7 @@ vi.mock('fs/promises', () => ({
 	default: {
 		access: vi.fn(),
 		readdir: vi.fn(),
+		readFile: vi.fn().mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
 		rmdir: vi.fn(),
 		// stat: resolves by default so every scanned subdirectory looks like it
 		// carries a `.git` entry and the git-based classification below runs.
@@ -303,6 +308,10 @@ describe('Git IPC handlers', () => {
 		clearWorktreeCreationMarks();
 		invalidateGitRemoteCache();
 		invalidateDefaultBranchCache();
+		vi.mocked(fsPromises.stat).mockResolvedValue({} as any);
+		vi.mocked(fsPromises.readFile).mockRejectedValue(
+			Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+		);
 
 		// Reset hoisted settings store mock to a clean state for each test
 		mockSettingsStore.get.mockReturnValue([]);
@@ -393,21 +402,47 @@ describe('Git IPC handlers', () => {
 	describe('background read-only polls (#1739)', () => {
 		const timedOut = fail('ETIMEDOUT: process timed out after 20000ms', 'ETIMEDOUT');
 
-		it('routes status, numstat, branch, isRepo and info through the read-only runner', async () => {
+		it('routes status, diff, numstat, branch, branches, tags, remote, log, SSH isRepo and info through the read-only runner', async () => {
 			mockGit(ok());
-			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:isRepo', 'git:info']) {
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(ok('true\n'));
+			for (const channel of [
+				'git:status',
+				'git:diff',
+				'git:numstat',
+				'git:branch',
+				'git:branches',
+				'git:tags',
+				'git:remote',
+				'git:info',
+				'git:log',
+			]) {
 				await invoke(channel, '/test/repo');
 			}
+			// Local git:isRepo uses the filesystem fast path (no git process spawn),
+			// while SSH remote git:isRepo still routes through execGitReadOnly.
+			await invoke('git:isRepo', '/test/repo');
+			await invoke('git:isRepo', '/remote/repo', SSH_REMOTE.id);
 
 			const readOnlyArgs = vi.mocked(remoteGit.execGitReadOnly).mock.calls.map((c) => c[0]);
 			expect(readOnlyArgs).toEqual(
 				expect.arrayContaining([
 					['status', '--porcelain'],
+					['diff'],
 					['diff', '--numstat'],
 					['rev-parse', '--abbrev-ref', 'HEAD'],
+					['branch', '-a', '--format=%(refname:short)'],
+					['tag', '--list'],
 					['rev-parse', '--is-inside-work-tree'],
 					['status', '--porcelain=v1', '-b'],
 					['remote', 'get-url', 'origin'],
+					[
+						'log',
+						'--max-count=100',
+						'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
+						'--date=iso-strict',
+						'--shortstat',
+					],
 				])
 			);
 			expect(remoteGit.execGit).not.toHaveBeenCalled();
@@ -470,6 +505,91 @@ describe('Git IPC handlers', () => {
 			const result = await invoke('git:status', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['status', '--porcelain'], cwd);
 			expect(result).toEqual(expected);
+		});
+
+		it('coalesces concurrent local git:status calls without caching stale status across sequential calls', async () => {
+			let resolveFirst!: (res: ExecResult) => void;
+			vi.mocked(execFile.execFileNoThrow)
+				.mockImplementationOnce(
+					() =>
+						new Promise<ExecResult>((resolve) => {
+							resolveFirst = resolve;
+						})
+				)
+				.mockResolvedValueOnce(ok(' M changed-later.ts\n'));
+
+			const p1 = invoke('git:status', '/coalesce/repo');
+			const p2 = invoke('git:status', '/coalesce/repo/');
+			resolveFirst(ok('M  file.txt\n'));
+
+			const [r1, r2] = await Promise.all([p1, p2]);
+			expect(r1).toEqual({ stdout: 'M  file.txt\n', stderr: '' });
+			expect(r2).toEqual({ stdout: 'M  file.txt\n', stderr: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Subsequent sequential call must run fresh, never serving stale working-tree status.
+			const r3 = await invoke('git:status', '/coalesce/repo');
+			expect(r3).toEqual({ stdout: ' M changed-later.ts\n', stderr: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
+
+		it('piggybacks local git:status onto an in-flight local git:info status spawn and strips the branch header', async () => {
+			let resolveInfoStatus!: (res: ExecResult) => void;
+			vi.mocked(execFile.execFileNoThrow).mockImplementation((_cmd, args) => {
+				if (args[0] === 'status') {
+					return new Promise<ExecResult>((resolve) => {
+						resolveInfoStatus = resolve;
+					});
+				}
+				return Promise.resolve(ok('git@github.com:user/repo.git\n'));
+			});
+
+			const infoPromise = invoke('git:info', '/shared-status/repo');
+			// Wait a tick so git:info finishes lookupCachedLocalRemoteUrl and starts statusPromise.
+			await vi.waitFor(() =>
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'git',
+					['status', '--porcelain=v1', '-b'],
+					'/shared-status/repo'
+				)
+			);
+
+			const statusPromise = invoke('git:status', '/shared-status/repo');
+			resolveInfoStatus(ok('## main...origin/main [ahead 1]\n M app.ts\n'));
+
+			const [infoResult, statusResult] = await Promise.all([infoPromise, statusPromise]);
+			expect(infoResult).toMatchObject({
+				branch: 'main',
+				ahead: 1,
+				statusStdout: ' M app.ts\n',
+			});
+			expect(statusResult).toEqual({ stdout: ' M app.ts\n', stderr: '' });
+			const statusCalls = vi
+				.mocked(execFile.execFileNoThrow)
+				.mock.calls.filter((c) => c[1][0] === 'status');
+			expect(statusCalls).toHaveLength(1);
+		});
+
+		it('does not coalesce concurrent local git:status calls for differently cased paths on darwin', async () => {
+			await withPlatform('darwin', async () => {
+				const resolvers = new Map<string, (res: ExecResult) => void>();
+				vi.mocked(execFile.execFileNoThrow).mockImplementation((_cmd, _args, cwd) => {
+					return new Promise<ExecResult>((resolve) => {
+						resolvers.set(String(cwd), resolve);
+					});
+				});
+
+				const upperPromise = invoke('git:status', '/case-sensitive/Repo');
+				const lowerPromise = invoke('git:status', '/case-sensitive/repo');
+
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				resolvers.get('/case-sensitive/Repo')!(ok('M  upper.ts\n'));
+				resolvers.get('/case-sensitive/repo')!(ok('M  lower.ts\n'));
+
+				const [upperResult, lowerResult] = await Promise.all([upperPromise, lowerPromise]);
+				expect(upperResult).toEqual({ stdout: 'M  upper.ts\n', stderr: '' });
+				expect(lowerResult).toEqual({ stdout: 'M  lower.ts\n', stderr: '' });
+			});
 		});
 	});
 
@@ -546,31 +666,48 @@ describe('Git IPC handlers', () => {
 	});
 
 	describe('git:isRepo', () => {
+		it('checks local worktrees via filesystem without spawning git', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/valid/git/repo/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			expect(await invoke('git:isRepo', '/valid/git/repo')).toBe(true);
+			expect(await invoke('git:isRepo', '/not/a/repo')).toBe(false);
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			expect(remoteGit.execGitReadOnly).not.toHaveBeenCalled();
+		});
+
 		it.each([
 			{
-				label: 'should return true when directory is inside a git work tree',
+				label: 'should return true when remote directory is inside a git work tree',
 				cwd: '/valid/git/repo',
 				response: ok('true\n'),
 				expected: true,
 			},
 			{
-				label: 'should return false when not a git repository',
+				label: 'should return false when remote directory is not a git repository',
 				cwd: '/not/a/repo',
 				response: fail('fatal: not a git repository (or any of the parent directories): .git'),
 				expected: false,
 			},
 			{
-				label: 'should return false for non-zero exit codes',
+				label: 'should return false for remote non-zero exit codes',
 				cwd: '/some/path',
 				response: fail('error', 1),
 				expected: false,
 			},
 		])('$label', async ({ cwd, response, expected }) => {
-			mockGit(response);
-			const result = await invoke('git:isRepo', cwd);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(response);
+			const result = await invoke('git:isRepo', cwd, SSH_REMOTE.id);
+			expect(remoteGit.execGitReadOnly).toHaveBeenCalledWith(
 				['rev-parse', '--is-inside-work-tree'],
+				cwd,
+				SSH_REMOTE,
 				cwd
 			);
 			expect(result).toBe(expected);
@@ -643,6 +780,43 @@ describe('Git IPC handlers', () => {
 			);
 			expect(result).toEqual(expected);
 		});
+
+		it('reads local .git/HEAD directly without spawning git for symbolic and detached HEADs', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/fast/repo/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce('ref: refs/heads/feature/fast-branch\n');
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
+				stdout: 'feature/fast-branch',
+				stderr: '',
+			});
+
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce(
+				'0123456789abcdef0123456789abcdef01234567\n'
+			);
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
+				stdout: 'HEAD',
+				stderr: '',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+
+			// Unexpected HEAD format falls back to execGitReadOnly.
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce('ref: refs/heads/.invalid\n');
+			mockGit(ok('reftable-branch\n'));
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
+				stdout: 'reftable-branch',
+				stderr: '',
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['rev-parse', '--abbrev-ref', 'HEAD'],
+				'/fast/repo'
+			);
+		});
 	});
 
 	describe('git:remote', () => {
@@ -680,6 +854,64 @@ describe('Git IPC handlers', () => {
 				cwd
 			);
 			expect(result).toEqual(expected);
+		});
+
+		it('serves cached local remote URL while .git/config is unchanged and invalidates when mtime changes', async () => {
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 240;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+
+				mockGitOnce(ok('git@github.com:user/v1.git\n'), ok('git@github.com:user/v2.git\n'));
+
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+				// Unchanged .git/config -> cache hit, no second git spawn!
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+				// Mutated .git/config -> re-queries git immediately!
+				configMtimeMs += 2000;
+				configSize = 250;
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v2.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
 		});
 	});
 
@@ -725,6 +957,87 @@ describe('Git IPC handlers', () => {
 			);
 			expect(result).toEqual(expected);
 		});
+
+		it('caches local branches while refs signature is unchanged and invalidates on ref mutation or git:switch', async () => {
+			let refsHeadsMtime = 1_700_000_000_000;
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 23 } as any;
+				}
+				if (p.endsWith('/.git/refs/heads')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsHeadsMtime,
+						size: 4096,
+					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(
+				ok('main\nfeature/a\n'),
+				ok('main\nfeature/a\nfeature/b\n'),
+				ok(''), // git:switch
+				ok('main\nfeature/c\n')
+			);
+
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Unchanged refs signature -> cache hit!
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// refs/heads mtime changes -> cache miss and refresh!
+			refsHeadsMtime += 1000;
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a', 'feature/b'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// git:switch invalidates cache even if mocked mtime stayed identical
+			await invoke('git:switch', '/refs-cached/repo', 'feature/b');
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/c'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
+		});
+
+		it('bypasses local branch cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 26 } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockResolvedValue('ref: refs/heads/.invalid\n' as any);
+
+			mockGitOnce(ok('main\n'), ok('main\nfeature/new\n'));
+
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main'],
+			});
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main', 'feature/new'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	describe('git:tags', () => {
@@ -758,6 +1071,62 @@ describe('Git IPC handlers', () => {
 			const result = await invoke('git:tags', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['tag', '--list'], cwd);
 			expect(result).toEqual(expected);
+		});
+
+		it('caches local tags while refs signature is unchanged and invalidates on refs/tags mtime change', async () => {
+			let refsTagsMtime = 1_700_000_000_000;
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/refs/tags')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsTagsMtime,
+						size: 4096,
+					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(ok('v1.0.0\n'), ok('v1.0.0\nv1.1.0\n'));
+
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Unchanged refs/tags -> cache hit!
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// refs/tags mtime changes -> refreshes from git!
+			refsTagsMtime += 5000;
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({
+				tags: ['v1.0.0', 'v1.1.0'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
+
+		it('bypasses local tag cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(ok('v1.0.0\n'), ok('v1.0.0\nv1.1.0\n'));
+
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({
+				tags: ['v1.0.0', 'v1.1.0'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 		});
 	});
 
@@ -837,55 +1206,69 @@ describe('Git IPC handlers', () => {
 		});
 
 		it('caches local origin remote URL while .git/config mtimeMs/size is unchanged and invalidates when it changes', async () => {
-			let configMtimeMs = 1_700_000_000_000;
-			let configSize = 256;
-			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
-				const p = String(target).replace(/\\/g, '/');
-				if (p.endsWith('/.git')) {
-					return { isDirectory: () => true, isFile: () => false } as any;
-				}
-				if (p.endsWith('/.git/config')) {
-					return {
-						isDirectory: () => false,
-						isFile: () => true,
-						mtimeMs: configMtimeMs,
-						size: configSize,
-					} as any;
-				}
-				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			});
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 256;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
 
-			mockGitOnce(
-				ok('## main...origin/main\n'),
-				ok('git@github.com:user/repo.git\n'),
-				ok('## main...origin/main [ahead 1]\n M a.ts\n'),
-				ok('## main...origin/main\n'),
-				ok('git@github.com:user/renamed-repo.git\n')
-			);
-			const first = await invoke('git:info', '/cached/repo');
-			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				mockGitOnce(
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/repo.git\n'),
+					ok('## main...origin/main [ahead 1]\n M a.ts\n'),
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/renamed-repo.git\n')
+				);
+				const first = await invoke('git:info', '/cached/repo');
+				expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 
-			// Unchanged `.git/config`: steady-state poll runs only 1 git command.
-			const second = await invoke('git:info', '/cached/repo');
-			expect(second).toMatchObject({
-				branch: 'main',
-				remote: 'git@github.com:user/repo.git',
-				ahead: 1,
-				uncommittedChanges: 1,
-				statusStdout: ' M a.ts\n',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+				// Unchanged `.git/config`: steady-state poll runs only 1 git command.
+				const second = await invoke('git:info', '/cached/repo');
+				expect(second).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/repo.git',
+					ahead: 1,
+					uncommittedChanges: 1,
+					statusStdout: ' M a.ts\n',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
 
-			// `.git/config` modified externally: cache invalidates immediately.
-			configMtimeMs += 5000;
-			configSize = 270;
-			const third = await invoke('git:info', '/cached/repo');
-			expect(third).toMatchObject({
-				branch: 'main',
-				remote: 'git@github.com:user/renamed-repo.git',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+				// `.git/config` modified externally: cache invalidates immediately.
+				configMtimeMs += 5000;
+				configSize = 270;
+				const third = await invoke('git:info', '/cached/repo');
+				expect(third).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/renamed-repo.git',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
 		});
 
 		it('does not cache failed origin lookups in git:info', async () => {
@@ -1106,6 +1489,91 @@ describe('Git IPC handlers', () => {
 			);
 			expect(result.entries).toHaveLength(2);
 			expect(result.entries[0].subject).toBe('Initial commit');
+		});
+
+		it('caches local git:log while HEAD and refs signature are unchanged and invalidates on commit, switch, or explicit clear', async () => {
+			let headContent = 'ref: refs/heads/main\n';
+			let mainRefSha = '1111111111111111111111111111111111111111\n';
+			let refsHeadsMtime = 1_700_000_000_000;
+
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 21 } as any;
+				}
+				if (p.endsWith('/.git/refs/heads')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsHeadsMtime,
+						size: 4096,
+					} as any;
+				}
+				if (p.endsWith('/.git/refs/heads/main')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 41 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git/HEAD')) return headContent as any;
+				if (p.endsWith('/.git/refs/heads/main')) return mainRefSha as any;
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			const commitLine = (hash: string, subject: string) =>
+				`COMMIT_START${hash}|Author|2024-01-15T10:00:00+00:00|HEAD -> main|${subject}\n\n 1 file changed, 1 insertion(+)`;
+
+			mockGitOnce(
+				ok(commitLine('1111111111', 'First commit')),
+				ok(commitLine('1111111111', 'Limited commit')),
+				ok(commitLine('2222222222', 'Second commit')),
+				ok(commitLine('3333333333', 'Switched branch commit')),
+				ok(commitLine('4444444444', 'Ref-updated commit')),
+				ok(commitLine('5555555555', 'Post-clear commit'))
+			);
+
+			// First call populates cache
+			const first = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(first.entries[0].subject).toBe('First commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Second identical call hits cache without spawning git
+			const second = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(second.entries[0].subject).toBe('First commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Different options (limit) use a distinct cache key
+			const limited = (await invoke('git:log', '/log-cached/repo', { limit: 25 })) as any;
+			expect(limited.entries[0].subject).toBe('Limited commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// Commit / amend updates refs/heads/main SHA (even with identical mtime/size) -> immediate miss
+			mainRefSha = '2222222222222222222222222222222222222222\n';
+			const afterCommit = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterCommit.entries[0].subject).toBe('Second commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+
+			// Checkout / detached HEAD changes HEAD content -> immediate miss
+			headContent = '3333333333333333333333333333333333333333\n';
+			const afterCheckout = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterCheckout.entries[0].subject).toBe('Switched branch commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
+
+			// Ref tree mutation (e.g. branch/ref decoration update) -> immediate miss
+			refsHeadsMtime += 1000;
+			const afterRefUpdate = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterRefUpdate.entries[0].subject).toBe('Ref-updated commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+
+			// Explicit invalidation clears cache even if mocked metadata is unchanged
+			invalidateLocalGitLogCache('/log-cached/repo');
+			const afterInvalidate = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterInvalidate.entries[0].subject).toBe('Post-clear commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(6);
 		});
 	});
 

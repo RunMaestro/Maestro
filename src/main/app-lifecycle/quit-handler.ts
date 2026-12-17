@@ -12,6 +12,7 @@ import type { WindowState } from '../stores/types';
 import type { WindowRegistry } from '../window-registry';
 import { saveAllWindowStates } from '../window-state-persistence';
 import { tunnelManager as tunnelManagerInstance } from '../tunnel-manager';
+import { getLiveModeController } from '../web-server/live-mode';
 import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
@@ -194,6 +195,30 @@ interface QuitHandlerState {
 	 * a re-entrant before-quit is held too, then the quit goes on.
 	 */
 	awaitingRemoteWrites: boolean;
+	/**
+	 * What the pending confirmation will do once the renderer answers: quit the
+	 * app, or only close the main window (the red X / Alt+F4). Closing the main
+	 * window kills every agent process too (macOS `window-all-closed`, and the
+	 * quit that follows on Windows/Linux), so it needs the same confirmation.
+	 */
+	pendingIntent: ConfirmationIntent;
+	/** One-shot pass for the main window's next 'close', set once that close is confirmed. */
+	windowCloseConfirmed: boolean;
+	/**
+	 * Detaches the listeners that end a pending confirmation when the renderer
+	 * asked reloads or crashes. Without them, a modal lost that way leaves
+	 * `isRequestingConfirmation` set after `app:quitConfirmationPending` disarmed
+	 * the timeout, and every later quit or close is ignored.
+	 */
+	detachRendererWatch: (() => void) | null;
+}
+
+/** What a confirmed request does. */
+type ConfirmationIntent = 'quit' | 'close-window';
+
+/** The part of Electron's 'close' event the main-window guard uses. */
+interface PreventableEvent {
+	preventDefault: () => void;
 }
 
 /** Quit handler instance */
@@ -204,6 +229,12 @@ export interface QuitHandler {
 	isQuitConfirmed: () => boolean;
 	/** Mark quit as confirmed (for programmatic quit) */
 	confirmQuit: () => void;
+	/**
+	 * Guard for the main window's 'close' event. Closing the main window ends
+	 * every running agent, so unless a quit or this close is already confirmed it
+	 * cancels the close and asks the renderer, exactly like a quit.
+	 */
+	handleMainWindowClose: (event: PreventableEvent) => void;
 }
 
 /**
@@ -313,6 +344,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		cleanupStarted: false,
 		controlledExit: false,
 		awaitingRemoteWrites: false,
+		pendingIntent: 'quit',
+		windowCloseConfirmed: false,
+		detachRendererWatch: null,
 	};
 
 	return {
@@ -320,11 +354,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// Handle quit confirmation from renderer
 			ipcMain.on('app:quitConfirmed', () => {
 				logger.info('Quit confirmed by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
-				state.isSavingForQuit = false;
-				state.quitConfirmed = true;
-				app.quit();
+				endPendingConfirmation();
+				proceed(state.pendingIntent);
 			});
 
 			// Handle quit cancellation (user declined)
@@ -334,9 +365,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 					return;
 				}
 				logger.info('Quit cancelled by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
-				state.isSavingForQuit = false;
+				endPendingConfirmation();
+				state.pendingIntent = 'quit';
 				// Nothing to do - app stays running
 			});
 
@@ -374,41 +404,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
 			// Async handlers return a Promise immediately, which breaks preventDefault in Electron.
 			app.on('before-quit', (event) => {
-				const mainWindow = getMainWindow();
-
 				// If quit not yet confirmed, intercept and ask renderer
 				if (!state.quitConfirmed) {
 					event.preventDefault();
-
-					// Prevent multiple confirmation requests (race condition protection)
-					if (state.isRequestingConfirmation) {
-						logger.debug(
-							'Quit confirmation already in progress, ignoring duplicate request',
-							'Window'
-						);
-						return;
-					}
-
-					// Ask renderer to check for busy agents
-					if (isWebContentsAvailable(mainWindow)) {
-						state.isRequestingConfirmation = true;
-
-						// Arm safety timeout BEFORE send() so it's always active even if
-						// send() throws (e.g., renderer disposed between the availability
-						// check and the actual IPC call). Prevents the app from lingering
-						// in the background with no window (issue #623).
-						armConfirmationTimeout(
-							QUIT_CONFIRMATION_TIMEOUT_MS,
-							'Quit confirmation timed out - renderer did not respond, forcing quit'
-						);
-
-						logger.info('Requesting quit confirmation from renderer', 'Window');
-						mainWindow.webContents.send('app:requestQuitConfirmation');
-					} else {
-						// No window, just quit
-						state.quitConfirmed = true;
-						app.quit();
-					}
+					requestConfirmation('quit');
 					return;
 				}
 
@@ -501,7 +500,100 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
 		},
+
+		handleMainWindowClose: (event) => {
+			// A confirmed quit closes every window; let those closes through.
+			if (state.quitConfirmed) return;
+			// This close was already confirmed (or needed no confirmation).
+			if (state.windowCloseConfirmed) {
+				state.windowCloseConfirmed = false;
+				return;
+			}
+			event.preventDefault();
+			requestConfirmation('close-window');
+		},
 	};
+
+	/**
+	 * Asks the renderer whether anything is running, so it can confirm or show
+	 * the quit-confirmation modal. `intent` is what happens once it confirms.
+	 */
+	function requestConfirmation(intent: ConfirmationIntent): void {
+		const mainWindow = getMainWindow();
+
+		// Prevent multiple confirmation requests (race condition protection). A
+		// quit that arrives while a window close is pending upgrades it, so the
+		// user's later "Quit Anyway" really quits.
+		if (state.isRequestingConfirmation) {
+			if (intent === 'quit') state.pendingIntent = 'quit';
+			logger.debug('Quit confirmation already in progress, ignoring duplicate request', 'Window');
+			return;
+		}
+
+		if (!isWebContentsAvailable(mainWindow)) {
+			// No renderer to ask: proceed
+			proceed(intent);
+			return;
+		}
+
+		state.isRequestingConfirmation = true;
+		state.pendingIntent = intent;
+
+		// Arm safety timeout BEFORE send() so it's always active even if
+		// send() throws (e.g., renderer disposed between the availability
+		// check and the actual IPC call). Prevents the app from lingering
+		// in the background with no window (issue #623).
+		armConfirmationTimeout(
+			QUIT_CONFIRMATION_TIMEOUT_MS,
+			'Quit confirmation timed out - renderer did not respond, proceeding'
+		);
+
+		// A renderer that reloads or crashes takes its modal with it, and never
+		// answers. Treat that as a cancel so the next quit or close asks again.
+		const contents = mainWindow.webContents;
+		const abandon = (reason: string) => () => {
+			if (!state.isRequestingConfirmation) return;
+			logger.warn(`Quit confirmation abandoned: renderer ${reason}`, 'Window');
+			endPendingConfirmation();
+			state.pendingIntent = 'quit';
+		};
+		const onGone = abandon('process gone');
+		const onReload = abandon('reloaded');
+		contents.once('render-process-gone', onGone);
+		contents.once('did-start-loading', onReload);
+		state.detachRendererWatch = () => {
+			if (contents.isDestroyed()) return;
+			contents.removeListener('render-process-gone', onGone);
+			contents.removeListener('did-start-loading', onReload);
+		};
+
+		logger.info(`Requesting ${intent} confirmation from renderer`, 'Window');
+		mainWindow.webContents.send('app:requestQuitConfirmation');
+	}
+
+	/** Carries out a confirmed request: quit the app or close the main window. */
+	function proceed(intent: ConfirmationIntent): void {
+		state.pendingIntent = 'quit';
+		if (intent === 'close-window') {
+			const mainWindow = getMainWindow();
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				state.windowCloseConfirmed = true;
+				mainWindow.close();
+			}
+			return;
+		}
+		state.quitConfirmed = true;
+		app.quit();
+	}
+
+	/** Ends the pending confirmation: no timeout, no renderer watch, not requesting or saving. */
+	function endPendingConfirmation(): void {
+		clearConfirmationTimeout();
+		state.detachRendererWatch?.();
+		state.detachRendererWatch = null;
+		state.isRequestingConfirmation = false;
+		state.isSavingForQuit = false;
+	}
 
 	/** Clears the quit confirmation safety timeout if active. */
 	function clearConfirmationTimeout(): void {
@@ -511,16 +603,17 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 	}
 
-	/** Replaces the quit confirmation safety timeout with a new deadline. */
+	/**
+	 * Replaces the quit confirmation safety timeout with a new deadline. When it
+	 * fires, the pending request goes ahead: a quit quits, a window close closes.
+	 */
 	function armConfirmationTimeout(timeoutMs: number, message: string): void {
 		clearConfirmationTimeout();
 		state.confirmationTimeout = setTimeout(() => {
 			if (state.isRequestingConfirmation) {
 				logger.warn(message, 'Window');
-				state.isRequestingConfirmation = false;
-				state.isSavingForQuit = false;
-				state.quitConfirmed = true;
-				app.quit();
+				endPendingConfirmation();
+				proceed(state.pendingIntent);
 			}
 		}, timeoutMs);
 	}
@@ -688,7 +781,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// from re-arming the blocker via addBlockReason()
 		powerManager.clearAllReasons();
 
-		// Stop tunnel and web server (fire and forget)
+		// Stop tunnel and web server (fire and forget). The stable link relay is
+		// told first, so its page says offline rather than forwarding to a dead tunnel.
+		getLiveModeController()?.markStableLinkOffline();
 		logger.info('Stopping tunnel', 'Shutdown');
 		tunnelManager.stop().catch((err: unknown) => {
 			logger.error(`Error stopping tunnel: ${err}`, 'Shutdown');

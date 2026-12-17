@@ -33,6 +33,8 @@ export interface SideQuestionRequest {
 	/** The tab's current model and effort, resolved by the caller. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 }
 
 /** Response payload for `sideQuestion:ask`. */
@@ -94,6 +96,16 @@ export interface LeaderboardSubmitData {
 	clientTotalTimeMs?: number;
 	/** What earned this time. Absent means 'auto-run'. */
 	source?: 'auto-run' | 'cue';
+	/**
+	 * Lifetime time, THIS install only, that agents spent on prompts the user
+	 * typed. Set by the handler, never by the caller (see
+	 * `readLeaderboardDelegationFields`); sent together with `delegatedTimeMs`
+	 * or not at all. The site sums a conductor's installs into a delegation
+	 * ratio on their public page.
+	 */
+	interactiveTimeMs?: number;
+	/** Lifetime Auto Run plus Cue time, THIS install only. Pairs with `interactiveTimeMs`. */
+	delegatedTimeMs?: number;
 }
 
 /** Response from leaderboard submission. */

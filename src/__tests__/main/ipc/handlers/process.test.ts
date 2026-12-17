@@ -3441,6 +3441,62 @@ describe('process IPC handlers', () => {
 			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
 		});
 
+		it.each(['kill', 'interrupt'] as const)(
+			'cancels a pending SSH one-shot launch on process:%s',
+			async (action) => {
+				let resolvePath!: (path: string) => void;
+				vi.mocked(resolveSshPath).mockReturnValueOnce(
+					new Promise<string>((resolve) => {
+						resolvePath = resolve;
+					})
+				);
+				const sessionId = 'session-1-terminal-tab-1';
+				const config = {
+					sessionId,
+					oneShotCommand: 'echo complete',
+					oneShotSshBinding: canonicalJson({ remote: mockSshRemoteForTerminal }),
+				};
+				mockProcessManager.get.mockReturnValue(undefined);
+
+				const pending = spawnSshTerminal(config);
+				expect(await handlers.get(`process:${action}`)!({} as any, sessionId)).toBe(true);
+				resolvePath('ssh');
+
+				expect((await pending).result).toMatchObject({
+					success: false,
+					error: expect.stringContaining('cancelled'),
+				});
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+
+				mockProcessManager.kill.mockReturnValue(false);
+				expect(await handlers.get('process:kill')!({} as any, sessionId)).toBe(false);
+				expect(mockProcessManager.kill).toHaveBeenCalledWith(sessionId);
+			}
+		);
+
+		it.each([
+			{ useSshConfig: false, port: 22, expected: '22' },
+			{ useSshConfig: true, port: 22, expected: undefined },
+			{ useSshConfig: true, port: 2222, expected: '2222' },
+		])('matches agent SSH port selection for %j', async ({ useSshConfig, port, expected }) => {
+			const remote = { ...mockSshRemoteForTerminal, useSshConfig, port };
+			const { spawnCall } = await spawnSshTerminal(
+				{
+					oneShotCommand: 'echo complete',
+					oneShotSshBinding: canonicalJson({ remote }),
+				},
+				{ sshRemotes: [remote] }
+			);
+			const portIndex = spawnCall.args.indexOf('-p');
+			if (expected === undefined) {
+				expect(portIndex).toBe(-1);
+			} else {
+				expect(portIndex).toBeGreaterThanOrEqual(0);
+				expect(spawnCall.args[portIndex + 1]).toBe(expected);
+			}
+		});
+
 		it('starts a one-shot command on the SSH PTY with the complete script quoted', async () => {
 			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
 				key === 'sshRemotes' ? [mockSshRemoteForTerminal] : defaultValue

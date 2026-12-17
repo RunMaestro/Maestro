@@ -29,6 +29,7 @@ import {
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
+import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
 import { broadcastDesktopQueueChanges } from '../../web-server/queue-change-broadcast';
@@ -53,12 +54,18 @@ import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
+import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
+	keepHostFileTabBaseline,
+	keepHostFileTabContent,
 	keepHostTabLogs,
 	mergeDeferredSessionContent,
+	projectDesktopSession,
 	projectWebSession,
+	projectWebSessionForBroadcast,
 	readDeferredContent,
+	readDeferredFileTabContent,
 } from '../../stores/deferred-session-content';
 import { hydrateRemoteSessionLogs } from '../../../shared/deferredSessionContent';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -79,7 +86,7 @@ import type {
 } from '../../stores/queue-item-receipt';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
-import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
 import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
@@ -318,23 +325,23 @@ export function broadcastSessionLifecycle(
 			(payload.baselines ?? []).map((session) => [session.id, session])
 		);
 		const baselineById = new Map(
-			(payload.baselines ?? []).map((session) => [session.id, projectWebSession(session)])
+			(payload.baselines ?? []).map((session) => [
+				session.id,
+				projectWebSessionForBroadcast(session),
+			])
 		);
 		const changedFullUpdated: StoredSession[] = [];
 		const changedFullBaselines: StoredSession[] = [];
 		const changedSparseUpdated: StoredSession[] = [];
 		const changedSparseBaselines: StoredSession[] = [];
 		for (const session of payload.updated) {
-			const next = projectWebSession(session);
+			const rawPrev = rawBaselineById.get(session.id);
+			const next = projectWebSessionForBroadcast(session, rawPrev);
 			const prev = baselineById.get(session.id);
 			if (prev) {
 				// Avoid a spurious `createdAt` diff if `Date.now()` ticked 1ms between
 				// projecting `baseline` and `session` for a legacy record lacking `createdAt`.
-				if (
-					!session.createdAt &&
-					!rawBaselineById.get(session.id)?.createdAt &&
-					next.createdAt !== prev.createdAt
-				) {
+				if (!session.createdAt && !rawPrev?.createdAt && next.createdAt !== prev.createdAt) {
 					next.createdAt = prev.createdAt;
 				}
 				// Skip broadcasts when only host-stripped transcript logs changed.
@@ -380,7 +387,7 @@ export function broadcastSessionLifecycle(
 			}
 		: undefined;
 	const sparseArgs = sparsePayload ? [sparsePayload] : undefined;
-	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const hostedHere = (session: StoredSession) => !readLiftedTo(session.liftedTo);
 	const added = fullPayload.added.filter(hostedHere);
 	const updated = fullPayload.updated?.filter(hostedHere);
 	if (added.length === projectedAdded.length && updated?.length === projectedUpdated?.length) {
@@ -914,7 +921,18 @@ export function registerPersistenceHandlers(
 		}
 		return false;
 	};
+	const TRANSCRIPT_SUBSCRIBERS_DEBOUNCE_MS = 75;
+	let transcriptSyncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingBridgeConnectedHint: boolean | undefined = undefined;
+	const cancelPendingTranscriptSync = (): void => {
+		if (transcriptSyncDebounceTimer) {
+			clearTimeout(transcriptSyncDebounceTimer);
+			transcriptSyncDebounceTimer = null;
+		}
+		pendingBridgeConnectedHint = undefined;
+	};
 	const syncTranscriptSubscribers = (bridgeConnectedHint?: boolean): void => {
+		cancelPendingTranscriptSync();
 		const hasWebOrBridge = hasBridgeOrWebSubscribers();
 		const hasConnectedWeb =
 			bridgeConnectedHint !== undefined ? bridgeConnectedHint : hasConnectedWebClients();
@@ -960,12 +978,31 @@ export function registerPersistenceHandlers(
 			stopWebClientDisconnectPoll();
 		}
 	};
+	const scheduleSyncTranscriptSubscribers = (bridgeConnectedHint?: boolean): void => {
+		pendingBridgeConnectedHint = bridgeConnectedHint;
+		if (transcriptSyncDebounceTimer) {
+			clearTimeout(transcriptSyncDebounceTimer);
+		}
+		transcriptSyncDebounceTimer = setTimeout(() => {
+			const hint = pendingBridgeConnectedHint;
+			transcriptSyncDebounceTimer = null;
+			pendingBridgeConnectedHint = undefined;
+			syncTranscriptSubscribers(hint);
+		}, TRANSCRIPT_SUBSCRIBERS_DEBOUNCE_MS);
+		transcriptSyncDebounceTimer.unref?.();
+	};
 	unsubscribeBridgeConnectedClients?.();
 	unsubscribeBridgeConnectedClients =
 		typeof onBridgeConnectedClientsChanged === 'function'
-			? onBridgeConnectedClientsChanged((connected) => {
-					syncTranscriptSubscribers(connected);
-				})
+			? (() => {
+					const unsubscribe = onBridgeConnectedClientsChanged((connected) => {
+						scheduleSyncTranscriptSubscribers(connected);
+					});
+					return () => {
+						cancelPendingTranscriptSync();
+						unsubscribe();
+					};
+				})()
 			: null;
 	app.on('browser-window-created', (_event, win) => {
 		win.once?.('closed', () => {
@@ -981,6 +1018,7 @@ export function registerPersistenceHandlers(
 	app.on('before-quit', () => {
 		unsubscribeBridgeConnectedClients?.();
 		unsubscribeBridgeConnectedClients = null;
+		cancelPendingTranscriptSync();
 		stopWebClientDisconnectPoll();
 		flushActiveSessionId();
 	});
@@ -1065,7 +1103,24 @@ export function registerPersistenceHandlers(
 		return next;
 	});
 
-	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
+	ipcMain.handle('settings:set', async (event, key: string, rawValue: any) => {
+		// A web client can send any JSON here, and electron-store reads an object
+		// key as a batch of writes, which would slip past every per-key rule below.
+		if (typeof key !== 'string' || key.length === 0) {
+			throw new Error('settings:set requires a setting key string');
+		}
+		// A web client may not switch desktop-only Encore flags (Web Login).
+		let value = rawValue;
+		if (isBridgeInvokeEvent(event)) {
+			const screened = screenWebSettingWrite(key, rawValue, () =>
+				settingsStore.get('encoreFeatures')
+			);
+			if (!screened.ok) {
+				logger.warn(`Refused web settings write: ${screened.error}`, 'Settings', { key });
+				throw new Error(screened.error);
+			}
+			value = screened.value;
+		}
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
@@ -1312,7 +1367,13 @@ export function registerPersistenceHandlers(
 		logger.debug(`Loaded ${sessions.length} sessions from store`, 'Sessions');
 		return sessions;
 	};
-	ipcMain.handle('sessions:getAll', loadStoredSessions);
+	ipcMain.handle('sessions:getAll', async (event) => {
+		const sessions = await loadStoredSessions();
+		const isFederationPeer =
+			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
+		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
+		return visible.map(projectDesktopSession);
+	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
 		string,
@@ -1570,9 +1631,14 @@ export function registerPersistenceHandlers(
 		'sessions:getBootstrap',
 		async (event, options?: { includeLiveTranscripts?: boolean }) => {
 			const stored = await loadStoredSessions();
-			const visible = isCliBridgeInvokeEvent(event)
-				? stored.filter((s) => !isStationPointer(s.liftedTo))
-				: stored;
+			const isFederationPeer =
+				isBridgeInvokeEvent(event) &&
+				(event as { federationPeer?: unknown }).federationPeer === true;
+			const visible = isFederationPeer
+				? stored.filter((s) => !readLiftedTo(s.liftedTo))
+				: isCliBridgeInvokeEvent(event)
+					? stored.filter((s) => !isStationPointer(s.liftedTo))
+					: stored;
 			if (options && typeof options === 'object' && options.includeLiveTranscripts === false) {
 				return visible.map((session) => ({ id: session.id }));
 			}
@@ -1702,6 +1768,13 @@ export function registerPersistenceHandlers(
 			return readDeferredContent(stored, sessionId, tabId, includeCommands);
 		}
 	);
+	ipcMain.handle('sessions:getFileTabContent', async (_event, sessionId: string, tabId: string) => {
+		if (typeof sessionId !== 'string' || typeof tabId !== 'string' || !sessionId || !tabId) {
+			return null;
+		}
+		const stored = sessionsStore.get('sessions', []).find((item) => item.id === sessionId);
+		return readDeferredFileTabContent(stored, tabId);
+	});
 
 	// Resolve a `maestro-image://` reference (or passthrough data URL) back to a
 	// data URL. Used by surfaces that cannot load the maestro-image protocol
@@ -1793,12 +1866,14 @@ export function registerPersistenceHandlers(
 							throw new Error(
 								'Session save rejected: missing observed baseline. Reload the host view before saving.'
 							);
-						const hydratedUpdate = remote
-							? (hydrateRemoteSessionLogs(update, prev) ?? update)
-							: update;
-						const hydratedBaseline = remote
+						const baseUpdate = remote ? (hydrateRemoteSessionLogs(update, prev) ?? update) : update;
+						const hydratedUpdate = keepHostFileTabContent(baseUpdate, prev);
+						const baseBaseline = remote
 							? hydrateRemoteSessionLogs(baselineMap.get(prev.id), prev)
 							: baselineMap.get(prev.id);
+						const hydratedBaseline = baseBaseline
+							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
+							: baseBaseline;
 						merged.push(
 							mergeSessionPersistenceChanges(
 								mergeDeferredSessionContent(
@@ -1821,9 +1896,10 @@ export function registerPersistenceHandlers(
 				}
 				for (const newSession of updateMap.values()) {
 					if (removeSet.has(newSession.id)) continue;
-					const sanitizedNew = remote
-						? (hydrateRemoteSessionLogs(newSession, undefined) ?? newSession)
-						: newSession;
+					const sanitizedNew = keepHostFileTabContent(
+						remote ? (hydrateRemoteSessionLogs(newSession, undefined) ?? newSession) : newSession,
+						undefined
+					);
 					merged.push(
 						mergeSessionPersistenceChanges(
 							mergeDeferredSessionContent(sanitizedNew, undefined),
@@ -1837,11 +1913,16 @@ export function registerPersistenceHandlers(
 				}
 				// Normalize after the merge, never before: a peer baseline can hold a
 				// stack in a form the stored side would not, and normalizing only one
-				// side would turn that into a conflict.
+				// side would turn that into a conflict. A tab's turn state never rests
+				// on disk: a save that skipped the renderer's persistence reset (a raw
+				// write of the live agent mid-turn) left a tab busy forever, and the
+				// tracked saves after it read that field as unchanged.
 				const sessionsToPersist = merged.map((session) =>
 					touchedIds.has(session.id)
-						? withoutFileTreeCache(
-								compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+						? withRestingAiTabs(
+								withoutFileTreeCache(
+									compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+								)
 							)
 						: session
 				);
@@ -2073,12 +2154,14 @@ export function registerPersistenceHandlers(
 			const sessionsToPersist = sessions.map((session) => {
 				if (!incomingIds.has(session.id)) return session;
 				const prev = previousSessionMap.get(session.id);
-				const hydratedSession = remote
-					? (hydrateRemoteSessionLogs(session, prev) ?? session)
-					: session;
-				const hydratedBaseline = remote
+				const baseSession = remote ? (hydrateRemoteSessionLogs(session, prev) ?? session) : session;
+				const hydratedSession = keepHostFileTabContent(baseSession, prev);
+				const baseBaseline = remote
 					? hydrateRemoteSessionLogs(baselineMap.get(session.id), prev)
 					: baselineMap.get(session.id);
+				const hydratedBaseline = baseBaseline
+					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
+					: baseBaseline;
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(

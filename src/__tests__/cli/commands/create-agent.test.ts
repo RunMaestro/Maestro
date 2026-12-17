@@ -159,6 +159,76 @@ describe('create-agent command', () => {
 			expect(sentPayload.customEnvVars).toEqual({ FOO: 'bar', BAZ: 'qux' });
 		});
 
+		describe('--cyber-access-program (Codex Daybreak)', () => {
+			const captureCreate = () => {
+				const sent: Record<string, unknown> = {};
+				const sendCommand = vi.fn().mockImplementation((payload) => {
+					Object.assign(sent, payload);
+					return Promise.resolve({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'id-1',
+					});
+				});
+				vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+					action({ sendCommand } as never)
+				);
+				return { sent, sendCommand };
+			};
+
+			it('sends the program as a typed payload field', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'red' });
+
+				expect(sent.cyberAccessProgram).toBe('daybreak_red');
+				expect(processExitSpy).not.toHaveBeenCalled();
+			});
+
+			it('omits the field for default', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'default' });
+
+				expect(sent.cyberAccessProgram).toBeUndefined();
+				expect(processExitSpy).not.toHaveBeenCalled();
+			});
+
+			it('sends standard for off, so Daybreak is off even when config.toml turns it on', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'off' });
+
+				expect(sent.cyberAccessProgram).toBe('standard');
+			});
+
+			it('rejects an unknown program', async () => {
+				captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'purple' });
+
+				expect(formatError).toHaveBeenCalledWith(
+					expect.stringContaining('--cyber-access-program expects')
+				);
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
+
+			it('rejects a Daybreak program for a non-Codex type', async () => {
+				captureCreate();
+
+				await createAgent('Agent', {
+					cwd: '/tmp',
+					type: 'claude-code',
+					cyberAccessProgram: 'daybreak_blue',
+				});
+
+				expect(formatError).toHaveBeenCalledWith(
+					expect.stringContaining('only applies to Codex agents')
+				);
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
+		});
+
 		describe('placement', () => {
 			function capture() {
 				const sent: Record<string, unknown> = {};
@@ -788,5 +858,26 @@ describe('create-agent --control-mode', () => {
 
 		expect(sentPayload.harnessControlMode).toBe('native');
 		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
+	});
+
+	it.each([
+		['--cyber-access-program', { cyberAccessProgram: 'standard' }],
+		['--codex-transport', { codexTransport: 'app-server' }],
+		['--provider-path', { providerPath: '/custom/bin/codex' }],
+		['--focus', { focus: true }],
+	])('refuses %s when creating an agent on a --station', async (flag, extra) => {
+		await createAgent('Station Agent', {
+			cwd: '/srv/project',
+			type: 'codex',
+			station: 'paired:office-mac',
+			json: true,
+			...extra,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(lastJson().success).toBe(false);
+		expect(lastJson().error).toContain('--station');
+		expect(lastJson().error).toContain(flag);
 	});
 });

@@ -203,6 +203,16 @@ describe('the labeled top border', () => {
 		expect(editorIsAcceptingInput(box(labeledBorder('(Branch 2)', 80)))).toBe(true);
 	});
 
+	it('accepts a label longer than its dashes when the border is as wide as the box', () => {
+		// The title is the first ~100 characters of the opening prompt, so a fork of
+		// a conversation with a long first message leaves 86 dashes for 112 characters.
+		const title = `${'a long opening prompt '.repeat(5).slice(0, 99)}. (Branch 12)`;
+		expect(title).toHaveLength(112);
+		const screen = box(`${'─'.repeat(85)} ${title} ─`);
+		expect(findEditorRegion(screen)).toEqual(['❯']);
+		expect(editorIsAcceptingInput(screen)).toBe(true);
+	});
+
 	it('refuses a row with two labels', () => {
 		const two = `${'─'.repeat(60)} first ${'─'.repeat(60)} second ${'─'.repeat(60)}`;
 		expect(editorIsAcceptingInput(box(two))).toBe(false);

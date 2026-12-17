@@ -52,7 +52,7 @@ const errorCopy: Record<string, string> = {
 	'connection-lost': unreachable,
 	'pairing-unavailable': "The host isn't accepting pairing requests right now.",
 	'pairing-disabled':
-		'Access for other devices is off on the host. Turn it on in Connect another device.',
+		'Access for other devices is off on the host. Turn it on in Remote Desktop Access.',
 	'direct-tailnet-policy-required': "The host isn't accepting pairing requests right now.",
 	'direct-access-policy-required': "The host isn't accepting pairing requests right now.",
 	'host-busy': 'The host is handling another pairing request. Try again in a minute.',

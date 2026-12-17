@@ -67,6 +67,7 @@ export function KeyCaptureButton({
 					buttonRef.current?.focus();
 				}}
 				onKeyDownCapture={handleKeyDown}
+				data-key-recorder={recording || undefined}
 				onBlur={() => setRecording(false)}
 				className={`px-3 py-1.5 rounded border text-xs font-mono whitespace-nowrap text-center transition-colors ${recording ? 'ring-2' : ''} ${className ?? ''}`}
 				style={

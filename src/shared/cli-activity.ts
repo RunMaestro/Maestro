@@ -41,6 +41,44 @@ interface CliActivityFile {
 }
 
 const ACTIVITY_FILE = 'cli-activity.json';
+const CLI_BUSY_CACHE_TTL_MS = 300;
+
+interface ActivityFileStamp {
+	exists: boolean;
+	mtimeMs: number;
+	ctimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CliBusyCacheEntry extends ActivityFileStamp {
+	filePath: string;
+	expiresAt: number;
+	busyIds: ReadonlySet<string>;
+	fingerprint: string;
+}
+
+let cliBusyCache: CliBusyCacheEntry | null = null;
+
+function statActivityFile(filePath: string): ActivityFileStamp {
+	try {
+		const stat = fs.statSync(filePath);
+		return {
+			exists: true,
+			mtimeMs: stat.mtimeMs,
+			ctimeMs: stat.ctimeMs,
+			size: stat.size,
+			ino: stat.ino,
+		};
+	} catch {
+		return { exists: false, mtimeMs: 0, ctimeMs: 0, size: 0, ino: 0 };
+	}
+}
+
+/** Invalidate the in-process CLI busy-session cache (used on mutations and in tests). */
+export function invalidateCliBusyCache(): void {
+	cliBusyCache = null;
+}
 
 /**
  * Where the activity file lives. `dir` is the data directory a caller on a non-default one (a
@@ -98,6 +136,7 @@ function mutateCliActivities(
 		const after = mutate(before);
 		if (after === before) return;
 		atomicWriteFileSync(getActivityFilePath(dir), JSON.stringify({ activities: after }, null, 2));
+		cliBusyCache = null;
 	};
 	try {
 		try {
@@ -195,19 +234,63 @@ export function isSessionBusyWithCli(sessionId: string, dir?: string): boolean {
 	return isActivityProcessAlive(activity, dir);
 }
 
+function resolveCliBusyCache(options?: { bypassCache?: boolean }): CliBusyCacheEntry {
+	const filePath = getActivityFilePath();
+	const now = Date.now();
+	const stamp = statActivityFile(filePath);
+	if (
+		!options?.bypassCache &&
+		cliBusyCache &&
+		cliBusyCache.filePath === filePath &&
+		cliBusyCache.exists === stamp.exists &&
+		cliBusyCache.mtimeMs === stamp.mtimeMs &&
+		cliBusyCache.ctimeMs === stamp.ctimeMs &&
+		cliBusyCache.size === stamp.size &&
+		cliBusyCache.ino === stamp.ino &&
+		now < cliBusyCache.expiresAt
+	) {
+		return cliBusyCache;
+	}
+
+	const busy = new Set<string>();
+	let pruned = false;
+	if (stamp.exists) {
+		for (const activity of readCliActivities()) {
+			if (isActivityProcessAlive(activity)) {
+				busy.add(activity.sessionId);
+			} else {
+				pruned = true;
+			}
+		}
+	}
+	const finalStamp = pruned ? statActivityFile(filePath) : stamp;
+	const fingerprint = busy.size === 0 ? '0' : [...busy].sort().join(',');
+	const entry: CliBusyCacheEntry = {
+		filePath,
+		...finalStamp,
+		expiresAt: Date.now() + CLI_BUSY_CACHE_TTL_MS,
+		busyIds: busy,
+		fingerprint,
+	};
+	cliBusyCache = entry;
+	return entry;
+}
+
 /**
  * Session ids with a live CLI process, resolved in ONE read of the activity
- * file.
- *
- * `isSessionBusyWithCli` re-reads and re-parses that file on every call, which
- * is fine for a one-off check but not for a caller looping over every agent -
- * the desktop session listing did exactly that, turning one WebSocket request
- * into N synchronous reads of the same file.
+ * file and cached for a short (300 ms) stat-validated TTL so frequent HTTP
+ * polling does not repeatedly parse disk or probe processes.
+ * Pass `{ bypassCache: true }` for admission or dispatch checks that must
+ * probe live process liveness immediately rather than reusing the polling cache.
  */
-export function getSessionIdsBusyWithCli(): Set<string> {
-	const busy = new Set<string>();
-	for (const activity of readCliActivities()) {
-		if (isActivityProcessAlive(activity)) busy.add(activity.sessionId);
-	}
-	return busy;
+export function getSessionIdsBusyWithCli(options?: { bypassCache?: boolean }): Set<string> {
+	return new Set(resolveCliBusyCache(options).busyIds);
+}
+
+/**
+ * Fast fingerprint of currently busy CLI session IDs backed by the same
+ * stat + 300 ms TTL cache as {@link getSessionIdsBusyWithCli}.
+ */
+export function getCliBusyFingerprint(options?: { bypassCache?: boolean }): string {
+	return resolveCliBusyCache(options).fingerprint;
 }

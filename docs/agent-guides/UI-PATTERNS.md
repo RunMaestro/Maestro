@@ -262,15 +262,26 @@ sixty.
 
 Who persists the width depends on where the pane lives:
 
-- **A top-level chrome pane** (Left Bar, Right Bar) is a real setting. Pass
-  `settingsKey` and back it with a `settingsStore` field, so it round-trips
-  through settings like any other preference.
+The hook never writes a setting itself. The `setWidth` it is handed commits the
+width AND owns persistence:
+
+- **A top-level chrome pane** (Left Bar, Right Bar) is backed by a
+  `settingsStore` action (`setLeftSidebarWidth`, `setRightPanelWidth`), which
+  persists through `persistSidePanelWidth()` in
+  `src/renderer/utils/sidePanelWidth.ts`. That is per client: the desktop keeps
+  the width in the shared settings, a web-desktop browser keeps its own in
+  `localStorage`, and neither moves the other's panels.
 - **A pane inside another surface** (a preview inside a modal, a split inside a
   panel) is a view preference, not a setting. Pair the hook with
   `usePersistedPanelWidth(storageKey, { defaultWidth, minWidth, maxWidth })`
   from `src/renderer/hooks/ui/usePersistedPanelWidth.ts` - the numeric
-  counterpart to `usePersistedToggle` - and **omit `settingsKey`**, or the hook
-  writes the same number a second time under a key nothing reads back.
+  counterpart to `usePersistedToggle`.
+
+A drag starts from the width the pane HAS and commits the width it ended at on
+screen, not the number the pointer asked for. A pane the layout is squeezing
+(two wide panels on a small screen) otherwise has a dead grip: the stored width
+is larger than the rendered one, so nothing moves until the pointer has crossed
+the whole difference.
 
 Stored bounds and the live clamp are two different questions, and conflating
 them is what lets a pane swallow its own container. The stored bounds decide
@@ -680,6 +691,39 @@ useEffect(() => {
 
 It no-ops without `ResizeObserver`, so jsdom component tests render without a polyfill (and both flags read `false`, since jsdom reports zero for every measurement).
 
+### Position Rail on a Scrolling Strip (`ScrollPositionRail`)
+
+`<ScrollPositionRail>` (`components/ui/ScrollPositionRail.tsx`) is the quiet affordance for a strip that overflows: a 2px line on the strip's bottom edge that spans the visible share of the strip and sits where the view sits. A gap at either end of the line means items are hidden on that side. The tab bar is the first rider. Reach for it when arrow buttons and fades would cost more room or attention than the strip can spare; reach for `useHorizontalScroll`'s flags when the user needs something to click.
+
+```tsx
+<div ref={stripRef} className="flex gap-0.5 overflow-x-auto">
+	<div ref={pinnedStartRef} className="sticky left-0">
+		...
+	</div>
+	{items}
+	<div ref={pinnedEndRef} className="sticky right-0">
+		...
+	</div>
+	<ScrollPositionRail
+		scrollRef={stripRef}
+		insetStartRef={pinnedStartRef}
+		insetEndRef={pinnedEndRef}
+		color={theme.colors.accent}
+		className="-ml-0.5"
+	/>
+</div>
+```
+
+Rules it encodes:
+
+- **It goes INSIDE the scroller, as the last child.** It anchors itself with a zero-width `sticky right-0` box instead of asking for a positioned wrapper. That keeps the strip's root element (tests, tour selectors and `closest()` lookups key on it) and puts the rail in the strip's own paint order: above resting items, below anything the strip raises with a `z-index`, so it passes BEHIND the active tab and the pinned controls instead of drawing a line across them.
+- **Cancel the strip's `gap` on the anchor.** A zero-width flex child still earns a gap. Pass the matching negative margin through `className` (`-ml-0.5` for `gap-0.5`), or the row grows by one gap.
+- **The track is the part of the viewport no pinned control covers.** Pass the sticky controls as `insetStartRef` / `insetEndRef`. Measured against the whole viewport, the rail's ends park underneath those controls, and the first hidden item at either end moves the rail without anything on screen changing. The pure `computeScrollRail()` beside the component holds this math.
+- **The ends taper.** A hard-ended accent line one item wide is exactly how a selected tab is underlined, and the rail shrinks to about that width once a strip holds many items. Do not square the ends off.
+- **It is decoration for a scroll position, not a control.** `pointer-events-none` and `aria-hidden`: it takes no click, so it needs no CLI verb, and it must never sit in the way of a drag onto the strip.
+
+Its measurements come from `useScrollMeasure(ref, measure, resetKey?)` (`hooks/ui/useScrollMeasure.ts`), which `useHorizontalScroll` also runs on. It calls `measure(element)` when the strip scrolls (coalesced to one per frame), when its box is resized, and when its content changes size: it observes the strip's direct children and re-subscribes as children come and go, because a tab that opens, closes or is renamed moves `scrollWidth` without any event of the strip's own. Do NOT pair a scroll listener with a `window` resize listener by hand; that combination misses the content case.
+
 ### Two Shapes for One Tile Set (`agentGridLayout`)
 
 The New Agent Wizard draws the same provider tiles two ways, and which one it
@@ -789,6 +833,8 @@ Reach for it whenever a box has BOTH a capped height and content that arrives ov
 **Pinning is derived from geometry, never remembered.** The hook recomputes "are we at the bottom" from `scrollHeight - scrollTop - clientHeight` on every scroll event rather than tracking whether a scroll was the user's or its own. A remembered flag needs to tell those apart, which means a guard flag, which means a race the moment a scroll event does not arrive - scrolling to where you already are fires nothing. Geometry has no such ambiguity: after the hook scrolls to the bottom it IS at the bottom, so the event its own scroll produces recomputes to exactly the state it just set. Do NOT "optimize" this into a boolean the hook sets and trusts.
 
 It uses `useLayoutEffect`, not `useEffect`: the scroll has to land in the same frame as the new content, or the box paints once at the old position and the output visibly jumps afterwards. The 50px bottom threshold matches the transcript's own in `TerminalOutput`, so a card follows its output on the same terms the conversation around it does.
+
+**A pill that takes the reader back.** A conversation that floats a "jump to the latest" pill once the reader scrolls up uses `useStickToBottomState(contentKey, { itemCount })`, the same hook with its state exposed: `isAtBottom` (show the pill while false), `hasNewContent` (something grew below the reader), `newItemCount` (items added while scrolled up, from `itemCount`; pass only what is news to the reader, so Quick Chat counts replies and not the user's own messages), and `scrollToBottom()` for the pill and the Jump to Bottom shortcut. The pill itself is `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`, shared by the AI Terminal and Quick Chat. A box that mounts again (Quick Chat's conversation returning from behind a picker) starts back at its newest content.
 
 Distinct from `useScrollIntoView` (brings ONE element into view inside a list, for keyboard navigation) and from `TerminalOutput`'s MutationObserver auto-scroll (owns the whole conversation pane). Pick by scope: one self-contained box, one element in a list, or the whole pane.
 

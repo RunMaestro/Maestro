@@ -8,11 +8,26 @@ import { sentryUserForInstallation } from '../shared/sentryContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { logger } from './utils/logger';
 import { installMotionPause } from './utils/motionPause';
+import { installTextFieldMultiSelection } from './services/textFieldMultiSelection';
 import { isWebDesktop } from './utils/runtimeContext';
 import { captureException, initRendererSentry } from './utils/sentry';
 import './index.css';
 
 const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
+const searchParams = new URLSearchParams(window.location.search);
+// HUD mode: the main process loads this same bundle into a transparent,
+// always-on-top child window with `?cadenzaHud`. Render just the floating
+// cadenza cards - no app chrome, no providers the cards don't need.
+const isCadenzaHud = searchParams.has('cadenzaHud');
+// Quick Chat mode: the hotkey-summoned floating chat window, loaded with
+// `?quickChat`. Renders only the chat view; the conversation runs in the app
+// window that owns the agent.
+const isQuickChat = searchParams.has('quickChat');
+// Floating widget mode: a desktop-level widget window (the Throughput Gauge,
+// the media player), loaded with `?floatingWidget=<id>`. Renders only that
+// widget's card; FloatingWidgetRoot refuses an id it does not know.
+const isFloatingWidget = searchParams.has(FLOATING_WIDGET_QUERY_PARAM);
+
 const MainAppRoot = lazy(() => import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot })));
 const CadenzaHudRoot = lazy(() =>
 	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
@@ -134,21 +149,6 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 	event.preventDefault();
 });
 
-// HUD mode: the main process loads this same bundle into a transparent,
-// always-on-top child window with `?cadenzaHud`. Render just the floating
-// cadenza cards - no app chrome, no providers the cards don't need.
-const isCadenzaHud = new URLSearchParams(window.location.search).has('cadenzaHud');
-// Quick Chat mode: the hotkey-summoned floating chat window, loaded with
-// `?quickChat`. Renders only the chat view; the conversation runs in the app
-// window that owns the agent.
-const isQuickChat = new URLSearchParams(window.location.search).has('quickChat');
-// Floating widget mode: a desktop-level widget window (the Throughput Gauge,
-// the media player), loaded with `?floatingWidget=<id>`. Renders only that
-// widget's card; FloatingWidgetRoot refuses an id it does not know.
-const isFloatingWidget = new URLSearchParams(window.location.search).has(
-	FLOATING_WIDGET_QUERY_PARAM
-);
-
 if (isFloatingWidget) {
 	document.documentElement.classList.add('floating-widget-window');
 	document.body.classList.add('floating-widget-window');
@@ -193,6 +193,9 @@ if (isFloatingWidget) {
 } else {
 	// App windows only: floating widgets are meant to be watched unfocused.
 	installMotionPause(window);
+	// Cmd+D / Cmd+Shift+D in every text field. Installed before React mounts so
+	// its capture-phase keydown listener runs ahead of the layer stack's Escape.
+	installTextFieldMultiSelection();
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>

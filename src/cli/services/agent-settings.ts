@@ -33,6 +33,9 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		customEnvVars: agent.customEnvVars ?? null,
 		customModel: agent.customModel ?? null,
 		customEffort: agent.customEffort ?? null,
+		// Codex Cyber Access Program (Daybreak): `null` = Codex default, the agent's
+		// config.toml decides. Set with `update-agent --cyber-access-program`.
+		cyberAccessProgram: agent.cyberAccessProgram ?? null,
 		customContextWindow: agent.customContextWindow ?? null,
 		// Claude token source: friendly tri-state plus the raw stored pair.
 		tokenSource: agent.toolType === 'claude-code' ? tokenSource : null,
@@ -79,6 +82,11 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	},
 	customModel: { description: 'Model override for this agent.', type: 'string' },
 	customEffort: { description: 'Reasoning effort override for this agent.', type: 'string' },
+	cyberAccessProgram: {
+		description:
+			'Codex Cyber Access Program (standard, daybreak_blue, daybreak_red); null = Codex default. Codex only.',
+		type: 'string',
+	},
 	customContextWindow: { description: 'Context window size in tokens.', type: 'number' },
 	tokenSource: {
 		description: 'Resolved Claude token source (api, interactive, dynamic). Claude Code only.',

@@ -1,114 +1,25 @@
 import { pianolaPersistenceConsumer } from './pianola-persistence';
 /**
- * Single-entry orchestrator for all IPC handler registrations plus a handful
- * of inline wiring blocks (group-chat mention/session callbacks, the
- * coworking bridge startup, window-registry persistence).
+ * Two-phase orchestrator for all IPC handler registrations plus inline wiring
+ * blocks (group-chat mention/session callbacks, coworking bridge startup,
+ * window-registry persistence).
  *
- * Extracted verbatim out of main/index.ts's setupIpcHandlers() (Phase 5
- * refactoring) - same call order preserved exactly, including the
- * currently-dead-but-present raw `mainWindow` field passed alongside
- * `getMainWindow` into registerAutorunHandlers/registerPlaybooksHandlers
- * (only the getter is ever read; do not "clean this up", it's tracked as a
- * separate follow-up).
+ * All handler modules are required directly on demand (never through the
+ * `../handlers` barrel at module top) so loading this file does not pull in ~60
+ * handler modules before `app.whenReady()` and primary window shell creation.
+ *
+ * - `setupCriticalIpcHandlers(deps)` runs BEFORE `loadWindow()` calls `loadURL()`
+ *   so the renderer's very first IPC calls never fail with "No handler registered".
+ * - `setupDeferredIpcHandlers(deps)` runs right after `loadWindow()` yields one
+ *   tick, registering modal / file-viewer / user-triggered handlers and starting
+ *   non-blocking background services (e.g. coworking bridge) while Chromium
+ *   fetches `index.html` and parses the renderer bundle.
+ * - `setupIpcHandlers(deps)` runs both phases back-to-back for compatibility.
  */
 
-import {
-	registerGitHandlers,
-	registerAutorunHandlers,
-	registerPlaybooksHandlers,
-	registerHistoryHandlers,
-	registerAgentsHandlers,
-	registerProcessHandlers,
-	registerPersistenceHandlers,
-	registerSystemHandlers,
-	registerClaudeHandlers,
-	registerAgentSessionsHandlers,
-	registerGroupChatHandlers,
-	registerDebugHandlers,
-	registerSpeckitHandlers,
-	registerOpenSpecHandlers,
-	registerBmadHandlers,
-	registerContextHandlers,
-	registerMarketplaceHandlers,
-	registerStatsHandlers,
-	registerCueStatsHandlers,
-	registerDocumentGraphHandlers,
-	registerSshRemoteHandlers,
-	registerFilesystemHandlers,
-	registerParquetHandlers,
-	registerSqliteHandlers,
-	registerCodexVisualizationHandlers,
-	registerAttachmentsHandlers,
-	registerWebHandlers,
-	registerWebLoginHandlers,
-	registerComputerHistoryHandlers,
-	registerFederationHandlers,
-	registerMaestroRunHandlers,
-	registerHarnessRulesHandlers,
-	registerCurtainsHandlers,
-	registerDataviewHandlers,
-	registerCrewHandlers,
-	registerPromptLinkHandlers,
-	registerLeaderboardHandlers,
-	registerNotificationsHandlers,
-	registerNotificationHistoryHandlers,
-	registerSymphonyHandlers,
-	registerTabNamingHandlers,
-	registerAiCommandHandlers,
-	registerSideQuestionHandlers,
-	registerAgentErrorHandlers,
-	registerDirectorNotesHandlers,
-	registerCrossAgentHandlers,
-	registerCueHandlers,
-	registerCuePolicyHandlers,
-	registerCueBackupHandlers,
-	registerCueBundleHandlers,
-	registerWakatimeHandlers,
-	registerFeedbackHandlers,
-	registerMaestroCliHandlers,
-	registerPromptsHandlers,
-	registerMemoryHandlers,
-	registerTerminalScrollbackHandlers,
-	registerTabsHandlers,
-	registerJourneyHandlers,
-	registerContextTimelineHandlers,
-	registerPianolaHandlers,
-	registerPluginsHandlers,
-	registerAgentRunHandlers,
-	registerCoworkingHandlers,
-	registerBrowserSessionHandlers,
-	registerCotExportHandlers,
-	registerWindowsHandlers,
-	wireWindowRegistryBroadcast,
-	wireEmptySecondaryWindowAutoClose,
-	setupLoggerEventForwarding,
-} from '../handlers';
-import { registerOmpWorkbenchHandlers } from '../handlers/ompWorkbench';
-import { wireMultiWindowTelemetry } from '../../stats';
-import { saveWindowState } from '../../window-state-persistence';
-import { startCoworkingService } from '../../coworking/coworking-lifecycle';
-import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
-import { registerAutoRunRestartResumeHandlers } from '../../autorun-restart-resume';
-import { initializeOutputParsers } from '../../parsers';
-import { initializeSessionStorages } from '../../storage';
-import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
-import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
-import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
-import { tunnelManager } from '../../tunnel-manager';
-import { hostingSettingOf, readHostingSwitches } from '../../federation/hosting-gate';
-import { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } from '../../../shared/history';
-import {
-	setGetSessionsCallback,
-	setGetCustomEnvVarsCallback,
-	setGetAgentConfigCallback,
-	setGetModeratorSettingsCallback,
-	setSshStore,
-	setGetCustomShellPathCallback,
-} from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
 import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
-import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
 
 export type { IpcBootstrapDependencies } from './types';
@@ -175,7 +86,26 @@ const getCueHistoryGroupRuns: CueStatsQueryModule['getCueHistoryGroupRuns'] = (.
 const getCueHistoryGroups: CueStatsQueryModule['getCueHistoryGroups'] = (...args) =>
 	loadCueStatsQuery().getCueHistoryGroups(...args);
 
-export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
+/**
+ * Register all boot-critical IPC handlers required before `loadURL()` runs so
+ * initial renderer IPC calls never race handler registration.
+ */
+export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
+	const { getSshRemoteById, flushPendingSessionWrites } =
+		require('../../stores') as typeof import('../../stores');
+	const { createSshRemoteStoreAdapter } =
+		require('../../utils/ssh-remote-resolver') as typeof import('../../utils/ssh-remote-resolver');
+	const { tunnelManager } =
+		require('../../tunnel-manager') as typeof import('../../tunnel-manager');
+	const { hostingSettingOf, readHostingSwitches } =
+		require('../../federation/hosting-gate') as typeof import('../../federation/hosting-gate');
+	const { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } =
+		require('../../../shared/history') as typeof import('../../../shared/history');
+	const { filterLiveAgents } =
+		require('../../../shared/agentVisibility') as typeof import('../../../shared/agentVisibility');
+	const { saveWindowState } =
+		require('../../window-state-persistence') as typeof import('../../window-state-persistence');
+
 	/** The name the person gave an agent, read from the stored agent list. */
 	const getAgentName = (agentId: string): string | undefined => {
 		const sessions = deps.sessionsStore.get('sessions', []) as Array<{
@@ -185,28 +115,36 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		return sessions.find((s) => s.id === agentId)?.name;
 	};
 
-	// Settings, sessions, and groups persistence - extracted to src/main/ipc/handlers/persistence.ts
-
 	// Web/Live handlers - extracted to src/main/ipc/handlers/web.ts
+	const { registerWebHandlers } = require('../handlers/web') as typeof import('../handlers/web');
 	registerWebHandlers({
 		getWebServer: deps.getWebServer,
 		setWebServer: deps.setWebServer,
 		createWebServer: deps.createWebServer,
 		settingsStore: deps.settingsStore,
 		tunnelManager,
+		machineLocalStore: deps.bootstrapStore,
 	});
 
 	// Web Login account management - desktop-only, the bridge refuses every
 	// `webLogin:*` channel. See src/main/ipc/handlers/webLogin.ts.
+	const { registerWebLoginHandlers } =
+		require('../handlers/webLogin') as typeof import('../handlers/webLogin');
 	registerWebLoginHandlers();
 
 	// Computer History - desktop-only, the bridge refuses every
 	// `computerHistory:*` channel (D15). See src/main/ipc/handlers/computerHistory.ts.
+	const { registerComputerHistoryHandlers } =
+		require('../handlers/computerHistory') as typeof import('../handlers/computerHistory');
 	registerComputerHistoryHandlers();
 
 	// Federation peer mirror - reads and pushes of the desktop's mirror of its
 	// Federation peers, input to them, and Move to Host (lift). Desktop-only.
 	// See src/main/ipc/handlers/federation.ts.
+	const { registerFederationHandlers } =
+		require('../handlers/federation') as typeof import('../handlers/federation');
+	const { getOrCreateHostInstanceId } =
+		require('../../web-server/host-identity') as typeof import('../../web-server/host-identity');
 	registerFederationHandlers({
 		readSessions: () => deps.sessionsStore.get('sessions', []),
 		readSshRemotes: () => deps.settingsStore.get('sshRemotes', []),
@@ -227,23 +165,35 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueHistoryEntries,
 		getCueHistoryGroups,
 		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
+		getSelfInstanceId: () => getOrCreateHostInstanceId(deps.bootstrapStore),
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
 	// system-prompt section. See src/main/ipc/handlers/maestroRun.ts.
+	const { registerMaestroRunHandlers } =
+		require('../handlers/maestroRun') as typeof import('../handlers/maestroRun');
 	registerMaestroRunHandlers();
+
 	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
 	// src/main/harness-rules/harness-rules-service.ts.
+	const { registerHarnessRulesHandlers } =
+		require('../handlers/harnessRules') as typeof import('../handlers/harnessRules');
 	registerHarnessRulesHandlers();
+
 	// Curtains - the one closed/open flag every window draws. See src/main/curtains.ts.
+	const { registerCurtainsHandlers } =
+		require('../handlers/curtains') as typeof import('../handlers/curtains');
 	registerCurtainsHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
+	const { registerDataviewHandlers } =
+		require('../handlers/dataview') as typeof import('../handlers/dataview');
 	registerDataviewHandlers({ safeSend: deps.safeSend });
 
 	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
 	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
+	const { registerCrewHandlers } = require('../handlers/crew') as typeof import('../handlers/crew');
 	registerCrewHandlers({
 		settingsStore: deps.settingsStore,
 		safeSend: deps.safeSend,
@@ -251,9 +201,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.
+	const { registerPromptLinkHandlers } =
+		require('../handlers/promptLinks') as typeof import('../handlers/promptLinks');
 	registerPromptLinkHandlers();
 
 	// Git operations - extracted to src/main/ipc/handlers/git.ts
+	const { registerGitHandlers } = require('../handlers/git') as typeof import('../handlers/git');
 	registerGitHandlers({
 		settingsStore: deps.settingsStore,
 		getMainWindow: deps.getMainWindow,
@@ -262,6 +215,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Auto Run operations - extracted to src/main/ipc/handlers/autorun.ts
+	const { registerAutorunHandlers } =
+		require('../handlers/autorun') as typeof import('../handlers/autorun');
 	registerAutorunHandlers({
 		mainWindow: deps.getMainWindow(),
 		getMainWindow: deps.getMainWindow,
@@ -269,9 +224,13 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Auto Runs saved across an update restart - src/main/autorun-restart-resume.ts
+	const { registerAutoRunRestartResumeHandlers } =
+		require('../../autorun-restart-resume') as typeof import('../../autorun-restart-resume');
 	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
 
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
+	const { registerPlaybooksHandlers } =
+		require('../handlers/playbooks') as typeof import('../handlers/playbooks');
 	registerPlaybooksHandlers({
 		mainWindow: deps.getMainWindow(),
 		getMainWindow: deps.getMainWindow,
@@ -284,6 +243,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		(deps.sessionsStore.get('sessions', []) as Array<Record<string, unknown>>).filter(
 			(s) => typeof s === 'object' && s !== null
 		);
+	const { registerHistoryHandlers } =
+		require('../handlers/history') as typeof import('../handlers/history');
 	registerHistoryHandlers({
 		safeSend: deps.safeSend,
 		emitPluginEvent: (event) => deps.getPluginEventBus()?.emit(event),
@@ -301,41 +262,16 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueHistoryFingerprint,
 	});
 
-	// Director's Notes - unified history + synopsis generation
-	registerDirectorNotesHandlers({
-		getProcessManager: deps.getProcessManager,
-		getAgentDetector: deps.getAgentDetector,
-		agentConfigsStore: deps.agentConfigsStore,
-		getMainWindow: deps.getMainWindow,
-		// Cue runs live in `cue_events`, never in the JSONL History. Without these
-		// Director's Notes reports zero Cue activity and its graph has no CUE bars.
-		getCueHistoryEntries,
-		getCueHistoryBuckets,
-		getCueHistoryFingerprint,
-	});
-
-	// Cross-agent @mention dispatch - streams a target agent's response back
-	// into the source agent's transcript (Phase 03).
-	registerCrossAgentHandlers({
-		getWebServer: deps.getWebServer,
-		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
-		getProcessManager: deps.getProcessManager,
-		getAgentDetector: deps.getAgentDetector,
-		sessionsStore: deps.sessionsStore,
-		agentConfigsStore: deps.agentConfigsStore,
-		settingsStore: deps.settingsStore,
-		sshStore: createSshRemoteStoreAdapter(deps.settingsStore),
-		getCustomEnvVars: deps.getCustomEnvVarsForAgent,
-		safeSend: deps.safeSend,
-	});
-
 	// Cue - event-driven automation engine
+	const { registerCueHandlers } = require('../handlers/cue') as typeof import('../handlers/cue');
 	registerCueHandlers({
 		getCueEngine: deps.getCueEngine,
 		settingsStore: deps.settingsStore,
 	});
 
 	// Cue Policy & SusFactor quarantine - split remote-safe vs Desktop/CLI-only channels
+	const { registerCuePolicyHandlers } =
+		require('../handlers/cue-policy') as typeof import('../handlers/cue-policy');
 	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
 		onPresetChanged: () => {
@@ -343,17 +279,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		},
 	});
 
-	// Cue Backup - snapshot / restore .maestro/cue.yaml + prompts (Cue modal Backup tab)
-	registerCueBackupHandlers({
-		sessionsStore: deps.sessionsStore,
-	});
-	// Cue bundles - export / import pipelines and agents (Export Agent and Import Agent modals)
-	registerCueBundleHandlers({
-		sessionsStore: deps.sessionsStore,
-		getMainWindow: deps.getMainWindow,
-	});
-
 	// Agent management operations - extracted to src/main/ipc/handlers/agents.ts
+	const { registerAgentsHandlers } =
+		require('../handlers/agents') as typeof import('../handlers/agents');
 	registerAgentsHandlers({
 		getAgentDetector: deps.getAgentDetector,
 		getProcessManager: deps.getProcessManager,
@@ -363,6 +291,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Process management operations - extracted to src/main/ipc/handlers/process.ts
+	const { registerProcessHandlers } =
+		require('../handlers/process') as typeof import('../handlers/process');
 	registerProcessHandlers({
 		groupsStore: deps.groupsStore,
 		getWebServer: deps.getWebServer,
@@ -397,6 +327,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Persistence operations - extracted to src/main/ipc/handlers/persistence.ts
+	const { registerPersistenceHandlers } =
+		require('../handlers/persistence') as typeof import('../handlers/persistence');
 	const persistenceHandlers = registerPersistenceHandlers({
 		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
 		settingsStore: deps.settingsStore,
@@ -423,6 +355,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	deps.setConfirmQueueItem?.(persistenceHandlers.confirmQueueItem);
 
 	// System operations - extracted to src/main/ipc/handlers/system.ts
+	const { registerSystemHandlers, setupLoggerEventForwarding } =
+		require('../handlers/system') as typeof import('../handlers/system');
 	registerSystemHandlers({
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
@@ -432,6 +366,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Claude Code sessions - extracted to src/main/ipc/handlers/claude.ts
+	const { registerClaudeHandlers } =
+		require('../handlers/claude') as typeof import('../handlers/claude');
 	registerClaudeHandlers({
 		claudeSessionOriginsStore: deps.claudeSessionOriginsStore,
 		getMainWindow: deps.getMainWindow,
@@ -439,12 +375,16 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Initialize output parsers for all agents (Codex, OpenCode, Claude Code)
 	// This must be called before any agent output is processed
+	const { initializeOutputParsers } = require('../../parsers') as typeof import('../../parsers');
 	initializeOutputParsers();
 
 	// Initialize session storages and register generic agent sessions handlers
 	// This provides the new window.maestro.agentSessions.* API
 	// Pass the shared claudeSessionOriginsStore so session names/stars are consistent
+	const { initializeSessionStorages } = require('../../storage') as typeof import('../../storage');
 	initializeSessionStorages({ claudeSessionOriginsStore: deps.claudeSessionOriginsStore });
+	const { registerAgentSessionsHandlers } =
+		require('../handlers/agentSessions') as typeof import('../handlers/agentSessions');
 	registerAgentSessionsHandlers({
 		getMainWindow: deps.getMainWindow,
 		agentSessionOriginsStore: deps.agentSessionOriginsStore,
@@ -452,6 +392,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Register Group Chat handlers
+	const { registerGroupChatHandlers } =
+		require('../handlers/groupChat') as typeof import('../handlers/groupChat');
 	registerGroupChatHandlers({
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
@@ -460,48 +402,41 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getAgentConfig: deps.getAgentConfigForAgent,
 	});
 
-	// Register Debug Package handlers
-	registerDebugHandlers({
-		getMainWindow: deps.getMainWindow,
-		...deps.debugPackageDeps,
-	});
-
-	// Register Spec Kit handlers (no dependencies needed)
-	registerSpeckitHandlers();
-
-	// Register OpenSpec handlers (no dependencies needed)
-	registerOpenSpecHandlers();
-
-	// Register BMAD handlers (no dependencies needed)
-	registerBmadHandlers();
-
 	// Register Core Prompts handlers (no dependencies needed)
+	const { registerPromptsHandlers } =
+		require('../handlers/prompts') as typeof import('../handlers/prompts');
 	registerPromptsHandlers();
 
-	// Register agent Memory handlers (Claude Code per project, Codex per account)
-	registerMemoryHandlers();
-
 	// Register terminal scrollback persistence (survives app restart)
+	const { registerTerminalScrollbackHandlers } =
+		require('../handlers/terminalScrollback') as typeof import('../handlers/terminalScrollback');
 	registerTerminalScrollbackHandlers();
 
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
+	const { registerTabsHandlers } = require('../handlers/tabs') as typeof import('../handlers/tabs');
 	registerTabsHandlers();
 
 	// User Journey: per-agent log of what the user did inside Maestro (files
 	// opened, saved, browsed). See src/main/user-journey-manager.ts.
+	const { registerJourneyHandlers } =
+		require('../handlers/journey') as typeof import('../handlers/journey');
 	registerJourneyHandlers();
 
 	// Register Context Timeline capture handlers (per-agent turn history backfill).
 	// The renderer calls these on every panel open and timeline clear, so leaving
 	// them out makes `contextTimeline:*` reject with "No handler registered"
 	// (MAESTRO-YV) and the panel silently starts empty after a reload.
+	const { registerContextTimelineHandlers } =
+		require('../handlers/context-timeline') as typeof import('../handlers/context-timeline');
 	registerContextTimelineHandlers();
 
 	// Register Pianola handlers (autonomous manager: rules, decisions, and the
 	// supervised daemon). The supervisor is constructed during core-service init
-	// above, so it is available here; guard anyway to keep types honest.
+	// when enabled; guard to avoid loading the handler module while off.
 	const pianolaSupervisor = deps.getPianolaSupervisor();
 	if (pianolaSupervisor) {
+		const { registerPianolaHandlers } =
+			require('../handlers/pianola') as typeof import('../handlers/pianola');
 		registerPianolaHandlers({
 			settingsStore: deps.settingsStore,
 			supervisor: pianolaSupervisor,
@@ -511,10 +446,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	}
 
 	// Register Plugins handlers (community plugin subsystem, list-only in Phase 0).
-	// The manager is constructed during core-service init above; guard for types.
+	// Guard to avoid loading when lazy plugin bootstrap handles IPC.
 	const pluginManager = deps.getPluginManager();
 	const pluginAuthStore = deps.getPluginAuthStore();
 	if (pluginManager && pluginAuthStore) {
+		const { registerPluginsHandlers } =
+			require('../handlers/plugins') as typeof import('../handlers/plugins');
 		registerPluginsHandlers({
 			settingsStore: deps.settingsStore,
 			manager: pluginManager,
@@ -525,16 +462,19 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	}
 
 	// Register AgentRun control-plane handlers (neutral run/campaign ledger).
+	const { registerAgentRunHandlers } =
+		require('../handlers/agent-run') as typeof import('../handlers/agent-run');
 	registerAgentRunHandlers({
 		getProcessManager: deps.getProcessManager,
 		settingsStore: deps.settingsStore,
 	});
 
-	// Register Browser Session handlers (clear per-partition browsing data)
-	registerBrowserSessionHandlers();
-
 	// Per-agent turn log control. Desktop window only: every handler refuses a
 	// caller that is not one. See src/main/ipc/handlers/cot-export.ts.
+	const { createCotStateKeyringAnchor } =
+		require('../../cot-export/config-store') as typeof import('../../cot-export/config-store');
+	const { registerCotExportHandlers } =
+		require('../handlers/cot-export') as typeof import('../handlers/cot-export');
 	registerCotExportHandlers({
 		getAgentName,
 		anchor: createCotStateKeyringAnchor(),
@@ -544,21 +484,22 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 				.some((entry) => entry.browserWindow === window && entry.kind === 'app'),
 	});
 
-	// Register Coworking handlers, and start the IPC bridge socket + refresh the
-	// bundled MCP-server script only while the coworking Encore flag is on. A flag
-	// change after boot starts or stops the service through the Encore lifecycle
-	// (src/main/encore-feature-lifecycle.ts); per-agent activation is opt-in via
-	// the Coworking tile. Bridge startup is non-fatal (see coworking-lifecycle.ts).
+	// Register Coworking handlers (service startup is deferred to post-load phase).
+	const { registerCoworkingHandlers } =
+		require('../handlers/coworking') as typeof import('../handlers/coworking');
 	registerCoworkingHandlers({
 		getMainWindow: deps.getMainWindow,
 		settingsStore: deps.settingsStore,
 	});
-	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
-		void startCoworkingService(deps.getProcessManager);
-	}
+
 	// Register multi-window handlers (windows:* channel surface). The registry
 	// and window manager are module-scope instances; lazy getters resolve the
 	// live instance at call time.
+	const {
+		registerWindowsHandlers,
+		wireWindowRegistryBroadcast,
+		wireEmptySecondaryWindowAutoClose,
+	} = require('../handlers/windows') as typeof import('../handlers/windows');
 	registerWindowsHandlers({
 		getWindowRegistry: () => deps.windowRegistry,
 		getWindowManager: () => deps.windowManager,
@@ -587,24 +528,13 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// peak concurrent windows) as windows open. Gated on the user's
 	// `statsCollectionEnabled` analytics setting; records nothing when off, and a
 	// stats failure can never break window creation (see wireMultiWindowTelemetry).
+	const { wireMultiWindowTelemetry } =
+		require('../../stats/multi-window-telemetry') as typeof import('../../stats/multi-window-telemetry');
 	wireMultiWindowTelemetry(deps.windowRegistry, { settingsStore: deps.settingsStore });
-	// Register Context Merge handlers for session context transfer and grooming
-	registerContextHandlers({
-		getMainWindow: deps.getMainWindow,
-		getProcessManager: deps.getProcessManager,
-		getAgentDetector: deps.getAgentDetector,
-		agentConfigsStore: deps.agentConfigsStore,
-		// Grooming reads the utility-agent selection at spawn time.
-		settingsStore: deps.settingsStore,
-	});
-
-	// Register Marketplace handlers for fetching and importing playbooks
-	registerMarketplaceHandlers({
-		app: deps.app,
-		getMainWindow: deps.getMainWindow,
-	});
 
 	// Register Stats handlers for usage tracking
+	const { registerStatsHandlers } =
+		require('../handlers/stats') as typeof import('../handlers/stats');
 	registerStatsHandlers({
 		settingsStore: deps.settingsStore,
 	});
@@ -613,23 +543,30 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Pass `getCueEngine` so the handler can fall back to the live cue config
 	// when persisted `pipeline_id` is null (legacy events / events recorded
 	// before lineage tracking was enabled).
+	const { registerCueStatsHandlers } =
+		require('../handlers/cue-stats') as typeof import('../handlers/cue-stats');
 	registerCueStatsHandlers({
 		settingsStore: deps.settingsStore,
 		getCueEngine: deps.getCueEngine,
 	});
 
-	// Register Document Graph handlers for file watching
-	registerDocumentGraphHandlers({
-		getMainWindow: deps.getMainWindow,
-		app: deps.app,
-	});
-
 	// Register SSH Remote handlers for managing SSH configurations
+	const { registerSshRemoteHandlers } =
+		require('../handlers/ssh-remote') as typeof import('../handlers/ssh-remote');
 	registerSshRemoteHandlers({
 		settingsStore: deps.settingsStore,
 	});
 
-	// Set up callback for group chat router to lookup sessions for auto-add @mentions
+	// Set up callbacks for group chat router
+	const {
+		setGetSessionsCallback,
+		setGetCustomEnvVarsCallback,
+		setGetAgentConfigCallback,
+		setGetModeratorSettingsCallback,
+		setSshStore,
+		setGetCustomShellPathCallback,
+	} =
+		require('../../group-chat/group-chat-router') as typeof import('../../group-chat/group-chat-router');
 	setGetSessionsCallback(() =>
 		mapSessionsForMentions(
 			// Live agents only: the moderator never lists or auto-adds a dormant Pianola.
@@ -645,21 +582,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 			}
 		)
 	);
-
-	// Set up callback for group chat router to lookup custom env vars for agents
 	setGetCustomEnvVarsCallback(deps.getCustomEnvVarsForAgent);
 	setGetAgentConfigCallback(deps.getAgentConfigForAgent);
-
-	// Set up callback for group chat router to get moderator conductor profile
 	setGetModeratorSettingsCallback(() => ({
 		conductorProfile: (deps.settingsStore.get('conductorProfile', '') as string) || '',
 	}));
-
-	// Set up SSH store for group chat SSH remote execution support
 	setSshStore(createSshRemoteStoreAdapter(deps.settingsStore));
-
-	// Set up callback for group chat to get custom shell path (for Windows PowerShell preference)
-	// This is used by both group-chat-router.ts and group-chat-agent.ts via the shared config module
 	const getCustomShellPathFn = () =>
 		deps.settingsStore.get('customShellPath', '') as string | undefined;
 	setGetCustomShellPathCallback(getCustomShellPathFn);
@@ -668,41 +596,202 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	setupLoggerEventForwarding(deps.getMainWindow);
 
 	// Register filesystem handlers (extracted to handlers/filesystem.ts)
+	const { registerFilesystemHandlers } =
+		require('../handlers/filesystem') as typeof import('../handlers/filesystem');
 	registerFilesystemHandlers({ safeSend: deps.safeSend });
 
-	// Parquet and SQLite preview handlers
-	registerParquetHandlers();
-	registerSqliteHandlers();
-
-	// Codex `visualize` content references rendered inline in the transcript.
-	registerCodexVisualizationHandlers();
-
-	// System operations (dialog, fonts, shells, tunnel, devtools, updates, logger)
-	// extracted to src/main/ipc/handlers/system.ts
-
-	// Claude Code sessions - extracted to src/main/ipc/handlers/claude.ts
-
 	// Agent Error Handling API - extracted to src/main/ipc/handlers/agent-error.ts
+	const { registerAgentErrorHandlers } =
+		require('../handlers/agent-error') as typeof import('../handlers/agent-error');
 	registerAgentErrorHandlers();
 
 	// Register notification handlers (extracted to handlers/notifications.ts)
+	const { registerNotificationHistoryHandlers } =
+		require('../handlers/notification-history') as typeof import('../handlers/notification-history');
 	registerNotificationHistoryHandlers();
+	const { registerNotificationsHandlers } =
+		require('../handlers/notifications') as typeof import('../handlers/notifications');
 	registerNotificationsHandlers({
 		getMainWindow: deps.getMainWindow,
 		ensureMainWindow: deps.ensureMainWindow,
 		getWindowRegistry: () => deps.windowRegistry,
 	});
 
+	// Register WakaTime handlers (CLI check, API key validation)
+	const { registerWakatimeHandlers } =
+		require('../handlers/wakatime') as typeof import('../handlers/wakatime');
+	registerWakatimeHandlers(deps.wakatimeManager);
+
+	// Register Maestro CLI handlers (status check + install/update)
+	const { registerMaestroCliHandlers } =
+		require('../handlers/maestro-cli') as typeof import('../handlers/maestro-cli');
+	registerMaestroCliHandlers(deps.maestroCliManager);
+
+	// Register OMP Workbench handlers (first-party experimental Encore plugin)
+	const { registerOmpWorkbenchHandlers } =
+		require('../handlers/ompWorkbench') as typeof import('../handlers/ompWorkbench');
+	registerOmpWorkbenchHandlers({
+		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
+		getAgentDetector: deps.getAgentDetector,
+	});
+}
+
+/**
+ * Register optional modal, viewer, and user-triggered IPC handlers after
+ * `loadWindow()` begins loading the renderer, keeping their module-load cost
+ * off the critical path to `loadURL()`.
+ */
+export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
+	const { createSshRemoteStoreAdapter } =
+		require('../../utils/ssh-remote-resolver') as typeof import('../../utils/ssh-remote-resolver');
+	const { isEncoreFeatureEnabled } =
+		require('../../../shared/encoreFeatureDefaults') as typeof import('../../../shared/encoreFeatureDefaults');
+
+	// Director's Notes - unified history + synopsis generation
+	const { registerDirectorNotesHandlers } =
+		require('../handlers/director-notes') as typeof import('../handlers/director-notes');
+	registerDirectorNotesHandlers({
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		agentConfigsStore: deps.agentConfigsStore,
+		getMainWindow: deps.getMainWindow,
+		// Cue runs live in `cue_events`, never in the JSONL History. Without these
+		// Director's Notes reports zero Cue activity and its graph has no CUE bars.
+		getCueHistoryEntries,
+		getCueHistoryBuckets,
+		getCueHistoryFingerprint,
+	});
+
+	// Cross-agent @mention dispatch - streams a target agent's response back
+	// into the source agent's transcript (Phase 03).
+	const { registerCrossAgentHandlers } =
+		require('../handlers/cross-agent') as typeof import('../handlers/cross-agent');
+	registerCrossAgentHandlers({
+		getWebServer: deps.getWebServer,
+		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		sessionsStore: deps.sessionsStore,
+		agentConfigsStore: deps.agentConfigsStore,
+		settingsStore: deps.settingsStore,
+		sshStore: createSshRemoteStoreAdapter(deps.settingsStore),
+		getCustomEnvVars: deps.getCustomEnvVarsForAgent,
+		safeSend: deps.safeSend,
+	});
+
+	// Cue Backup - snapshot / restore .maestro/cue.yaml + prompts (Cue modal Backup tab)
+	const { registerCueBackupHandlers } =
+		require('../handlers/cue-backup') as typeof import('../handlers/cue-backup');
+	registerCueBackupHandlers({
+		sessionsStore: deps.sessionsStore,
+	});
+
+	// Cue bundles - export / import pipelines and agents (Export Agent and Import Agent modals)
+	const { registerCueBundleHandlers } =
+		require('../handlers/cue-bundle') as typeof import('../handlers/cue-bundle');
+	registerCueBundleHandlers({
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+	});
+
+	// Register Debug Package handlers
+	const { registerDebugHandlers } =
+		require('../handlers/debug') as typeof import('../handlers/debug');
+	registerDebugHandlers({
+		getMainWindow: deps.getMainWindow,
+		...deps.debugPackageDeps,
+	});
+
+	// Register Spec Kit handlers (no dependencies needed)
+	const { registerSpeckitHandlers } =
+		require('../handlers/speckit') as typeof import('../handlers/speckit');
+	registerSpeckitHandlers();
+
+	// Register OpenSpec handlers (no dependencies needed)
+	const { registerOpenSpecHandlers } =
+		require('../handlers/openspec') as typeof import('../handlers/openspec');
+	registerOpenSpecHandlers();
+
+	// Register BMAD handlers (no dependencies needed)
+	const { registerBmadHandlers } = require('../handlers/bmad') as typeof import('../handlers/bmad');
+	registerBmadHandlers();
+
+	// Register agent Memory handlers (Claude Code per project, Codex per account)
+	const { registerMemoryHandlers } =
+		require('../handlers/memory') as typeof import('../handlers/memory');
+	registerMemoryHandlers();
+
+	// Register Browser Session handlers (clear per-partition browsing data)
+	const { registerBrowserSessionHandlers } =
+		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
+	registerBrowserSessionHandlers();
+
+	// Start the Coworking IPC bridge socket + refresh the bundled MCP-server
+	// script only while the coworking Encore flag is on.
+	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
+		const { startCoworkingService } =
+			require('../../coworking/coworking-lifecycle') as typeof import('../../coworking/coworking-lifecycle');
+		void startCoworkingService(deps.getProcessManager);
+	}
+
+	// Register Context Merge handlers for session context transfer and grooming
+	const { registerContextHandlers } =
+		require('../handlers/context') as typeof import('../handlers/context');
+	registerContextHandlers({
+		getMainWindow: deps.getMainWindow,
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		agentConfigsStore: deps.agentConfigsStore,
+		// Grooming reads the utility-agent selection at spawn time.
+		settingsStore: deps.settingsStore,
+	});
+
+	// Register Marketplace handlers for fetching and importing playbooks
+	const { registerMarketplaceHandlers } =
+		require('../handlers/marketplace') as typeof import('../handlers/marketplace');
+	registerMarketplaceHandlers({
+		app: deps.app,
+		getMainWindow: deps.getMainWindow,
+	});
+
+	// Register Document Graph handlers for file watching
+	const { registerDocumentGraphHandlers } =
+		require('../handlers/documentGraph') as typeof import('../handlers/documentGraph');
+	registerDocumentGraphHandlers({
+		getMainWindow: deps.getMainWindow,
+		app: deps.app,
+	});
+
+	// Parquet and SQLite preview handlers
+	const { registerParquetHandlers } =
+		require('../handlers/parquet') as typeof import('../handlers/parquet');
+	registerParquetHandlers();
+	const { registerSqliteHandlers } =
+		require('../handlers/sqlite') as typeof import('../handlers/sqlite');
+	registerSqliteHandlers();
+
+	// Codex `visualize` content references rendered inline in the transcript.
+	const { registerCodexVisualizationHandlers } =
+		require('../handlers/codexVisualization') as typeof import('../handlers/codexVisualization');
+	registerCodexVisualizationHandlers();
+
 	// Register attachments handlers (extracted to handlers/attachments.ts)
+	const { registerAttachmentsHandlers } =
+		require('../handlers/attachments') as typeof import('../handlers/attachments');
 	registerAttachmentsHandlers({ app: deps.app });
 
 	// Register leaderboard handlers (extracted to handlers/leaderboard.ts)
+	const { registerLeaderboardHandlers } =
+		require('../handlers/leaderboard') as typeof import('../handlers/leaderboard');
 	registerLeaderboardHandlers({
 		app: deps.app,
 		settingsStore: deps.settingsStore,
 	});
 
 	// Register Symphony handlers for token donation / open source contributions
+	const { registerSymphonyHandlers } =
+		require('../handlers/symphony') as typeof import('../handlers/symphony');
 	registerSymphonyHandlers({
 		app: deps.app,
 		getMainWindow: deps.getMainWindow,
@@ -711,6 +800,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Register tab naming handlers for automatic tab naming
+	const { registerTabNamingHandlers } =
+		require('../handlers/tabNaming') as typeof import('../handlers/tabNaming');
 	registerTabNamingHandlers({
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
@@ -720,6 +811,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// AI Command handlers (plain-English request -> one shell command line).
 	// Same dependency shape as tab naming: both spawn a short-lived agent turn.
+	const { registerAiCommandHandlers } =
+		require('../handlers/aiCommand') as typeof import('../handlers/aiCommand');
 	registerAiCommandHandlers({
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
@@ -728,6 +821,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	});
 
 	// Side question handlers (`/btw`): a throwaway fork of the tab's session.
+	const { registerSideQuestionHandlers } =
+		require('../handlers/sideQuestion') as typeof import('../handlers/sideQuestion');
 	registerSideQuestionHandlers({
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
@@ -735,24 +830,22 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
-	// Register WakaTime handlers (CLI check, API key validation)
-	registerWakatimeHandlers(deps.wakatimeManager);
-
-	// Register Maestro CLI handlers (status check + install/update)
-	registerMaestroCliHandlers(deps.maestroCliManager);
-
 	// Register feedback handlers (gh auth + feedback submission)
+	const { registerFeedbackHandlers } =
+		require('../handlers/feedback') as typeof import('../handlers/feedback');
 	registerFeedbackHandlers({
 		getProcessManager: deps.getProcessManager,
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
 	});
+}
 
-	// Register OMP Workbench handlers (first-party experimental Encore plugin)
-	registerOmpWorkbenchHandlers({
-		settingsStore: deps.settingsStore,
-		sessionsStore: deps.sessionsStore,
-		getAgentDetector: deps.getAgentDetector,
-	});
+/**
+ * Convenience entry point that runs both critical and deferred IPC handler
+ * registration phases synchronously in order.
+ */
+export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
+	setupCriticalIpcHandlers(deps);
+	setupDeferredIpcHandlers(deps);
 }

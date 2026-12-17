@@ -33,6 +33,7 @@ export const DEFAULT_CREW_SETTINGS: CrewSettings = {
 	autonomyLevel: 'strategic',
 	showLiveStatusBarChip: true,
 	notifyOnGateRejection: true,
+	sanitizedShareMode: false,
 };
 
 export interface CrewSettingsStore extends EncoreSettingsReader {
@@ -90,6 +91,10 @@ export function readCrewSettings(settingsStore: CrewSettingsStore): CrewSettings
 			typeof rec.notifyOnGateRejection === 'boolean'
 				? rec.notifyOnGateRejection
 				: DEFAULT_CREW_SETTINGS.notifyOnGateRejection,
+		sanitizedShareMode:
+			typeof rec.sanitizedShareMode === 'boolean'
+				? rec.sanitizedShareMode
+				: DEFAULT_CREW_SETTINGS.sanitizedShareMode,
 	};
 }
 
@@ -206,6 +211,9 @@ export function applyCrewSettingsPatch(
 			: {}),
 		...(patch.notifyOnGateRejection !== undefined
 			? { notifyOnGateRejection: patch.notifyOnGateRejection }
+			: {}),
+		...(patch.sanitizedShareMode !== undefined
+			? { sanitizedShareMode: Boolean(patch.sanitizedShareMode) }
 			: {}),
 		// Autonomy remains strictly read-only in MVP
 		autonomyLevel: current.autonomyLevel,

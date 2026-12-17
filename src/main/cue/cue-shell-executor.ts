@@ -17,6 +17,7 @@
 import { spawn, type ChildProcess } from 'child_process';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
 import type { CueShellArgMode } from '../../shared/cue/contracts';
+import { isUntrustedExternalTrigger } from '../../shared/cue/policy-contracts';
 import type { AgentSshRemoteConfig, SessionInfo } from '../../shared/types';
 import {
 	findCueUntrustedTemplateVariables,
@@ -198,7 +199,19 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		return failedResult(message);
 	}
 
-	if (shellArgMode === 'raw-legacy') {
+	// `cue.risk.shell-untrusted-payload`: the same two cases the save-time check
+	// (`CuePolicyService.evaluateConfig`) escalates - a shell action on an
+	// untrusted external trigger, or raw-legacy interpolation. Re-checked here
+	// because a cue.yaml edited on disk never passes through a save, so only a
+	// waiver granted for this subscription lets the command run.
+	const externalTrigger = isUntrustedExternalTrigger(subscription.event ?? '');
+	if (shellArgMode === 'raw-legacy' || externalTrigger) {
+		const gateReason =
+			shellArgMode === 'raw-legacy'
+				? `shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
+					`Use "env-only" (default) or "posix-quoted" on POSIX shells.`
+				: `a shell command on external trigger "${subscription.event}" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
+					`Approve it when you save the pipeline, or run "maestro-cli cue policy waive cue.risk.shell-untrusted-payload --scope subscription".`;
 		if (isLaunchCancelled(signal)) {
 			return stoppedBeforeLaunchResult({
 				runId,
@@ -215,8 +228,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		if (!policyService) {
 			const message =
 				`Cue subscription "${subscription.name}" not started (cue.risk.shell-untrusted-payload): ` +
-				`shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
-				`Use "env-only" (default) or "posix-quoted" on POSIX shells.`;
+				gateReason;
 			onLog('error', `[CUE] ${message}`);
 			return failedResult(message);
 		}
@@ -228,15 +240,14 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		if (savedMismatch) {
 			const message =
 				`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +
-				`queued shell_arg_mode "raw-legacy" command no longer matches the saved subscription in cue.yaml ` +
+				`queued shell command no longer matches the saved subscription in cue.yaml ` +
 				`and cannot reuse its policy approval.`;
 			onLog('error', `[CUE] ${message}`);
 			return failedResult(message);
 		}
 		const refusalFallback =
 			`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +
-			`shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
-			`Use "env-only" (default) or "posix-quoted" on POSIX shells.`;
+			gateReason;
 		const decision = await policyService.evaluateAction({
 			policyId: 'cue.risk.shell-untrusted-payload',
 			chokePoint: 'execute',
@@ -246,13 +257,13 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 			pipelineName,
 			subscriptionHash,
 			...(configHash ? { configHash } : {}),
-			currentValue: 'raw-legacy',
+			currentValue: shellArgMode,
 			limitValue: 'env-only',
 			message: refusalFallback,
 			consumeOnceWaiver: true,
 			runId,
 			blastRadius: {
-				summary: `Shell command subscription "${subscriptionName}" running with shell_arg_mode=raw-legacy`,
+				summary: `Shell command subscription "${subscriptionName}" running on ${subscription.event} with shell_arg_mode=${shellArgMode}`,
 				affectedAgents: [session.name || session.id],
 				affectedSubscriptions: [subscriptionName],
 				triggerSource: event.type,

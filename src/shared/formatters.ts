@@ -181,6 +181,7 @@ export function formatTokens(tokens: number): string {
  * @returns Formatted string (e.g., "500", "1.5K", "2.3M", "5.8B")
  */
 export function formatTokensCompact(tokens: number): string {
+	if (tokens >= 1_000_000_000_000) return `${(tokens / 1_000_000_000_000).toFixed(1)}T`;
 	if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
@@ -405,6 +406,40 @@ export function formatCost(cost: number): string {
 	// Thousands separators: large all-time totals (e.g. $40,950.60) are unreadable
 	// as an undelimited digit run.
 	return '$' + nfUsdAmount().format(cost);
+}
+
+/** Where {@link formatCostCompact} stops printing dollars and cents. */
+export const COMPACT_COST_THRESHOLD_USD = 100_000;
+
+const COMPACT_COST_UNITS: ReadonlyArray<readonly [number, string]> = [
+	[1_000_000_000, 'B'],
+	[1_000_000, 'M'],
+	[1_000, 'K'],
+];
+
+/**
+ * Format a large cost compactly with one decimal (`$335.6K`, `$1.2M`), and a
+ * cost below {@link COMPACT_COST_THRESHOLD_USD} exactly as {@link formatCost}
+ * does. For a headline total where the cents are noise; keep the full
+ * {@link formatCost} figure in a tooltip or a script's output.
+ *
+ * A value that rounds up to the next unit takes that unit: 999,960 is
+ * `$1.0M`, never `$1000.0K`.
+ */
+export function formatCostCompact(cost: number): string {
+	if (!(cost >= COMPACT_COST_THRESHOLD_USD)) return formatCost(cost);
+	for (let i = 0; i < COMPACT_COST_UNITS.length; i++) {
+		const [size, suffix] = COMPACT_COST_UNITS[i];
+		if (cost < size) continue;
+		const scaled = (cost / size).toFixed(1);
+		// Rounding carried into the next unit up (999.96K -> 1000.0K).
+		if (i > 0 && Number(scaled) >= 1000) {
+			const [upSize, upSuffix] = COMPACT_COST_UNITS[i - 1];
+			return `$${(cost / upSize).toFixed(1)}${upSuffix}`;
+		}
+		return `$${scaled}${suffix}`;
+	}
+	return formatCost(cost);
 }
 
 /**

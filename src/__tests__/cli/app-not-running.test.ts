@@ -77,6 +77,8 @@ vi.mock('../../cli/services/pianola-store', async (importOriginal) => {
 import { MAESTRO_NOT_RUNNING_MESSAGE } from '../../cli/services/maestro-not-running';
 import { focusAgent, switchMode } from '../../cli/commands/agent-control';
 import { interrupt } from '../../cli/commands/interrupt';
+import { leaderboardStanding } from '../../cli/commands/leaderboard';
+import { achievementCard } from '../../cli/commands/achievement-card';
 import {
 	autoRunFolder,
 	autoRunStatus,
@@ -99,6 +101,7 @@ import {
 	cuePipelineRemove,
 } from '../../cli/commands/cue-pipeline';
 import { cueRunList, cueRunStop, cueRunStopAll } from '../../cli/commands/cue-run';
+import { cueStatus } from '../../cli/commands/cue-status';
 import { cueTrigger } from '../../cli/commands/cue-trigger';
 import { directorNotesSynopsis } from '../../cli/commands/director-notes-synopsis';
 import { dispatch } from '../../cli/commands/dispatch';
@@ -303,6 +306,15 @@ const rows: Row[] = [
 	},
 	{ name: 'stats', run: (json) => stats(j(json)), jsonOnStderr: true },
 	{ name: 'stats query', run: (json) => statsQuery('select 1', j(json)), jsonOnStderr: true },
+	{
+		name: 'leaderboard-standing',
+		run: (json) => leaderboardStanding(j(json)),
+		jsonOnStderr: true,
+	},
+	{
+		name: 'achievement-card',
+		run: (json) => achievementCard({ json, output: path.join(dataDir, 'card.png') }),
+	},
 	{ name: 'cadenza close', run: (json) => cadenzaClose('view-1', j(json)) },
 	// inline output
 	{ name: 'auto-run', run: () => autoRun([docPath], { agent: 'agent-1' }), humanOnly: true },
@@ -312,6 +324,7 @@ const rows: Row[] = [
 	},
 	{ name: 'duplicate-agent', run: (json) => duplicateAgent('agent-1', j(json)) },
 	{ name: 'cue list', run: (json) => cueList(j(json)), envelope: { type: 'error' } },
+	{ name: 'cue status', run: (json) => cueStatus(j(json)), envelope: { type: 'error' } },
 	{ name: 'cue trigger', run: (json) => cueTrigger('sub', j(json)), envelope: { type: 'error' } },
 	{
 		name: 'director-notes synopsis',

@@ -73,7 +73,29 @@ const LOG_CONTEXT = '[CodexSessionStorage]';
 const MAX_SESSION_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
 const MAX_SESSION_FILE_PATH_CACHE = 512;
 const FALLBACK_HEADER_LINE_MAX_BYTES = 64 * 1024; // 64 KB
+/** Cap on remembered remote rollout headers (one short id string each). */
+const MAX_REMOTE_HEADER_ID_MEMO = 20_000;
 const REMOTE_ROLLOUT_PATH_PATTERN = /^\d{4}\/\d{2}\/\d{2}\/[^/]+\.jsonl$/;
+
+/** Remote rollout as `findAllRemoteSessionFilesWithStats` lists it. */
+interface RemoteRolloutFile {
+	filePath: string;
+	filename: string;
+	size: number;
+	mtimeMs: number;
+}
+
+/** Session id a rollout's first line declares, or null when it declares none. */
+function parseHeaderSessionId(firstLine: string | null | undefined): string | null {
+	if (!firstLine) return null;
+	try {
+		const metadata = JSON.parse(firstLine) as CodexSessionMetadata | null;
+		const id = metadata?.payload?.id || metadata?.id;
+		return typeof id === 'string' && id ? id : null;
+	} catch {
+		return null;
+	}
+}
 
 /**
  * Get Codex sessions base directory (platform-specific)
@@ -205,6 +227,18 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'codex';
 	/** Bounded LRU lookup cache from `${sshId|local}\0${accountDir}\0${sessionId}` to rollout file path (filename-encoded IDs only). */
 	private readonly sessionFilePathCache = new Map<string, string>();
+	/**
+	 * Header-declared session id per remote rollout, keyed `${sshId}\0${filePath}`
+	 * and stamped with the `size:mtime` it was read at. Without it every
+	 * `findSessionFile` miss spawned one ssh per rollout, every call (~21 ssh/s in
+	 * a 1.1.5-RC field profile). The stamp keeps the rewrite-in-place guard
+	 * `cacheSessionFilePath` documents: a changed file is read again. Holds the
+	 * pending read so concurrent lookups share one ssh per file.
+	 */
+	private readonly remoteHeaderIdMemo = new Map<
+		string,
+		{ stamp: string; id: Promise<string | null> }
+	>();
 
 	constructor(private readonly originsStore?: Store<ClaudeSessionOriginsData>) {
 		super();
@@ -267,6 +301,43 @@ export class CodexSessionStorage extends BaseSessionStorage {
 			this.sessionFilePathCache.delete(key);
 			return null;
 		}
+	}
+
+	/**
+	 * The session id a remote rollout's header declares, read at most once per
+	 * `(remote, path, size, mtime)`. A failed read is not remembered, so an ssh
+	 * hiccup never pins a miss.
+	 */
+	private remoteHeaderSessionId(
+		file: RemoteRolloutFile,
+		sshConfig: SshRemoteConfig
+	): Promise<string | null> {
+		const key = `${sshConfig.id}\0${file.filePath}`;
+		const stamp = `${file.size}:${file.mtimeMs}`;
+		const memo = this.remoteHeaderIdMemo.get(key);
+		if (memo && memo.stamp === stamp) return memo.id;
+
+		const entry = {
+			stamp,
+			id: readFileFirstLineRemote(file.filePath, sshConfig, FALLBACK_HEADER_LINE_MAX_BYTES).then(
+				(result) => {
+					if (result.success) return parseHeaderSessionId(result.data);
+					if (this.remoteHeaderIdMemo.get(key) === entry) this.remoteHeaderIdMemo.delete(key);
+					return null;
+				},
+				() => {
+					if (this.remoteHeaderIdMemo.get(key) === entry) this.remoteHeaderIdMemo.delete(key);
+					return null;
+				}
+			),
+		};
+		this.remoteHeaderIdMemo.delete(key);
+		this.remoteHeaderIdMemo.set(key, entry);
+		if (this.remoteHeaderIdMemo.size > MAX_REMOTE_HEADER_ID_MEMO) {
+			const oldest = this.remoteHeaderIdMemo.keys().next().value;
+			if (oldest !== undefined) this.remoteHeaderIdMemo.delete(oldest);
+		}
+		return entry.id;
 	}
 
 	private attachOriginInfo(
@@ -565,15 +636,14 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	private async findAllRemoteSessionFilesWithStats(
 		accountDir: string | undefined,
 		sshConfig: SshRemoteConfig
-	): Promise<Array<{ filePath: string; filename: string; size: number; mtimeMs: number }>> {
+	): Promise<RemoteRolloutFile[]> {
 		const sessionsDir = this.getRemoteSessionsDir(accountDir);
 		const listed = await listFilesWithStatsRemote(sessionsDir, [], sshConfig);
 		if (!listed.success || !listed.data) {
 			return [];
 		}
 
-		const results: Array<{ filePath: string; filename: string; size: number; mtimeMs: number }> =
-			[];
+		const results: RemoteRolloutFile[] = [];
 		for (const entry of listed.data) {
 			if (!REMOTE_ROLLOUT_PATH_PATTERN.test(entry.path)) continue;
 			const filePath = `${sessionsDir}/${entry.path}`;
@@ -947,9 +1017,10 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		const cached = await this.lookupCachedSessionFilePath(sessionId, accountDir, sshConfig);
 		if (cached) return cached;
 
-		const allFiles = sshConfig
+		const remoteFiles = sshConfig
 			? await this.findAllRemoteSessionFilesWithStats(accountDir, sshConfig)
-			: await this.findAllSessionFiles(accountDir, undefined);
+			: null;
+		const allFiles = remoteFiles ?? (await this.findAllSessionFiles(accountDir, undefined));
 
 		for (const { filePath, filename } of allFiles) {
 			const fileSessionId = extractSessionIdFromFilename(filename);
@@ -963,28 +1034,23 @@ export class CodexSessionStorage extends BaseSessionStorage {
 
 		// Fallback: only after checking all filename IDs, inspect the first line
 		// (capped at 64 KB) for legacy files whose metadata session ID differs
-		// from the filename stem.
+		// from the filename stem. Remote headers come from the memo, so a repeat
+		// lookup re-reads only rollouts that changed since the last one.
+		if (sshConfig && remoteFiles) {
+			for (const file of remoteFiles) {
+				if ((await this.remoteHeaderSessionId(file, sshConfig)) === sessionId) {
+					return file.filePath;
+				}
+			}
+			return null;
+		}
 		for (const { filePath } of allFiles) {
 			try {
-				let firstLine: string | null | undefined;
-				if (sshConfig) {
-					const headerResult = await readFileFirstLineRemote(
-						filePath,
-						sshConfig,
-						FALLBACK_HEADER_LINE_MAX_BYTES
-					);
-					firstLine = headerResult.success ? headerResult.data : null;
-				} else {
-					firstLine = await readFirstJsonlLine(filePath, {
-						maxBytes: FALLBACK_HEADER_LINE_MAX_BYTES,
-					});
-				}
-				if (firstLine) {
-					const metadata = JSON.parse(firstLine) as CodexSessionMetadata;
-					const metadataId = metadata?.payload?.id || metadata.id;
-					if (metadataId === sessionId) {
-						return filePath;
-					}
+				const firstLine = await readFirstJsonlLine(filePath, {
+					maxBytes: FALLBACK_HEADER_LINE_MAX_BYTES,
+				});
+				if (parseHeaderSessionId(firstLine) === sessionId) {
+					return filePath;
 				}
 			} catch {
 				// Skip files that can't be read

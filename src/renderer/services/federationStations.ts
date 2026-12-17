@@ -20,6 +20,27 @@ import { askForHostReport } from './peerMirror';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 const STATION_KEY_PREFIX = 'maestro.federation.station:';
+const COLLAPSED_KEY_PREFIX = 'maestro.federation.station.collapsed:';
+
+export interface LinkedStationRecord {
+	remoteId: string;
+	name: string;
+	peerId?: string;
+	linked: boolean;
+	updatedAt?: number;
+}
+
+interface FederationStationsIpc {
+	stations?: () => Promise<LinkedStationRecord[]>;
+	linkStation?: (input: {
+		remoteId: string;
+		name: string;
+		peerId?: string;
+	}) => Promise<LinkedStationRecord[]>;
+	unlinkStation?: (remoteId: string) => Promise<LinkedStationRecord[]>;
+	migrateStations?: (records: LinkedStationRecord[]) => Promise<LinkedStationRecord[]>;
+	onStationsChanged?: (handler: (links: LinkedStationRecord[]) => void) => () => void;
+}
 
 interface StationLink {
 	remoteId: string;
@@ -30,7 +51,58 @@ interface StationLink {
 	linked: boolean;
 }
 
-function readStationLinks(): StationLink[] {
+let linkMutationVersion = 0;
+let confirmedMainStationRecords: LinkedStationRecord[] | null = null;
+const stationMutationVersions = new Map<string, number>();
+const pendingStationMutations = new Map<string, StationLink>();
+const pendingStationPromises = new Map<string, { linked: boolean; promise: Promise<boolean> }>();
+const fallbackRollbackTargets = new Map<string, StationLink | undefined>();
+
+function getStationsIpc(): FederationStationsIpc | undefined {
+	if (typeof window === 'undefined') return undefined;
+	return window.maestro?.federation as FederationStationsIpc | undefined;
+}
+
+function readCollapsedPreference(remoteId: string): boolean {
+	const dedicated = safeStorageGet(COLLAPSED_KEY_PREFIX + remoteId);
+	if (dedicated === 'true') return true;
+	if (dedicated === 'false') return false;
+	const legacyRaw = safeStorageGet(STATION_KEY_PREFIX + remoteId);
+	if (legacyRaw) {
+		try {
+			const parsed = JSON.parse(legacyRaw);
+			if (parsed?.collapsed === true) return true;
+		} catch {
+			// Ignore damaged legacy entry.
+		}
+	}
+	return false;
+}
+
+function writeCollapsedPreference(remoteId: string, collapsed: boolean): boolean {
+	const storage = safeLocalStorage();
+	if (!storage) return false;
+	try {
+		storage.setItem(COLLAPSED_KEY_PREFIX + remoteId, String(collapsed));
+		const legacyRaw = safeStorageGet(STATION_KEY_PREFIX + remoteId);
+		if (legacyRaw) {
+			try {
+				const parsed = JSON.parse(legacyRaw);
+				if (parsed && typeof parsed === 'object') {
+					storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify({ ...parsed, collapsed }));
+				}
+			} catch {
+				// Ignore damaged legacy entry.
+			}
+		}
+		return true;
+	} catch (error) {
+		logger.warn('[Federation] Could not save station collapsed state', undefined, error);
+		return false;
+	}
+}
+
+function readLegacyStationLinks(): StationLink[] {
 	const storage = safeLocalStorage();
 	if (!storage) return [];
 	const links: StationLink[] = [];
@@ -48,7 +120,7 @@ function readStationLinks(): StationLink[] {
 					name: link.name,
 					linked: link.linked,
 					peerId: typeof link.peerId === 'string' ? link.peerId : undefined,
-					collapsed: link.collapsed === true,
+					collapsed: readCollapsedPreference(remoteId),
 				});
 			}
 		} catch {
@@ -58,13 +130,85 @@ function readStationLinks(): StationLink[] {
 	return links;
 }
 
+function writeLegacyStationLink({ remoteId, ...link }: StationLink): boolean {
+	const storage = safeLocalStorage();
+	if (!storage) return false;
+	try {
+		storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify(link));
+		return true;
+	} catch (error) {
+		logger.warn('[Federation] Could not save the station link', undefined, error);
+		return false;
+	}
+}
+
+function removeLegacyStationLink(remoteId: string, collapsed?: boolean): void {
+	const storage = safeLocalStorage();
+	if (!storage) return;
+	try {
+		if (collapsed === true && safeStorageGet(COLLAPSED_KEY_PREFIX + remoteId) === null) {
+			storage.setItem(COLLAPSED_KEY_PREFIX + remoteId, 'true');
+		}
+		storage.removeItem(STATION_KEY_PREFIX + remoteId);
+	} catch {
+		// Best-effort cleanup of migrated legacy keys.
+	}
+}
+
+function mergeCollapsedFlags(records: readonly LinkedStationRecord[]): StationLink[] {
+	return records.map((record) => ({
+		remoteId: record.remoteId,
+		name: record.name,
+		...(record.peerId !== undefined ? { peerId: record.peerId } : {}),
+		linked: record.linked,
+		collapsed: readCollapsedPreference(record.remoteId),
+	}));
+}
+
+function projectMainStationLinks(records: readonly LinkedStationRecord[]): StationLink[] {
+	const confirmed = mergeCollapsedFlags(records);
+	if (pendingStationMutations.size === 0) return confirmed;
+	const byRemoteId = new Map(confirmed.map((item) => [item.remoteId, item]));
+	const order = confirmed.map((item) => item.remoteId);
+	for (const [remoteId, pending] of pendingStationMutations) {
+		if (!byRemoteId.has(remoteId)) order.push(remoteId);
+		byRemoteId.set(remoteId, {
+			...pending,
+			collapsed: readCollapsedPreference(remoteId),
+		});
+	}
+	return order.map((remoteId) => byRemoteId.get(remoteId)!);
+}
+
+function applyMainStationLinks(records: readonly LinkedStationRecord[]): void {
+	confirmedMainStationRecords = [...records];
+	useFederationStationStore.setState({
+		links: projectMainStationLinks(confirmedMainStationRecords),
+	});
+}
+
+function getCurrentStationLinks(): StationLink[] {
+	const storeLinks = useFederationStationStore.getState().links;
+	return storeLinks.length > 0 ? storeLinks : readLegacyStationLinks();
+}
+
+function upsertStoreLink(next: StationLink): void {
+	const current = getCurrentStationLinks();
+	const index = current.findIndex((item) => item.remoteId === next.remoteId);
+	const links =
+		index >= 0
+			? [...current.slice(0, index), next, ...current.slice(index + 1)]
+			: [...current, next];
+	useFederationStationStore.setState({ links });
+}
+
 interface FederationStationState {
 	links: StationLink[];
 }
 
 export const useFederationStationStore = create<FederationStationState>()(() => ({ links: [] }));
 
-/** The exact SSH identity, undefined for ordinary label routing, or null for a conflicting alias. */
+/** The exact remote identity, undefined for ordinary label routing, or null for a conflicting alias. */
 export function linkedStationRemoteId(
 	pointer: LiftedToPointer,
 	links: readonly StationLink[] = useFederationStationStore.getState().links,
@@ -87,63 +231,346 @@ export function linkedStationRemoteId(
 	return claims.size === 1 ? station.remoteId : null;
 }
 
-/** Every desktop window sees local link changes; the lifecycle owner alone changes sessions. */
-export function followFederationStationLinks(): () => void {
-	const refresh = () => useFederationStationStore.setState({ links: readStationLinks() });
-	const onStorage = (event: StorageEvent) => {
-		if (event.key === null || event.key.startsWith(STATION_KEY_PREFIX)) refresh();
-	};
-	refresh();
-	window.addEventListener('storage', onStorage);
-	return () => window.removeEventListener('storage', onStorage);
-}
-
-function saveLink({ remoteId, ...link }: StationLink): boolean {
-	const storage = safeLocalStorage();
-	if (!storage) return false;
+/** Reload linked stations from main-process storage and merge local collapsed preferences. */
+export async function refreshFederationStationLinks(options?: {
+	throwOnError?: boolean;
+}): Promise<void> {
+	const api = getStationsIpc();
+	if (!api?.stations) {
+		useFederationStationStore.setState({ links: readLegacyStationLinks() });
+		return;
+	}
+	const startVersion = linkMutationVersion;
 	try {
-		storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify(link));
-		useFederationStationStore.setState({ links: readStationLinks() });
-		return true;
+		const mainLinks = await api.stations();
+		if (startVersion !== linkMutationVersion || !Array.isArray(mainLinks)) return;
+		applyMainStationLinks(mainLinks);
 	} catch (error) {
-		logger.warn('[Federation] Could not save the station link', undefined, error);
-		return false;
+		logger.warn('[Federation] Could not refresh station links from main', undefined, error);
+		if (options?.throwOnError) throw error;
 	}
 }
 
-/** Link an existing reachable Federation peer by its SSH configuration ID. */
-export function linkFederationStation(remoteId: string): boolean {
-	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) return false;
-	if (readStationLinks().some((link) => link.remoteId === remoteId && link.linked)) return true;
+/** Every desktop window and web-desktop client follows main-process station links; collapsed stays local. */
+export function followFederationStationLinks(): () => void {
+	let disposed = false;
+	const api = getStationsIpc();
+
+	// Synchronously seed from any localStorage entries so immediate reads and localStorage-only
+	// tests see links without waiting for IPC.
+	const initialLegacyLinks = readLegacyStationLinks();
+	if (initialLegacyLinks.length > 0 || !api?.stations) {
+		useFederationStationStore.setState({ links: initialLegacyLinks });
+	}
+
+	const onStorage = (event: StorageEvent) => {
+		if (event.key === null) {
+			if (!api?.stations) {
+				useFederationStationStore.setState({ links: readLegacyStationLinks() });
+				return;
+			}
+			const current = useFederationStationStore.getState().links;
+			if (current.length > 0) {
+				useFederationStationStore.setState({
+					links: current.map((link) => ({
+						...link,
+						collapsed: readCollapsedPreference(link.remoteId),
+					})),
+				});
+			}
+			return;
+		}
+		if (event.key.startsWith(COLLAPSED_KEY_PREFIX)) {
+			const current = useFederationStationStore.getState().links;
+			if (current.length > 0) {
+				useFederationStationStore.setState({
+					links: current.map((link) => ({
+						...link,
+						collapsed: readCollapsedPreference(link.remoteId),
+					})),
+				});
+			}
+			return;
+		}
+		if (!api?.stations && event.key.startsWith(STATION_KEY_PREFIX)) {
+			useFederationStationStore.setState({ links: readLegacyStationLinks() });
+		}
+	};
+
+	const offStationsChanged = api?.onStationsChanged?.((links) => {
+		if (disposed || !Array.isArray(links)) return;
+		linkMutationVersion++;
+		applyMainStationLinks(links);
+	});
+
+	if (api?.stations) {
+		const startVersion = linkMutationVersion;
+		const runInitialSync = async () => {
+			const legacyLinks = readLegacyStationLinks();
+			const hadLegacy = legacyLinks.length > 0;
+			let migratedLegacy = false;
+			if (hadLegacy && api.migrateStations) {
+				try {
+					await api.migrateStations(
+						legacyLinks.map(({ remoteId, name, peerId, linked }) => ({
+							remoteId,
+							name,
+							...(peerId !== undefined ? { peerId } : {}),
+							linked,
+						}))
+					);
+					migratedLegacy = true;
+				} catch (error) {
+					logger.warn(
+						'[Federation] Could not migrate local station links to main',
+						undefined,
+						error
+					);
+				}
+			}
+			if (disposed || startVersion !== linkMutationVersion) return;
+			try {
+				const mainLinks = await api.stations?.();
+				if (disposed || startVersion !== linkMutationVersion || !Array.isArray(mainLinks)) return;
+				// If non-empty legacy links were just sent to migrateStations and stations() still
+				// returned empty, keep the localStorage fallback (e.g., default no-op test stubs).
+				if (hadLegacy && mainLinks.length === 0) return;
+				if (hadLegacy && migratedLegacy) {
+					for (const legacy of legacyLinks) {
+						removeLegacyStationLink(legacy.remoteId, legacy.collapsed);
+					}
+				}
+				applyMainStationLinks(mainLinks);
+			} catch (error) {
+				logger.warn('[Federation] Could not load station links from main', undefined, error);
+			}
+		};
+		void runInitialSync();
+	}
+
+	window.addEventListener('storage', onStorage);
+	return () => {
+		disposed = true;
+		offStationsChanged?.();
+		window.removeEventListener('storage', onStorage);
+	};
+}
+
+function beginPendingStationMutation(
+	remoteId: string,
+	nextLink: StationLink
+): { stationVersion: number } {
+	linkMutationVersion++;
+	const stationVersion = (stationMutationVersions.get(remoteId) ?? 0) + 1;
+	stationMutationVersions.set(remoteId, stationVersion);
+	if (!pendingStationMutations.has(remoteId)) {
+		const previousEntry = useFederationStationStore
+			.getState()
+			.links.find((item) => item.remoteId === remoteId);
+		fallbackRollbackTargets.set(remoteId, previousEntry);
+	}
+	pendingStationMutations.set(remoteId, nextLink);
+	if (confirmedMainStationRecords !== null) {
+		useFederationStationStore.setState({
+			links: projectMainStationLinks(confirmedMainStationRecords),
+		});
+	} else {
+		upsertStoreLink(nextLink);
+	}
+	return { stationVersion };
+}
+
+function settlePendingStationSuccess(
+	remoteId: string,
+	stationVersion: number,
+	mainLinks: readonly LinkedStationRecord[]
+): void {
+	if (stationMutationVersions.get(remoteId) === stationVersion) {
+		pendingStationMutations.delete(remoteId);
+		pendingStationPromises.delete(remoteId);
+		fallbackRollbackTargets.delete(remoteId);
+	}
+	applyMainStationLinks(mainLinks);
+}
+
+function rollbackPendingStationFailure(remoteId: string, stationVersion: number): void {
+	if (stationMutationVersions.get(remoteId) !== stationVersion) return;
+	const fallbackTarget = fallbackRollbackTargets.get(remoteId);
+	pendingStationMutations.delete(remoteId);
+	pendingStationPromises.delete(remoteId);
+	fallbackRollbackTargets.delete(remoteId);
+	if (confirmedMainStationRecords !== null) {
+		useFederationStationStore.setState({
+			links: projectMainStationLinks(confirmedMainStationRecords),
+		});
+		return;
+	}
+	const current = useFederationStationStore.getState().links;
+	const index = current.findIndex((item) => item.remoteId === remoteId);
+	if (fallbackTarget) {
+		const links =
+			index >= 0
+				? [...current.slice(0, index), fallbackTarget, ...current.slice(index + 1)]
+				: [...current, fallbackTarget];
+		useFederationStationStore.setState({ links });
+	} else if (index >= 0) {
+		useFederationStationStore.setState({
+			links: [...current.slice(0, index), ...current.slice(index + 1)],
+		});
+	}
+}
+
+function startLinkFederationStation(
+	remoteId: string
+): { started: false } | { started: true; persisted: Promise<boolean> } {
+	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) {
+		return { started: false };
+	}
+	const current = getCurrentStationLinks();
+	const inflight = pendingStationPromises.get(remoteId);
+	if (inflight?.linked === true) {
+		return { started: true, persisted: inflight.promise };
+	}
+	if (current.some((link) => link.remoteId === remoteId && link.linked)) {
+		return { started: true, persisted: Promise.resolve(true) };
+	}
 	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
 		(candidate) => candidate.remoteId === remoteId
 	);
-	if (!peer || peer.connection !== 'connected') return false;
-	return saveLink({ remoteId, name: peer.name, peerId: peer.peerId, linked: true });
+	if (!peer || peer.connection !== 'connected') return { started: false };
+	const collapsed = readCollapsedPreference(remoteId);
+	const nextLink: StationLink = {
+		remoteId,
+		name: peer.name,
+		peerId: peer.peerId,
+		linked: true,
+		collapsed,
+	};
+	const api = getStationsIpc();
+	if (!api?.linkStation) {
+		if (!writeLegacyStationLink(nextLink)) return { started: false };
+		linkMutationVersion++;
+		upsertStoreLink(nextLink);
+		return { started: true, persisted: Promise.resolve(true) };
+	}
+
+	const { stationVersion } = beginPendingStationMutation(remoteId, nextLink);
+
+	const persisted = api
+		.linkStation({ remoteId, name: peer.name, peerId: peer.peerId })
+		.then((mainLinks) => {
+			if (
+				Array.isArray(mainLinks) &&
+				mainLinks.some((item) => item.remoteId === remoteId && item.linked)
+			) {
+				removeLegacyStationLink(remoteId, collapsed);
+				settlePendingStationSuccess(remoteId, stationVersion, mainLinks);
+				return true;
+			}
+			rollbackPendingStationFailure(remoteId, stationVersion);
+			return false;
+		})
+		.catch((error: unknown) => {
+			logger.warn('[Federation] Could not persist linked station to main', undefined, error);
+			rollbackPendingStationFailure(remoteId, stationVersion);
+			return false;
+		});
+
+	pendingStationPromises.set(remoteId, { linked: true, promise: persisted });
+	return { started: true, persisted };
+}
+
+/** Link an existing reachable Federation peer (SSH or paired station) by its remote ID. */
+export function linkFederationStation(remoteId: string): boolean {
+	const result = startLinkFederationStation(remoteId);
+	return result.started;
+}
+
+/** Link an existing reachable Federation peer and wait for main-process persistence confirmation. */
+export async function linkFederationStationAsync(remoteId: string): Promise<boolean> {
+	const result = startLinkFederationStation(remoteId);
+	if (!result.started) return false;
+	return result.persisted;
 }
 
 export function setFederationStationCollapsed(remoteId: string, collapsed: boolean): boolean {
-	const link = readStationLinks().find((candidate) => candidate.remoteId === remoteId);
-	return !!link?.linked && (link.collapsed === collapsed || saveLink({ ...link, collapsed }));
+	const link = getCurrentStationLinks().find((candidate) => candidate.remoteId === remoteId);
+	if (!link?.linked) return false;
+	if (link.collapsed === collapsed) return true;
+	if (!writeCollapsedPreference(remoteId, collapsed)) return false;
+	upsertStoreLink({ ...link, collapsed });
+	return true;
 }
 
-/** Forget this station locally, even while the station is offline. */
+function startUnlinkFederationStation(
+	remoteId: string
+): { started: false } | { started: true; persisted: Promise<boolean> } {
+	const link = getCurrentStationLinks().find((candidate) => candidate.remoteId === remoteId);
+	if (!link) return { started: false };
+	const inflight = pendingStationPromises.get(remoteId);
+	if (inflight?.linked === false) {
+		return { started: true, persisted: inflight.promise };
+	}
+	if (!link.linked) return { started: true, persisted: Promise.resolve(true) };
+	const nextLink: StationLink = { ...link, linked: false };
+	const api = getStationsIpc();
+	if (!api?.unlinkStation) {
+		if (!writeLegacyStationLink(nextLink)) return { started: false };
+		linkMutationVersion++;
+		upsertStoreLink(nextLink);
+		return { started: true, persisted: Promise.resolve(true) };
+	}
+
+	const { stationVersion } = beginPendingStationMutation(remoteId, nextLink);
+
+	const persisted = api
+		.unlinkStation(remoteId)
+		.then((mainLinks) => {
+			if (
+				Array.isArray(mainLinks) &&
+				mainLinks.some((item) => item.remoteId === remoteId && !item.linked)
+			) {
+				removeLegacyStationLink(remoteId, link.collapsed);
+				settlePendingStationSuccess(remoteId, stationVersion, mainLinks);
+				return true;
+			}
+			rollbackPendingStationFailure(remoteId, stationVersion);
+			return false;
+		})
+		.catch((error: unknown) => {
+			logger.warn('[Federation] Could not persist station unlink to main', undefined, error);
+			rollbackPendingStationFailure(remoteId, stationVersion);
+			return false;
+		});
+
+	pendingStationPromises.set(remoteId, { linked: false, promise: persisted });
+	return { started: true, persisted };
+}
+
+/** Forget this station, even while the station is offline. */
 export function unlinkFederationStation(remoteId: string): boolean {
-	const link = readStationLinks().find((candidate) => candidate.remoteId === remoteId);
-	return !!link && (!link.linked || saveLink({ ...link, linked: false }));
+	const result = startUnlinkFederationStation(remoteId);
+	return result.started;
+}
+
+/** Forget this station and wait for main-process persistence confirmation. */
+export async function unlinkFederationStationAsync(remoteId: string): Promise<boolean> {
+	const result = startUnlinkFederationStation(remoteId);
+	if (!result.started) return false;
+	return result.persisted;
 }
 
 /** Answer CLI requests with the same link operations the Left Bar uses. */
-export function answerFederationStationRequest(
+export async function answerFederationStationRequest(
 	request: FederationStationRequest
-): FederationWindowReply {
+): Promise<FederationWindowReply> {
 	if (request.action !== 'stations') {
 		const { action, remoteId } = request;
 		const saved =
 			action === 'link-station'
-				? linkFederationStation(remoteId)
+				? await linkFederationStationAsync(remoteId)
 				: action === 'unlink-station'
-					? unlinkFederationStation(remoteId)
+					? await unlinkFederationStationAsync(remoteId)
 					: setFederationStationCollapsed(remoteId, action === 'collapse-station');
 		if (!saved) {
 			return {
@@ -151,7 +578,7 @@ export function answerFederationStationRequest(
 				error:
 					action === 'link-station'
 						? 'Could not link the station. Enable hosted agents and check that the host is reachable.'
-						: 'Could not update the station. Check the linked SSH remote ID and try again.',
+						: 'Could not update the station. Check the linked remote ID and try again.',
 			};
 		}
 	}
@@ -161,7 +588,7 @@ export function answerFederationStationRequest(
 	const hosting = useSettingsStore.getState().federationHostedAgents === true;
 	return {
 		success: true,
-		stations: readStationLinks().flatMap((link) => {
+		stations: getCurrentStationLinks().flatMap((link) => {
 			if (!link.linked) return [];
 			const peer = peers.get(link.remoteId);
 			return [
@@ -206,6 +633,8 @@ function reconcileStationMembers(): void {
 	const additions: Session[] = [];
 	const pointerUpdates = new Map<string, LiftedToPointer>();
 	for (const { remoteId, linked } of links) {
+		// Wait for main-process persistence confirmation before adding or removing station rows.
+		if (pendingStationMutations.has(remoteId)) continue;
 		const rows = stationRows.get(remoteId) ?? [];
 		if (!linked) {
 			remove.push(...rows);

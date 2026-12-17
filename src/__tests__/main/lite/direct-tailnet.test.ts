@@ -14,7 +14,7 @@ vi.mock('node:fs/promises', async (original) => {
 	const fs = await original<typeof import('node:fs/promises')>();
 	return { ...fs, rename: vi.fn(fs.rename) };
 });
-import { readTailnet, tailnetDestination } from '../../../main/lite/tailnet';
+import { parseTailnetState, readTailnet, tailnetDestination } from '../../../main/lite/tailnet';
 import { directTailnetOrigin } from '../../../main/lite/tailnet-origin';
 import { DirectTailnetHost } from '../../../main/lite/pairing/direct-tailnet';
 import { PairedDevices } from '../../../main/lite/pairing/paired-devices';
@@ -279,7 +279,7 @@ describe('direct tailnet transport and consent', () => {
 			'revoked'
 		);
 	});
-	it('tolerates Tailscale Starting / not-running during the wake resume grace window', async () => {
+	it('tolerates Tailscale Starting / not-running and offline CLI errors during the wake resume grace window', async () => {
 		const h = new DirectTailnetHost(
 			directory,
 			new PairedDevices(directory),
@@ -302,6 +302,42 @@ describe('direct tailnet transport and consent', () => {
 		h.onSystemResume();
 		await h.refresh();
 		// Kept alive during wake grace instead of tearing down active sockets immediately.
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(true);
+
+		const offlineDuringWake = Object.assign(
+			new Error('Existing Tailscale client is offline or requires login'),
+			{ status: 'offline' }
+		);
+		vi.mocked(readTailscaleStatus).mockRejectedValueOnce(offlineDuringWake);
+		await h.refresh();
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(true);
+	});
+	it('sanitizes non-JSON Tailscale stdout, tolerates it transiently while active, and accepts mixed-case .ts.net suffixes', async () => {
+		expect(() =>
+			parseTailnetState('The Tailscale GUI failed to start: Cannot run Tailscale GUI.')
+		).toThrow('Tailscale returned an unexpected response. Open Tailscale and try again.');
+		let caught: unknown;
+		try {
+			parseTailnetState('The Tailscale GUI failed to start: secret output');
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toMatchObject({ status: 'unavailable' });
+		expect((caught as Error).message).not.toContain('Unexpected token');
+		expect((caught as Error).message).not.toContain('secret output');
+
+		const mixedCase = parseTailnetState(
+			state({ CurrentTailnet: { MagicDNSSuffix: 'SYNTHETIC.TS.NET' } })
+		);
+		expect(mixedCase.peers.has('100.64.0.20')).toBe(true);
+
+		const h = await host();
+		await h.enable(true);
+		expect(h.host).toBeDefined();
+		vi.mocked(readTailscaleStatus).mockResolvedValueOnce('The Tailscale GUI failed to start');
+		await h.refresh();
 		expect(h.host).toBeDefined();
 		expect(h.isTemporarilyUnavailable()).toBe(true);
 	});
