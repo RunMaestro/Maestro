@@ -471,6 +471,51 @@ describe('main/auto-updater', () => {
 			expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
 			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
 		});
+
+		it('refuses updates:install while an updater check or download is already in flight', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			let rejectCheck!: (err: Error) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						rejectCheck = reject;
+					})
+			);
+
+			const checkHandler = ipcHandlers.get('updates:checkAutoUpdater')!;
+			const installHandler = ipcHandlers.get('updates:install')!;
+
+			const checkPromise = checkHandler();
+			const refused = installHandler({}, { attemptId: 'att-overlap' });
+			expect(refused).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			// If the in-flight check fails and emits an updater error, no install was accepted.
+			const checkErr = new Error('Non-transient check failure');
+			listeners.get('error')?.(checkErr);
+			rejectCheck(checkErr);
+			await checkPromise;
+			expect(onInstallFailed).not.toHaveBeenCalled();
+
+			// Once the in-flight operation settles, install is accepted.
+			expect(installHandler({}, { attemptId: 'att-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	describe('updates:install on a Linux AppImage (#2223)', () => {

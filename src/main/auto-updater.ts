@@ -48,7 +48,10 @@ let getActiveWorkReason: (() => string | null) | null = null;
  */
 let pendingInstallActive = false;
 let pendingInstallAttemptId: string | null = null;
+let inFlightUpdaterOps = 0;
 const INSTALL_PENDING_ERROR = 'An update installation is already in progress.';
+const UPDATER_OP_IN_FLIGHT_ERROR =
+	'An update check or download is already in progress. Please wait for it to finish before restarting.';
 
 /** Whether `updates:install` has handed off to the native updater and is awaiting exit or error. */
 export function isUpdateInstallPending(): boolean {
@@ -438,6 +441,7 @@ function setupIpcHandlers(): void {
 		if (pendingInstallActive) {
 			return { success: false, error: INSTALL_PENDING_ERROR };
 		}
+		inFlightUpdaterOps++;
 		try {
 			const autoUpdater = getAutoUpdater();
 			logger.info(
@@ -465,6 +469,8 @@ function setupIpcHandlers(): void {
 			currentStatus = { status: 'error', error: errorMessage };
 			sendStatusToRenderer();
 			return { success: false, error: errorMessage };
+		} finally {
+			inFlightUpdaterOps--;
 		}
 	});
 
@@ -483,6 +489,17 @@ function setupIpcHandlers(): void {
 	ipcMain.handle(
 		'updates:install',
 		(_event, options?: InstallUpdateOptions): InstallUpdateResult => {
+			if (inFlightUpdaterOps > 0) {
+				logger.info(
+					'Refusing updates:install: an updater check or download is already in progress',
+					'AutoUpdater'
+				);
+				return {
+					accepted: false,
+					busy: true,
+					error: UPDATER_OP_IN_FLIGHT_ERROR,
+				};
+			}
 			if (options?.expectedVersion) {
 				if (
 					currentStatus.status !== 'downloaded' ||
@@ -656,6 +673,7 @@ export async function downloadRelease(
 	if (pendingInstallActive) {
 		return { success: false, error: INSTALL_PENDING_ERROR };
 	}
+	inFlightUpdaterOps++;
 	const autoUpdater = getAutoUpdater();
 	const allowDowngrade = options.allowDowngrade === true;
 	try {
@@ -723,6 +741,7 @@ export async function downloadRelease(
 		return { success: false, error: errorMessage };
 	} finally {
 		autoUpdater.allowDowngrade = false;
+		inFlightUpdaterOps--;
 	}
 }
 
@@ -781,6 +800,8 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 	}
 	if (connectionUpdateBusy) return { ...connectionUpdate };
 	connectionUpdateBusy = true;
+	const tracksInFlight = action === 'check' || action === 'download';
+	if (tracksInFlight) inFlightUpdaterOps++;
 	try {
 		const updater = getAutoUpdater();
 		if (action === 'check') {
@@ -834,6 +855,7 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 				' Retry the check; no remote host was changed.',
 		};
 	} finally {
+		if (tracksInFlight) inFlightUpdaterOps--;
 		connectionUpdateBusy = false;
 	}
 	return { ...connectionUpdate };
