@@ -145,6 +145,7 @@ export class FederationPairingSession {
 	private pendingCompletion: Promise<void> | null = null;
 	private completionError: string | undefined;
 	private attemptId = 0;
+	private requestedDisplayName: string | undefined;
 
 	constructor(deps: FederationPairingSessionDeps) {
 		this.deps = deps;
@@ -200,16 +201,22 @@ export class FederationPairingSession {
 		}
 		this.completionError = undefined;
 		const attempt = this.attemptId;
-		const task = this.completeConnection(connection).then(
+		const requestedName = this.requestedDisplayName;
+		const task = this.completeConnection(connection, requestedName).then(
 			() => {
 				if (this.pendingCompletion !== task || this.attemptId !== attempt) return;
 				this.pendingCompletion = null;
+				this.requestedDisplayName = undefined;
 				this.emitState();
 			},
 			(error) => {
 				if (this.pendingCompletion !== task || this.attemptId !== attempt) return;
 				this.pendingCompletion = null;
+				this.requestedDisplayName = undefined;
 				this.completionError = error instanceof Error ? error.message : String(error);
+				// Clear the controller's delivered flag so a subsequent stop/import cannot revert
+				// status() back to "connected" for a station that failed to persist.
+				void this.controller.control('pair-cancel', undefined).catch(() => undefined);
 				this.emitState();
 			}
 		);
@@ -221,7 +228,10 @@ export class FederationPairingSession {
 	 * `FederationStationsStore`, broadcast `federation:stationsChanged`, and reconcile
 	 * the running `PeerMirrorService`.
 	 */
-	async completeConnection(connection: DiscoveredConnection): Promise<PairedStationConfig> {
+	async completeConnection(
+		connection: DiscoveredConnection,
+		requestedDisplayName?: string
+	): Promise<PairedStationConfig> {
 		const selfId = this.deps.selfInstanceId?.();
 		const instanceId = connection.profile.instanceId?.trim();
 		if (!instanceId) {
@@ -235,7 +245,11 @@ export class FederationPairingSession {
 		const origin = new URL(connection.profile.url).origin;
 		const existing = this.deps.pairedStationsStore.findByInstanceId(instanceId);
 		const stationId = existing?.stationId ?? createPairedStationId();
-		const displayName = connection.profile.name.trim() || existing?.displayName || instanceId;
+		const displayName =
+			requestedDisplayName?.trim() ||
+			connection.profile.name.trim() ||
+			existing?.displayName ||
+			instanceId;
 		const tailscaleNodeId =
 			kind === 'tailscale'
 				? connection.peerId?.trim() || existing?.transport.tailscaleNodeId
@@ -258,22 +272,34 @@ export class FederationPairingSession {
 		};
 
 		let saved = await this.deps.pairedStationsStore.upsert(station);
+		const rollbackNewStation = async (unlinkFirst: boolean): Promise<void> => {
+			if (!isNewStation) return;
+			if (unlinkFirst) {
+				await this.deps.stationsStore.unlink(saved.stationId).catch(() => undefined);
+			}
+			await this.deps.pairedStationsStore.remove(saved.stationId).catch(() => undefined);
+		};
 		try {
 			await this.deps.stationsStore.link({
 				remoteId: saved.stationId,
 				name: saved.displayName,
 			});
 		} catch (error) {
-			if (isNewStation) {
-				await this.deps.pairedStationsStore.remove(saved.stationId).catch(() => undefined);
-			}
+			await rollbackNewStation(false);
 			throw error;
 		}
 		if (!saved.enabled) {
-			saved = (await this.deps.pairedStationsStore.setEnabled(saved.stationId, true)) ?? {
-				...saved,
-				enabled: true,
-			};
+			try {
+				const activated = await this.deps.pairedStationsStore.setEnabled(saved.stationId, true);
+				if (!activated) {
+					await rollbackNewStation(true);
+					throw new Error('Paired station was removed before pairing completed.');
+				}
+				saved = activated;
+			} catch (error) {
+				await rollbackNewStation(true);
+				throw error;
+			}
 		}
 		const links = await this.deps.stationsStore.list();
 		this.deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
@@ -320,33 +346,25 @@ export class FederationPairingSession {
 	}
 
 	async stop(): Promise<void> {
-		this.completionError = undefined;
 		await this.controller.control('discovery-stop', undefined);
 	}
 
 	async importInvitation(invitation: string): Promise<DiscoveryPairingState> {
-		this.completionError = undefined;
 		await this.controller.control('discovery-import', invitation);
 		return this.status();
 	}
 
 	async request(payload: FederationPairRequestPayload): Promise<DiscoveryPairingState> {
-		const snapshot = this.controller.snapshot();
-		if (!payload.silent && snapshot.discovery.generation === payload.generation) {
-			const candidate = snapshot.discovery.candidates.find((item) => item.key === payload.key);
-			const selfId = this.deps.selfInstanceId?.();
-			if (candidate && candidate.expiresAt > this.now() && (!selfId || candidate.id !== selfId)) {
-				await this.deps.credentials.forget(candidate.endpoint, undefined, 'federation');
-				const existing = this.deps.pairedStationsStore.findByInstanceId(candidate.id);
-				if (existing && existing.transport.origin !== candidate.endpoint) {
-					await this.deps.credentials.forget(existing.transport.origin, undefined, 'federation');
-				}
-			}
-		}
+		const trimmedName = payload.name.trim();
+		// Interactive Federation pairing always skips reusing a saved credential so revoked grants
+		// trigger a fresh PIN exchange without erasing the existing grant before replacement succeeds.
+		await this.controller.control('pair-request', {
+			...payload,
+			...(!payload.silent ? { skipSavedCredential: true } : {}),
+		});
 		this.attemptId++;
-		this.pendingCompletion = null;
+		this.requestedDisplayName = trimmedName || undefined;
 		this.completionError = undefined;
-		await this.controller.control('pair-request', payload);
 		if (this.pendingCompletion) {
 			await this.pendingCompletion;
 		}
@@ -354,7 +372,6 @@ export class FederationPairingSession {
 	}
 
 	async submit(pin: string): Promise<DiscoveryPairingState> {
-		this.completionError = undefined;
 		await this.controller.control('pair-submit', pin);
 		if (this.pendingCompletion) {
 			await this.pendingCompletion;
@@ -365,6 +382,7 @@ export class FederationPairingSession {
 	async cancel(): Promise<DiscoveryPairingState> {
 		this.attemptId++;
 		this.pendingCompletion = null;
+		this.requestedDisplayName = undefined;
 		this.completionError = undefined;
 		await this.controller.control('pair-cancel', undefined);
 		return this.status();

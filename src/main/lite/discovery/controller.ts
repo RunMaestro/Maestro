@@ -121,7 +121,13 @@ export class DiscoveryController {
 			}
 			this.client = undefined;
 		} else if (action === 'pair-request') {
-			const p = payload as { key: string; generation: number; name: string; silent?: boolean };
+			const p = payload as {
+				key: string;
+				generation: number;
+				name: string;
+				silent?: boolean;
+				skipSavedCredential?: boolean;
+			};
 			const row = this.discovery.select(p.key, p.generation);
 			const selfId = this.selfInstanceId?.();
 			if (selfId && row.id === selfId) {
@@ -150,9 +156,11 @@ export class DiscoveryController {
 				signal: AbortSignal.timeout(5000),
 				peerMismatchError: 'Tailscale node identity changed. Refresh and verify this host.',
 			});
-			const credential = await (this.purpose
-				? this.credentials.get(row.id, row.endpoint, row.peerId, this.purpose)
-				: this.credentials.get(row.id, row.endpoint, row.peerId));
+			const credential = p.skipSavedCredential
+				? undefined
+				: await (this.purpose
+						? this.credentials.get(row.id, row.endpoint, row.peerId, this.purpose)
+						: this.credentials.get(row.id, row.endpoint, row.peerId));
 			if (revision !== this.revision) return;
 			if (credential) {
 				this.deliver(row, credential);

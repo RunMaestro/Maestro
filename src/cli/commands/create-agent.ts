@@ -222,6 +222,18 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		if (!stationCwd) {
 			return failCommand('--cwd is required', options.json);
 		}
+		const isStationAbsolutePath =
+			path.posix.isAbsolute(stationCwd) ||
+			path.win32.isAbsolute(stationCwd) ||
+			stationCwd === '~' ||
+			stationCwd.startsWith('~/') ||
+			stationCwd.startsWith('~\\');
+		if (!isStationAbsolutePath) {
+			return failCommand(
+				'--cwd must be an absolute path on the station (for example /path/to/repo or ~/repo)',
+				options.json
+			);
+		}
 		const createInput: AgentCreateInput = {
 			name,
 			provider: options.type,
@@ -249,7 +261,8 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 					createInput,
 				},
 				FEDERATION_COMMAND_RESULT,
-				AGENT_CREATION_CLI_TIMEOUT_MS
+				// Cover up to 10s station readiness wait + 60s remote create + 2.5s roster hydration.
+				AGENT_CREATION_CLI_TIMEOUT_MS + 15_000
 			);
 		} catch (error) {
 			exitIfMaestroNotRunning(error, { json: options.json });

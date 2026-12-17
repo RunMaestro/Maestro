@@ -19,6 +19,7 @@ export type SharedFederationPairingSessionFactory = () =>
 
 let sharedPairingSession: FederationPairingSession | null = null;
 let sharedPairingSessionPromise: Promise<FederationPairingSession> | null = null;
+const pendingCredentialCleanup = new Map<string, string>();
 let sharedPairingSessionFactory: SharedFederationPairingSessionFactory | null = null;
 let sharedSafeSend: SafeSendFn | null = null;
 
@@ -69,21 +70,28 @@ export function setSharedFederationPairingSessionFactory(
 export async function ensureSharedFederationPairingSession(): Promise<FederationPairingSession> {
 	if (sharedPairingSession) return sharedPairingSession;
 	if (!sharedPairingSessionPromise) {
+		const factory = sharedPairingSessionFactory;
+		let pending: Promise<FederationPairingSession> | null = null;
 		const create = async (): Promise<FederationPairingSession> => {
-			if (sharedPairingSessionFactory) {
-				const session = await sharedPairingSessionFactory();
-				sharedPairingSession = session;
-				return session;
+			const session = factory
+				? await factory()
+				: (await import('./pairing-session')).createDefaultFederationPairingSession(
+						sharedSafeSend ?? undefined
+					);
+			if (sharedPairingSessionPromise !== pending) {
+				session.close();
+				return sharedPairingSession ?? (await ensureSharedFederationPairingSession());
 			}
-			const mod = await import('./pairing-session');
-			const session = mod.createDefaultFederationPairingSession(sharedSafeSend ?? undefined);
 			sharedPairingSession = session;
 			return session;
 		};
-		sharedPairingSessionPromise = create().catch((error) => {
-			sharedPairingSessionPromise = null;
+		pending = create().catch((error) => {
+			if (sharedPairingSessionPromise === pending) {
+				sharedPairingSessionPromise = null;
+			}
 			throw error;
 		});
+		sharedPairingSessionPromise = pending;
 	}
 	return sharedPairingSessionPromise;
 }
@@ -118,6 +126,10 @@ export async function removePairedStation(
 	const pairedStore = deps.pairedStationsStore ?? getPairedStationsStore();
 	const existing = pairedStore.get(id);
 	const removed = await pairedStore.remove(id);
+	if (removed && existing?.transport.origin) {
+		pendingCredentialCleanup.set(id, existing.transport.origin);
+	}
+	const cleanupOrigin = existing?.transport.origin ?? pendingCredentialCleanup.get(id);
 	// Always reconcile the Left Bar station link for paired IDs even if the paired record was
 	// already deleted in a prior partial failure so retries never leave an orphaned station link.
 	const stationsStore =
@@ -133,18 +145,16 @@ export async function removePairedStation(
 			broadcastFederationStationsChanged(updatedLinks);
 		}
 	}
-	if (removed && existing?.transport.origin) {
-		const stillUsed = pairedStore
-			.list()
-			.some((item) => item.transport.origin === existing.transport.origin);
+	const hadPendingCleanup = pendingCredentialCleanup.has(id);
+	if (cleanupOrigin) {
+		const stillUsed = pairedStore.list().some((item) => item.transport.origin === cleanupOrigin);
 		if (!stillUsed) {
 			const credentials =
 				deps.deviceCredentials ??
 				(await import('./pairing-session')).getFederationDeviceCredentials();
-			await credentials
-				.forget(existing.transport.origin, undefined, 'federation')
-				.catch(() => undefined);
+			await credentials.forget(cleanupOrigin, undefined, 'federation');
 		}
+		pendingCredentialCleanup.delete(id);
 	}
-	return removed || wasLinked;
+	return removed || wasLinked || hadPendingCleanup;
 }

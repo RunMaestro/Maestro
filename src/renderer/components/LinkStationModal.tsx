@@ -88,11 +88,7 @@ function candidateSourceBadge(source: DiscoverySource): string {
 }
 
 function isCandidatePairable(candidate: Candidate): boolean {
-	return (
-		candidate.availability === 'ready' ||
-		candidate.availability === 'unmeasured' ||
-		candidate.availability === 'auth-required'
-	);
+	return candidate.availability === 'ready';
 }
 
 function availabilityLabel(availability: Candidate['availability']): string {
@@ -641,7 +637,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 											void handleSubmitPin();
 										}
 									}}
-									className="w-36 px-3 py-1.5 rounded border text-sm font-mono tracking-widest outline-none"
+									className="w-36 px-3 py-1.5 rounded border text-sm font-mono tracking-widest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
 									style={{
 										backgroundColor: theme.colors.bgSidebar,
 										borderColor: theme.colors.border,
@@ -885,7 +881,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 									setInviteCode(e.target.value);
 									setInviteError(null);
 								}}
-								className="flex-1 px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+								className="flex-1 px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: theme.colors.border,

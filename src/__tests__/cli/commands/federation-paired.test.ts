@@ -368,7 +368,7 @@ describe('federation paired, pairing, providers, models, and create-agent --stat
 						},
 					},
 					responseType: 'federation_command_result',
-					timeoutMs: AGENT_CREATION_CLI_TIMEOUT_MS,
+					timeoutMs: AGENT_CREATION_CLI_TIMEOUT_MS + 15_000,
 				},
 			]);
 			expect(lastJson()).toEqual({

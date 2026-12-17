@@ -752,7 +752,7 @@ describe('FederationPairingSession', () => {
 		expect(session.status().pairing.phase).toBe('connected');
 	});
 
-	it('forgets any saved federation credential before interactive pair-request and passes stationId to reconcilePeerMirror', async () => {
+	it('skips saved credential reuse on interactive pair-request without deleting the existing grant and passes stationId to reconcilePeerMirror', async () => {
 		const forgetMock = vi.fn(async () => undefined);
 		const testCredentials = { forget: forgetMock } as unknown as DeviceCredentials;
 		const reconcilePeerMirror = vi.fn();
@@ -805,29 +805,32 @@ describe('FederationPairingSession', () => {
 			createController: () => fakeController,
 		});
 
-		// Stale discovery generation must not erase saved credentials.
-		await session.request({ key: 'ts:studio', generation: 2, name: 'Studio Mac' });
+		await session.request({ key: 'ts:studio', generation: 3, name: 'Build Box' });
 		expect(forgetMock).not.toHaveBeenCalled();
-
-		await session.request({ key: 'ts:studio', generation: 3, name: 'Studio Mac' });
-		expect(forgetMock).toHaveBeenCalledWith('http://100.64.0.99:4123', undefined, 'federation');
-		expect(forgetMock.mock.invocationCallOrder[0]).toBeLessThan(
-			controlMock.mock.invocationCallOrder[1]
-		);
-
-		const saved = await session.completeConnection({
-			profile: {
-				id: 'ts:studio',
-				name: 'Studio Mac',
-				transport: 'tailscale',
-				url: 'http://100.64.0.99:4123/.well-known/maestro/connect',
-				instanceId: 'remote-studio-mac',
-			},
-			capabilities: ['sessions'],
-			credential: 'new-cred-token',
-			peerId: 'node-studio',
+		expect(controlMock).toHaveBeenCalledWith('pair-request', {
+			key: 'ts:studio',
+			generation: 3,
+			name: 'Build Box',
+			skipSavedCredential: true,
 		});
+
+		const saved = await session.completeConnection(
+			{
+				profile: {
+					id: 'ts:studio',
+					name: 'Studio Mac',
+					transport: 'tailscale',
+					url: 'http://100.64.0.99:4123/.well-known/maestro/connect',
+					instanceId: 'remote-studio-mac',
+				},
+				capabilities: ['sessions'],
+				credential: 'new-cred-token',
+				peerId: 'node-studio',
+			},
+			'Build Box'
+		);
 		expect(saved.stationId).toBe('paired:revoked-1');
+		expect(saved.displayName).toBe('Build Box');
 		expect(reconcilePeerMirror).toHaveBeenCalledWith('paired:revoked-1');
 	});
 

@@ -89,6 +89,7 @@ export function usePeerMirrorBridge(): void {
 		});
 
 		let loadSeq = 0;
+		let activeAuthoritativeSeq = 0;
 		const replay = () => {
 			const queued = pending ?? [];
 			pending = null;
@@ -104,10 +105,16 @@ export function usePeerMirrorBridge(): void {
 			signal?: AbortSignal;
 			authoritative?: boolean;
 		}): Promise<void> => {
+			// Never let a background/non-authoritative reconcile supersede an active authoritative load.
+			if (!options?.authoritative && activeAuthoritativeSeq > 0) {
+				return;
+			}
 			const seq = ++loadSeq;
-			// Buffer incoming pushes while the snapshot is in flight. Initial boot already created
-			// `pending` before `onEvent`/`onReset`, so preserve it; reconciles start a fresh buffer.
-			if (!options?.initial) pending = [];
+			if (options?.authoritative) {
+				activeAuthoritativeSeq = seq;
+			}
+			// Preserve pushes already buffered by an earlier in-flight load until hydrate/replay consumes them.
+			if (pending === null) pending = [];
 			try {
 				if (options?.signal?.aborted) {
 					if (!disposed && seq === loadSeq) replay();
@@ -117,7 +124,9 @@ export function usePeerMirrorBridge(): void {
 					api.snapshot(),
 					// Initial boot already syncs station links via `followFederationStationLinks()`;
 					// reconnect reconciles refresh them alongside the mirror snapshot.
-					options?.initial ? Promise.resolve() : refreshFederationStationLinks(),
+					options?.initial
+						? Promise.resolve()
+						: refreshFederationStationLinks({ throwOnError: options?.authoritative === true }),
 				]);
 				if (disposed || seq !== loadSeq) return;
 				if (options?.signal?.aborted) {
@@ -141,6 +150,10 @@ export function usePeerMirrorBridge(): void {
 				replay();
 				if (options?.authoritative) throw error;
 				logger.warn('[Federation] Could not reload the peer mirror snapshot', undefined, error);
+			} finally {
+				if (activeAuthoritativeSeq === seq) {
+					activeAuthoritativeSeq = 0;
+				}
 			}
 		};
 

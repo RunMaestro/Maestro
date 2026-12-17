@@ -469,7 +469,7 @@ describe('startHostedAgentSync readOnlyProjection mode', () => {
 		expect(sideEffects.createPendingHostTabs).not.toHaveBeenCalled();
 		expect(sideEffects.retryConnectionOutagesNow).not.toHaveBeenCalled();
 		expect(sideEffects.fireHostStartedMentions).toHaveBeenCalled();
-		expect(sideEffects.followHostedHandoffs).toHaveBeenCalled();
+		expect(sideEffects.followHostedHandoffs).not.toHaveBeenCalled();
 
 		// Turning hosting off does not release local records from a read-only projection.
 		act(() => {

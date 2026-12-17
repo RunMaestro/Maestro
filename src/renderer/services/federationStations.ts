@@ -52,10 +52,11 @@ interface StationLink {
 }
 
 let linkMutationVersion = 0;
+let confirmedMainStationLinks: StationLink[] | null = null;
 const stationMutationVersions = new Map<string, number>();
 const pendingStationMutations = new Map<string, StationLink>();
 const pendingStationPromises = new Map<string, { linked: boolean; promise: Promise<boolean> }>();
-const rollbackTargets = new Map<string, StationLink | undefined>();
+const fallbackRollbackTargets = new Map<string, StationLink | undefined>();
 
 function getStationsIpc(): FederationStationsIpc | undefined {
 	if (typeof window === 'undefined') return undefined;
@@ -164,21 +165,20 @@ function mergeCollapsedFlags(records: readonly LinkedStationRecord[]): StationLi
 	}));
 }
 
-function applyMainStationLinks(records: readonly LinkedStationRecord[]): void {
-	const merged = mergeCollapsedFlags(records);
-	if (pendingStationMutations.size === 0) {
-		useFederationStationStore.setState({ links: merged });
-		return;
-	}
-	const byRemoteId = new Map(merged.map((item) => [item.remoteId, item]));
-	const order = merged.map((item) => item.remoteId);
+function projectMainStationLinks(confirmed: readonly StationLink[]): StationLink[] {
+	if (pendingStationMutations.size === 0) return [...confirmed];
+	const byRemoteId = new Map(confirmed.map((item) => [item.remoteId, item]));
+	const order = confirmed.map((item) => item.remoteId);
 	for (const [remoteId, pending] of pendingStationMutations) {
 		if (!byRemoteId.has(remoteId)) order.push(remoteId);
 		byRemoteId.set(remoteId, pending);
 	}
-	useFederationStationStore.setState({
-		links: order.map((remoteId) => byRemoteId.get(remoteId)!),
-	});
+	return order.map((remoteId) => byRemoteId.get(remoteId)!);
+}
+
+function applyMainStationLinks(records: readonly LinkedStationRecord[]): void {
+	confirmedMainStationLinks = mergeCollapsedFlags(records);
+	useFederationStationStore.setState({ links: projectMainStationLinks(confirmedMainStationLinks) });
 }
 
 function getCurrentStationLinks(): StationLink[] {
@@ -226,7 +226,9 @@ export function linkedStationRemoteId(
 }
 
 /** Reload linked stations from main-process storage and merge local collapsed preferences. */
-export async function refreshFederationStationLinks(): Promise<void> {
+export async function refreshFederationStationLinks(options?: {
+	throwOnError?: boolean;
+}): Promise<void> {
 	const api = getStationsIpc();
 	if (!api?.stations) {
 		useFederationStationStore.setState({ links: readLegacyStationLinks() });
@@ -239,6 +241,7 @@ export async function refreshFederationStationLinks(): Promise<void> {
 		applyMainStationLinks(mainLinks);
 	} catch (error) {
 		logger.warn('[Federation] Could not refresh station links from main', undefined, error);
+		if (options?.throwOnError) throw error;
 	}
 }
 
@@ -358,10 +361,16 @@ function beginPendingStationMutation(
 		const previousEntry = useFederationStationStore
 			.getState()
 			.links.find((item) => item.remoteId === remoteId);
-		rollbackTargets.set(remoteId, previousEntry);
+		fallbackRollbackTargets.set(remoteId, previousEntry);
 	}
 	pendingStationMutations.set(remoteId, nextLink);
-	upsertStoreLink(nextLink);
+	if (confirmedMainStationLinks !== null) {
+		useFederationStationStore.setState({
+			links: projectMainStationLinks(confirmedMainStationLinks),
+		});
+	} else {
+		upsertStoreLink(nextLink);
+	}
 	return { stationVersion };
 }
 
@@ -373,24 +382,30 @@ function settlePendingStationSuccess(
 	if (stationMutationVersions.get(remoteId) === stationVersion) {
 		pendingStationMutations.delete(remoteId);
 		pendingStationPromises.delete(remoteId);
-		rollbackTargets.delete(remoteId);
+		fallbackRollbackTargets.delete(remoteId);
 	}
 	applyMainStationLinks(mainLinks);
 }
 
 function rollbackPendingStationFailure(remoteId: string, stationVersion: number): void {
 	if (stationMutationVersions.get(remoteId) !== stationVersion) return;
-	const rollbackTarget = rollbackTargets.get(remoteId);
+	const fallbackTarget = fallbackRollbackTargets.get(remoteId);
 	pendingStationMutations.delete(remoteId);
 	pendingStationPromises.delete(remoteId);
-	rollbackTargets.delete(remoteId);
+	fallbackRollbackTargets.delete(remoteId);
+	if (confirmedMainStationLinks !== null) {
+		useFederationStationStore.setState({
+			links: projectMainStationLinks(confirmedMainStationLinks),
+		});
+		return;
+	}
 	const current = useFederationStationStore.getState().links;
 	const index = current.findIndex((item) => item.remoteId === remoteId);
-	if (rollbackTarget) {
+	if (fallbackTarget) {
 		const links =
 			index >= 0
-				? [...current.slice(0, index), rollbackTarget, ...current.slice(index + 1)]
-				: [...current, rollbackTarget];
+				? [...current.slice(0, index), fallbackTarget, ...current.slice(index + 1)]
+				: [...current, fallbackTarget];
 		useFederationStationStore.setState({ links });
 	} else if (index >= 0) {
 		useFederationStationStore.setState({
@@ -612,10 +627,10 @@ function reconcileStationMembers(): void {
 	const additions: Session[] = [];
 	const pointerUpdates = new Map<string, LiftedToPointer>();
 	for (const { remoteId, linked } of links) {
+		// Wait for main-process persistence confirmation before adding or removing station rows.
+		if (pendingStationMutations.has(remoteId)) continue;
 		const rows = stationRows.get(remoteId) ?? [];
 		if (!linked) {
-			// Do not delete station agent rows or change selection until main confirms the unlink.
-			if (pendingStationMutations.get(remoteId)?.linked === false) continue;
 			remove.push(...rows);
 			continue;
 		}

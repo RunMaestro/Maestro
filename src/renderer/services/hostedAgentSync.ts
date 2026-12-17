@@ -45,6 +45,7 @@ import { applyAutoRunMirrorFrame } from '../hooks/batch/useAutoRunStateMirror';
 import { useBatchStore } from '../stores/batchStore';
 import { mirroredRunCompleteInfo, notifyAutoRunComplete } from './autoRunCompletion';
 import {
+	drainDeferredHostedHandoffs,
 	followHostedHandoffs,
 	nextHostedHandoffDeadline,
 	type HostedTranscriptAccess,
@@ -355,11 +356,15 @@ export function syncHostedAgents(): void {
 				return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
 			},
 		};
-		// A consult or hand-off armed by this window fires in the window that armed it (its own
-		// `mentionsAwaitingHostStart` / `deferredHostedHandoffs` maps), including secondary windows
-		// and web-desktop tabs.
+		// A consult armed by this window fires in the window that armed it (`mentionsAwaitingHostStart`).
+		// Shared `pendingMentionHandoff` records stay owned by the main window, while secondary windows
+		// and web-desktop tabs drain only their own window-local `deferredHostedHandoffs` callbacks.
 		fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
-		followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+		if (readOnlyProjection) {
+			drainDeferredHostedHandoffs(next.id);
+		} else {
+			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;
 		const tabId = next.activeTabId;
 		if (!hosted.input.agent.aiTabs?.some((tab) => tab.id === tabId)) continue;

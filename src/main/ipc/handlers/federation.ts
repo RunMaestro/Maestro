@@ -954,7 +954,11 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				credentials: deps.deviceCredentials ?? mod.getFederationDeviceCredentials(),
 				selfInstanceId: deps.getSelfInstanceId,
 				safeSend: deps.safeSend,
-				reconcilePeerMirror: () => getPeerMirrorService()?.reconcile(),
+				reconcilePeerMirror: (stationId) => {
+					const service = getPeerMirrorService();
+					if (stationId) service?.reconnectPairedStation(stationId);
+					else service?.reconcile();
+				},
 			});
 			if (typeof app?.once === 'function') {
 				app.once('will-quit', () => {
@@ -1013,20 +1017,69 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		async (): Promise<DiscoveryPairingState> => (await ensurePairingSession()).status()
 	);
 
-	handleDesktopOnly(
-		'federation:pairStart',
-		'pairStart',
-		async (config: unknown): Promise<DiscoveryPairingState> => {
-			const raw = config && typeof config === 'object' ? (config as Record<string, unknown>) : {};
+	const activeDiscoverySenders = new Set<number>();
+	const trackDiscoverySender = (sender: Electron.WebContents | undefined): void => {
+		if (!sender || typeof sender.id !== 'number') return;
+		if (activeDiscoverySenders.has(sender.id)) return;
+		activeDiscoverySenders.add(sender.id);
+		if (typeof sender.once === 'function') {
+			sender.once('destroyed', () => {
+				if (!activeDiscoverySenders.delete(sender.id)) return;
+				if (activeDiscoverySenders.size === 0) {
+					void ensurePairingSession()
+						.then((session) => session.stop())
+						.catch(() => undefined);
+				}
+			});
+		}
+	};
+
+	markDesktopOnlyChannel('federation:pairStart');
+	const wrappedPairStart = withErrorLogging(
+		opts('pairStart'),
+		async (
+			sender: Electron.WebContents | undefined,
+			config: unknown
+		): Promise<DiscoveryPairingState> => {
+			const raw =
+				config !== undefined &&
+				config !== null &&
+				typeof config === 'object' &&
+				!Array.isArray(config)
+					? (config as Record<string, unknown>)
+					: {};
+			if (raw.tailscale !== undefined && typeof raw.tailscale !== 'boolean') {
+				throw new Error('tailscale discovery option must be a boolean');
+			}
+			if (raw.lan !== undefined && typeof raw.lan !== 'boolean') {
+				throw new Error('lan discovery option must be a boolean');
+			}
+			trackDiscoverySender(sender);
 			return (await ensurePairingSession()).start({
-				...(raw.tailscale !== undefined ? { tailscale: Boolean(raw.tailscale) } : {}),
-				...(raw.lan !== undefined ? { lan: Boolean(raw.lan) } : {}),
+				...(raw.tailscale !== undefined ? { tailscale: raw.tailscale } : {}),
+				...(raw.lan !== undefined ? { lan: raw.lan } : {}),
 			});
 		}
 	);
+	ipcMain.handle('federation:pairStart', async (event, config: unknown) => {
+		assertDesktopOnlySender(event, 'federation:pairStart');
+		return wrappedPairStart(event.sender, config);
+	});
 
-	handleDesktopOnly('federation:pairStop', 'pairStop', async (): Promise<void> => {
-		await (await ensurePairingSession()).stop();
+	markDesktopOnlyChannel('federation:pairStop');
+	const wrappedPairStop = withErrorLogging(
+		opts('pairStop'),
+		async (sender: Electron.WebContents | undefined): Promise<void> => {
+			if (sender && typeof sender.id === 'number') {
+				activeDiscoverySenders.delete(sender.id);
+				if (activeDiscoverySenders.size > 0) return;
+			}
+			await (await ensurePairingSession()).stop();
+		}
+	);
+	ipcMain.handle('federation:pairStop', async (event) => {
+		assertDesktopOnlySender(event, 'federation:pairStop');
+		return wrappedPairStop(event.sender);
 	});
 
 	handleDesktopOnly(

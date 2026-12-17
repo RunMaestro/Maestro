@@ -431,23 +431,27 @@ describe('hostedAgentSync', () => {
 		});
 	});
 
-	it('still drains window-owned hosted @mention consults and hand-offs under readOnlyProjection', () => {
+	it('drains only window-owned consults and deferred hand-offs under readOnlyProjection without releasing shared hand-offs', () => {
 		const fireMentionsSpy = vi.spyOn(hostedQueuedTurn, 'fireHostStartedMentions');
+		const drainDeferredSpy = vi.spyOn(crossAgentHandoff, 'drainDeferredHostedHandoffs');
 		const followHandoffsSpy = vi.spyOn(crossAgentHandoff, 'followHostedHandoffs');
 		const stop = startHostedAgentSync({ readOnlyProjection: true });
 		try {
 			hydrateHost('busy');
 			useSessionStore.setState({ sessions: [row()], activeSessionId: 'row' });
 			fireMentionsSpy.mockClear();
+			drainDeferredSpy.mockClear();
 			followHandoffsSpy.mockClear();
 
 			syncHostedAgents();
 
 			expect(fireMentionsSpy).toHaveBeenCalledTimes(1);
-			expect(followHandoffsSpy).toHaveBeenCalledTimes(1);
+			expect(drainDeferredSpy).toHaveBeenCalledWith('row');
+			expect(followHandoffsSpy).not.toHaveBeenCalled();
 		} finally {
 			stop();
 			fireMentionsSpy.mockRestore();
+			drainDeferredSpy.mockRestore();
 			followHandoffsSpy.mockRestore();
 		}
 	});

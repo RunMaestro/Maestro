@@ -13,6 +13,7 @@ import { generateUUID } from '../../shared/uuid';
 import { parseStoreJson } from '../../shared/maestro-lib/store/corrupt-store';
 import { getAppUserDataDir } from '../utils/app-user-data';
 import { createJsonStoreFile, type JsonStoreFile } from '../utils/json-store-file';
+import { logger } from '../utils/logger';
 import type {
 	PairedStationConfig,
 	PairedStationTransport,
@@ -157,7 +158,15 @@ export function createPairedStationsStore(
 	};
 
 	const notify = (): void => {
-		for (const listener of [...watchers]) listener();
+		for (const listener of [...watchers]) {
+			try {
+				listener();
+			} catch (error) {
+				logger.warn('PairedStationsStore watcher threw during notify', 'Federation', {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}
 	};
 
 	return {
