@@ -660,6 +660,41 @@ describe('main/auto-updater', () => {
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
 		});
 
+		it('refuses connectionUpdateAction("install") while an updater check or download is in flight', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			let resolveCheck!: (val: unknown) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveCheck = resolve;
+					})
+			);
+			const checkPromise = ipcHandlers.get('updates:checkAutoUpdater')!();
+
+			const res = await connectionUpdateAction('install');
+			expect(res).toEqual({
+				status: 'error',
+				message: expect.stringContaining('in progress'),
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			resolveCheck({ updateInfo: { version: '9.9.9' } });
+			await checkPromise;
+		});
+
 		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
 			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

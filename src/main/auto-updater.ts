@@ -440,6 +440,11 @@ function runQuitAndInstall(
 	const noteInstallError = (err?: unknown) => {
 		install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
 	};
+	// The AppImage updater spawns the new AppImage from inside quitAndInstall,
+	// while this process still holds the single-instance lock. The new process
+	// would find the lock taken, hand its argv to us, and exit, so Maestro
+	// closed without relaunching (#2223). Release the lock first, and take it
+	// back if the install failed and this process keeps running.
 	if (appImage) app.releaseSingleInstanceLock();
 	autoUpdater.once('error', noteInstallError);
 	try {
@@ -628,11 +633,6 @@ function setupIpcHandlers(): void {
 					operation: 'updates:install',
 				});
 			}
-			// The AppImage updater spawns the new AppImage from inside quitAndInstall,
-			// while this process still holds the single-instance lock. The new process
-			// would find the lock taken, hand its argv to us, and exit, so Maestro
-			// closed without relaunching (#2223). Release the lock first, and take it
-			// back if the install failed and this process keeps running.
 			// Watch synchronous updater error events on every platform (including
 			// Windows and macOS) so a failed quitAndInstall never returns accepted: true
 			// and leaves restartCommitted stuck set while the app stays open.
@@ -876,6 +876,9 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 			};
 		} else {
 			if (connectionUpdate.status !== 'downloaded') throw new Error('Download an update first.');
+			if (inFlightUpdaterOps > 0) {
+				return { status: 'error', message: UPDATER_OP_IN_FLIGHT_ERROR };
+			}
 			onBeforeQuitAndInstall?.();
 			const installError = runQuitAndInstall(updater, { operation: 'connection:install' });
 			if (installError) {
