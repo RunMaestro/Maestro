@@ -331,14 +331,11 @@ export class FederationPairingSession {
 	}
 
 	async request(payload: FederationPairRequestPayload): Promise<DiscoveryPairingState> {
-		this.attemptId++;
-		this.pendingCompletion = null;
-		this.completionError = undefined;
-		if (!payload.silent) {
-			const candidate = this.controller
-				.snapshot()
-				.discovery.candidates.find((item) => item.key === payload.key);
-			if (candidate) {
+		const snapshot = this.controller.snapshot();
+		if (!payload.silent && snapshot.discovery.generation === payload.generation) {
+			const candidate = snapshot.discovery.candidates.find((item) => item.key === payload.key);
+			const selfId = this.deps.selfInstanceId?.();
+			if (candidate && candidate.expiresAt > this.now() && (!selfId || candidate.id !== selfId)) {
 				await this.deps.credentials.forget(candidate.endpoint, undefined, 'federation');
 				const existing = this.deps.pairedStationsStore.findByInstanceId(candidate.id);
 				if (existing && existing.transport.origin !== candidate.endpoint) {
@@ -346,6 +343,9 @@ export class FederationPairingSession {
 				}
 			}
 		}
+		this.attemptId++;
+		this.pendingCompletion = null;
+		this.completionError = undefined;
 		await this.controller.control('pair-request', payload);
 		if (this.pendingCompletion) {
 			await this.pendingCompletion;

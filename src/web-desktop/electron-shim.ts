@@ -191,6 +191,8 @@ const BACKGROUND_CHANNELS = new Set([
 	'ompWorkbench:preloadCommands',
 	'ompWorkbench:getSessionSyncState',
 	'fs:cancelReadFile',
+	// A quiet re-ask of a host's agent list (`requestHostReport()`), safe to repeat.
+	'federation:reconnect',
 ]);
 
 /**

@@ -379,7 +379,7 @@ Run the host as the same user your SSH agents run as. The host then reads the sa
 - **Driving an agent means running commands as the host user.** Anyone who can send to a hosted agent can make it do anything that agent's permissions allow, on the host, as the SSH user. There are no per-person permissions: everyone who can reach the host over SSH as that user can drive, and change the settings of, every agent on it. Share a host only with people you would give that SSH login to.
 - **SSH is the only transport.** A peer must be an SSH remote you can already reach. There is no bundled tunnel, no pairing with a short code, and no offline invite link.
 - **No re-export.** A host does not offer agents that it mirrors from a third Maestro.
-- **No phone or web interface control.** The browser build of Maestro and the web interface do not show peers. Use the desktop app or the CLI.
+- **Host setup is desktop only.** In the web interface and on a phone, hosted and mirrored agents work as they do in the desktop app: send, queue, stop, tabs, History, and Auto Run. Moving an agent to a host, back home, and starting or stopping a host need the desktop app or the CLI.
 - **No worktrees for host-owned agents.** You cannot create or scan worktrees for a mirrored agent.
 - **`@mention` of a hosted agent is a consult on its host.** The host runs the consult in a hidden tab and records it in its History. The answer comes back into your tab, as for a local agent. From a script, use `maestro-cli ask peer:agent`.
 - **Cue status is not mirrored.** Cue runs on the host. Check it there with `maestro-cli` over SSH. A hosted agent's Auto Run is shown here (progress, Stop, Skip, Resume).

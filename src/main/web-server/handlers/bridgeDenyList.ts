@@ -55,11 +55,12 @@ const METHODS: Record<string, string> = {
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
-	// Remote-safe Federation read, station link/unlink, and hosted-agent controls.
-	// Pairing/host-lifecycle/lift mutations (pair*, listPairedStations, removePairedStation,
-	// setupHost, stopHost, autoRun, comeHome, lift, unlift, windowRequest) stay desktop-only.
+	// Remote-safe Federation read, station link/unlink, and hosted-agent controls so a hosted
+	// agent works in a browser as a local or SSH agent does. Pairing, paired-station management,
+	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
+	// windowRequest) stay desktop + CLI only.
 	federation:
-		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
@@ -136,6 +137,7 @@ const EVENTS: Record<string, string> = {
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
+	// The peer mirror's pushes, station link updates, and read-only Federation status events.
 	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:

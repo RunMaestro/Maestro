@@ -11,9 +11,12 @@
  * peer refuse with `FEDERATION_NOT_RUNNING_MESSAGE`. Pushes go out on `federation:event` and
  * `federation:reset` (see `src/main/federation/index.ts`).
  *
- * Remote-safe read, station link/unlink, and hosted-agent controls are allowlisted in
- * `bridgeDenyList.ts`. Pairing, paired-station management, host lifecycle, and lift mutations
- * stay desktop-only (marked via `markDesktopOnlyChannel` and sender-verified).
+ * Web interface: remote-safe read, station link/unlink, and hosted-agent controls (`act`,
+ * `snapshot`, `transcript`, `reconnect`, `stations`, `linkStation`, `unlinkStation`,
+ * `createAgent`, `listProviders`, `listModels`, the History reads and edits, and the `event` /
+ * `reset` / `stationsChanged` pushes) are allowlisted in `bridgeDenyList.ts`. Pairing,
+ * paired-station management, host lifecycle, and lift mutations stay desktop-only (marked via
+ * `markDesktopOnlyChannel` and sender-verified).
  */
 
 import { app, ipcMain } from 'electron';

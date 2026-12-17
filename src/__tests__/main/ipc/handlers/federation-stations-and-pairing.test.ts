@@ -805,10 +805,14 @@ describe('FederationPairingSession', () => {
 			createController: () => fakeController,
 		});
 
+		// Stale discovery generation must not erase saved credentials.
+		await session.request({ key: 'ts:studio', generation: 2, name: 'Studio Mac' });
+		expect(forgetMock).not.toHaveBeenCalled();
+
 		await session.request({ key: 'ts:studio', generation: 3, name: 'Studio Mac' });
 		expect(forgetMock).toHaveBeenCalledWith('http://100.64.0.99:4123', undefined, 'federation');
 		expect(forgetMock.mock.invocationCallOrder[0]).toBeLessThan(
-			controlMock.mock.invocationCallOrder[0]
+			controlMock.mock.invocationCallOrder[1]
 		);
 
 		const saved = await session.completeConnection({
