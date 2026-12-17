@@ -1800,5 +1800,61 @@ describe('useAutoRunDocumentLoader', () => {
 			});
 			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
 		});
+
+		it('raises and clears the folder size warning when an added or removed document crosses the cap', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a']);
+			});
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+
+			// A looping run adds a working copy that takes the folder past the cap.
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a', 'runs/doc-a-loop-01'],
+				tree: [],
+				truncated: true,
+				totalFound: 1001,
+			});
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/docs',
+					filename: 'runs/doc-a-loop-01',
+					eventType: 'rename',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
+			expect(useBatchStore.getState().documentListTruncation).toEqual({
+				totalFound: 1001,
+				shown: 2,
+			});
+
+			// Removing it brings the folder back under the cap.
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/docs',
+					filename: 'runs/doc-a-loop-01',
+					eventType: 'rename',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(2);
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+		});
 	});
 });
