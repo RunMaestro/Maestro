@@ -295,6 +295,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			setShowBusyWarning(true);
 			return;
 		}
+		const expectedVersion =
+			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
 		const attempt = await runExclusiveRestartAttempt(async () => {
 			const draftResult = await saveActiveFeedbackDraftForRestart();
 			if (!draftResult.ok) {
@@ -324,7 +326,9 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				return;
 			}
 			cancelRestart();
-			const installResult = await window.maestro.updates.install();
+			const installResult = await window.maestro.updates.install(
+				expectedVersion ? { expectedVersion } : undefined
+			);
 			if (installResult && installResult.accepted === false) {
 				setDownloadError(installResult.error ?? 'Could not install update.');
 			}
@@ -341,6 +345,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
+		const expectedVersion =
+			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
 		const runningBatchRunsAtClick = new Map(
 			Object.entries(useBatchStore.getState().batchRunStates)
 				.filter(([, s]) => s.isRunning)
@@ -418,8 +424,12 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				return;
 			}
 			setShowBusyWarning(false);
+			const installOptions = {
+				...(attemptId && { attemptId }),
+				...(expectedVersion && { expectedVersion }),
+			};
 			const installResult = await window.maestro.updates.install(
-				attemptId ? { attemptId } : undefined
+				Object.keys(installOptions).length > 0 ? installOptions : undefined
 			);
 			if (installResult && installResult.accepted === false) {
 				setSavingAutoRuns(false);

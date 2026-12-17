@@ -581,6 +581,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(entries[0]?.attemptId).toEqual(expect.any(String));
 		expect(window.maestro.updates.install).toHaveBeenCalledWith({
 			attemptId: entries[0]!.attemptId,
+			expectedVersion: '1.1.0',
 		});
 	});
 
@@ -622,5 +623,123 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
 		expect(window.maestro.autorun.discardRestartResume).toHaveBeenCalledWith(entries[0]!.attemptId);
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
+
+	it('passes expectedVersion captured at click from handleInstallUpdate even if downloaded version changes during draft save', async () => {
+		let resolveDraft!: (id: string | null) => void;
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'draft' } as never,
+			saveActiveDraft: vi.fn(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveDraft = resolve;
+					})
+			),
+			saveError: null,
+		});
+
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+		statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		(window.maestro.updates.install as any).mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			error: 'Downloaded update changed before installation.',
+		});
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
+
+		// A rollback finishes downloading while the Feedback draft save is in flight.
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.0.3' } });
+			resolveDraft('d1');
+		});
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledWith({
+				expectedVersion: '1.1.0',
+			});
+		});
+		await waitFor(() => {
+			expect(
+				screen.getByText('Downloaded update changed before installation.')
+			).toBeInTheDocument();
+		});
+	});
+
+	it('passes expectedVersion captured at click from handleRestartNow and discards checkpoints if main refuses', async () => {
+		startResumableRun();
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		let resolveDraft!: (id: string | null) => void;
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'draft' } as never,
+			saveActiveDraft: vi.fn(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveDraft = resolve;
+					})
+			),
+			saveError: null,
+		});
+
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+		statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		(window.maestro.updates.install as any).mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			error: 'Downloaded update changed before installation.',
+		});
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
+
+		// A rollback finishes downloading while the Feedback draft save is in flight.
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.0.3' } });
+			resolveDraft('d1');
+		});
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			attemptId: entries[0]!.attemptId,
+			expectedVersion: '1.1.0',
+		});
+		expect(window.maestro.autorun.discardRestartResume).toHaveBeenCalledWith(entries[0]!.attemptId);
+		await waitFor(() => {
+			expect(
+				screen.getByText('Downloaded update changed before installation.')
+			).toBeInTheDocument();
+		});
 	});
 });
