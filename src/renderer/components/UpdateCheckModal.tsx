@@ -410,7 +410,9 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				return;
 			}
 			setShowBusyWarning(false);
-			const installResult = await window.maestro.updates.install();
+			const installResult = await window.maestro.updates.install(
+				attemptId ? { attemptId } : undefined
+			);
 			if (installResult && installResult.accepted === false) {
 				setSavingAutoRuns(false);
 				let message = installResult.error ?? 'Could not install update.';

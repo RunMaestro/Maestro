@@ -563,4 +563,24 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
+
+	it('passes the saved attemptId to updates.install so late failures can discard checkpoints', async () => {
+		startResumableRun();
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(entries[0]?.attemptId).toEqual(expect.any(String));
+		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			attemptId: entries[0]!.attemptId,
+		});
+	});
 });
