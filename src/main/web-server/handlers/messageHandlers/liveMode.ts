@@ -14,6 +14,7 @@
  */
 
 import { logger } from '../../../utils/logger';
+import { sendToClient } from '../../services/clientLiveness';
 import { isCloudflaredInstalled } from '../../../utils/cliDetection';
 import {
 	getLiveModeDependencies,
@@ -86,7 +87,11 @@ function answerThenSwap(
 			});
 	};
 	try {
-		client.socket.send(JSON.stringify({ ...data, timestamp: Date.now() }), () => run());
+		// Not sent (socket closed, or the client was dropped as stalled): the
+		// change still runs, as it would have after a failed send.
+		if (!sendToClient(client, JSON.stringify({ ...data, timestamp: Date.now() }), () => run())) {
+			run();
+		}
 	} catch {
 		// The socket died before the answer could go out. The caller still asked
 		// for the change, and it will see the outcome through `live status`.

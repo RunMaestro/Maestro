@@ -19,6 +19,7 @@ import { FastifyInstance } from 'fastify';
 import { logger } from '../../utils/logger';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../../shared/webLogin';
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
+import { watchClientLiveness } from '../services/clientLiveness';
 import type {
 	Theme,
 	WebClient,
@@ -175,6 +176,8 @@ export class WsRoute {
 
 			// Notify parent about connection
 			this.callbacks.onClientConnect?.(client);
+			// Any frame from it answers the server heartbeat (see clientLiveness).
+			watchClientLiveness(socket);
 			logger.info(
 				`Client connected: ${clientId} (session: ${sessionId || 'dashboard'})`,
 				LOG_CONTEXT
