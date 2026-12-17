@@ -233,6 +233,9 @@ interface PeerEntry {
 	 * timer: more History writes meanwhile join that one push.
 	 */
 	historyPushes?: Map<string, { timer: unknown }>;
+	/** Short bounded retry timer for transient initial paired-station dial failures. */
+	pairedRetryTimer?: ReturnType<typeof setTimeout>;
+	pairedRetryAttempts?: number;
 }
 
 interface PeerHistoryClient {
@@ -242,6 +245,11 @@ interface PeerHistoryClient {
 
 /** Timeout for remote `create_session` calls so desktop creation never times out at 10s. */
 const MIRROR_CREATE_AGENT_TIMEOUT_MS = 60_000;
+/** Budget for optional post-create roster hydration before falling back to the acknowledged ID. */
+const MIRROR_CREATE_AGENT_ROSTER_BUDGET_MS = 2_500;
+/** Initial delay and max attempts for transient initial paired dial retries. */
+const MIRROR_PAIRED_INITIAL_RETRY_BASE_MS = 2_000;
+const MIRROR_PAIRED_INITIAL_RETRY_MAX_ATTEMPTS = 5;
 /** Bounded concurrent paired-station dials (independent of serialized SSH queue). */
 const MAX_CONCURRENT_PAIRED_DIALS = 4;
 /** Monotonic generation counter unique per PeerMirrorService instance. */
@@ -782,9 +790,29 @@ export class PeerMirrorService {
 		const existing = entry.state.agents.find((candidate) => candidate.id === agentId);
 		if (existing) return { ok: true, agent: existing };
 
+		// Bound optional roster hydration so the acknowledged agentId is returned well before
+		// the 65s CLI deadline even when creation itself took close to 60s.
+		const rosterDeadline = Date.now() + MIRROR_CREATE_AGENT_ROSTER_BUDGET_MS;
+		const awaitWithBudget = async <T>(promise: Promise<T>): Promise<T | undefined> => {
+			const remaining = rosterDeadline - Date.now();
+			if (remaining <= 0) return undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				return await Promise.race([
+					promise.catch(() => undefined),
+					new Promise<undefined>((resolve) => {
+						timer = setTimeout(() => resolve(undefined), remaining);
+						timer.unref?.();
+					}),
+				]);
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
+			}
+		};
+
 		if (typeof client.agents.get === 'function') {
-			const fetched = await client.agents.get(agentId);
-			if (fetched.ok && fetched.value) {
+			const fetched = await awaitWithBudget(client.agents.get(agentId));
+			if (fetched?.ok && fetched.value) {
 				if (!entry.dropped && !this.stopped) {
 					this.commit(
 						entry,
@@ -796,8 +824,8 @@ export class PeerMirrorService {
 		}
 
 		if (typeof client.agents.list === 'function') {
-			const listed = await client.agents.list();
-			if (listed.ok) {
+			const listed = await awaitWithBudget(client.agents.list());
+			if (listed?.ok) {
 				const found = listed.value.find((candidate) => candidate.id === agentId);
 				if (found) {
 					if (!entry.dropped && !this.stopped) {
@@ -984,6 +1012,7 @@ export class PeerMirrorService {
 		this.transcriptDroppedAt.clear();
 		this.historyCache.clear();
 		const entries = [...this.entries.values()];
+		for (const entry of entries) this.clearPairedRetry(entry);
 		this.entries.clear();
 		this.pending.clear();
 		this.pairedPending.clear();
@@ -1151,9 +1180,33 @@ export class PeerMirrorService {
 		next?.();
 	}
 
+	private clearPairedRetry(entry: PeerEntry): void {
+		if (entry.pairedRetryTimer !== undefined) {
+			clearTimeout(entry.pairedRetryTimer);
+			entry.pairedRetryTimer = undefined;
+		}
+	}
+
+	private schedulePairedInitialRetry(entry: PeerEntry): void {
+		if (entry.dropped || this.stopped || entry.source.kind !== 'paired') return;
+		if ((this.deps.reprobeIntervalMs ?? MIRROR_REPROBE_INTERVAL_MS) <= 0) return;
+		const nextAttempt = (entry.pairedRetryAttempts ?? 0) + 1;
+		if (nextAttempt > MIRROR_PAIRED_INITIAL_RETRY_MAX_ATTEMPTS) return;
+		this.clearPairedRetry(entry);
+		entry.pairedRetryAttempts = nextAttempt;
+		const delayMs = MIRROR_PAIRED_INITIAL_RETRY_BASE_MS * 2 ** (nextAttempt - 1);
+		entry.pairedRetryTimer = setTimeout(() => {
+			entry.pairedRetryTimer = undefined;
+			if (entry.dropped || this.stopped || entry.connection) return;
+			void this.enqueuePaired(entry, () => this.connect(entry));
+		}, delayMs);
+		entry.pairedRetryTimer.unref?.();
+	}
+
 	/** Open the transport lease and attach a client. A failure is the peer's state, not a throw. */
 	private async connect(entry: PeerEntry): Promise<void> {
 		if (entry.dropped || this.stopped) return;
+		this.clearPairedRetry(entry);
 		this.commit(entry, setPeerConnection(entry.state, 'connecting'));
 		const unsubscribes: Array<() => void> = [];
 		let connectingLease: PeerTransportLease | undefined;
@@ -1195,6 +1248,9 @@ export class PeerMirrorService {
 			if (entry.source.kind === 'paired') {
 				const formatted = formatPairedConnectError(entry.source.station, entry.state.peerId, error);
 				this.commit(entry, setPeerConnection(entry.state, formatted.code, formatted.message));
+				if (formatted.code !== 'pairing-revoked') {
+					this.schedulePairedInitialRetry(entry);
+				}
 				return;
 			}
 			if (error instanceof PeerConnectError) {
@@ -1213,6 +1269,7 @@ export class PeerMirrorService {
 			return;
 		}
 		entry.connection = opened;
+		entry.pairedRetryAttempts = 0;
 		entry.unsubscribes = unsubscribes;
 		this.applyRedialPace(entry);
 		// The client reports `host.connected` from inside `connect()`; make sure the state says so.
@@ -1542,6 +1599,7 @@ export class PeerMirrorService {
 	private drop(remoteId: string): void {
 		const entry = this.entries.get(remoteId);
 		if (!entry) return;
+		this.clearPairedRetry(entry);
 		this.entries.delete(remoteId);
 		this.forgetTranscripts(entry);
 		this.forgetHistory(entry);

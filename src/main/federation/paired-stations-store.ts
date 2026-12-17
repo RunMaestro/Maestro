@@ -190,17 +190,31 @@ export function createPairedStationsStore(
 			if (!sanitized) {
 				throw new Error('Invalid paired station configuration.');
 			}
-			const nextStations = await store.update((current) => {
-				const index = current.stations.findIndex((item) => item.stationId === sanitized.stationId);
+			const { stations: nextStations, saved } = await store.update((current) => {
+				const byInstance = current.stations.findIndex(
+					(item) => item.instanceId === sanitized.instanceId
+				);
+				const index =
+					byInstance >= 0
+						? byInstance
+						: current.stations.findIndex((item) => item.stationId === sanitized.stationId);
+				const merged: PairedStationConfig =
+					index >= 0
+						? {
+								...sanitized,
+								stationId: current.stations[index].stationId,
+								createdAt: current.stations[index].createdAt,
+							}
+						: sanitized;
 				const stations =
 					index >= 0
-						? [...current.stations.slice(0, index), sanitized, ...current.stations.slice(index + 1)]
-						: [...current.stations, sanitized];
-				return { store: { version: 1, stations }, result: stations };
+						? [...current.stations.slice(0, index), merged, ...current.stations.slice(index + 1)]
+						: [...current.stations, merged];
+				return { store: { version: 1, stations }, result: { stations, saved: merged } };
 			});
 			cache = nextStations;
 			notify();
-			return cloneStation(sanitized);
+			return cloneStation(saved);
 		},
 
 		async remove(stationId: string): Promise<boolean> {

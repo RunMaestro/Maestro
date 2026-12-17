@@ -364,12 +364,27 @@ describe('Federation stations, agent creation, and pairing IPC handlers', () => 
 			);
 		});
 
-		it('unlinks a lingering station record when retrying removePairedStation after partial removal', async () => {
+		it('unlinks a lingering paired station record on retry and ignores non-paired SSH IDs', async () => {
 			await stationsStore.link({
 				remoteId: 'paired:stale-1',
 				name: 'Stale Mac',
 			});
+			await stationsStore.link({
+				remoteId: 'ssh-remote-1',
+				name: 'SSH Host',
+			});
 			safeSend.mockClear();
+
+			// Non-paired SSH IDs must be rejected without touching their station link.
+			const removedSsh = await ipc.invokeWithEvent(
+				'federation:removePairedStation',
+				DESKTOP_EVENT,
+				'ssh-remote-1'
+			);
+			expect(removedSsh).toBe(false);
+			expect(
+				(await stationsStore.list()).find((item) => item.remoteId === 'ssh-remote-1')?.linked
+			).toBe(true);
 
 			// Paired config is already absent from pairedStationsStore, but station link still exists.
 			const removed = await ipc.invokeWithEvent(
@@ -377,7 +392,7 @@ describe('Federation stations, agent creation, and pairing IPC handlers', () => 
 				DESKTOP_EVENT,
 				'paired:stale-1'
 			);
-			expect(removed).toBe(false);
+			expect(removed).toBe(true);
 			const links = await stationsStore.list();
 			expect(links.find((item) => item.remoteId === 'paired:stale-1')).toMatchObject({
 				linked: false,
@@ -810,5 +825,24 @@ describe('FederationPairingSession', () => {
 		});
 		expect(saved.stationId).toBe('paired:revoked-1');
 		expect(reconcilePeerMirror).toHaveBeenCalledWith('paired:revoked-1');
+	});
+
+	it('maps raw protocol paired phase to finishing even before pendingCompletion is installed', () => {
+		const pairedState: DiscoveryPairingState = {
+			...EMPTY_PAIRING_STATE,
+			pairing: { phase: 'paired' },
+		};
+		const fakeController: PairingControllerLike = {
+			snapshot: vi.fn(() => pairedState),
+			control: vi.fn(async () => undefined),
+			close: vi.fn(),
+		};
+		const session = new FederationPairingSession({
+			pairedStationsStore,
+			stationsStore,
+			credentials,
+			createController: () => fakeController,
+		});
+		expect(session.status().pairing.phase).toBe('finishing');
 	});
 });

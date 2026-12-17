@@ -198,7 +198,7 @@ describe('resolveAutoRunDispatchTarget', () => {
 			expect(captureException).toHaveBeenCalled();
 		});
 
-		it('refuses a paired Zero-SSH station session before touching worktree dispatch', async () => {
+		it('allows ordinary paired Auto Run without worktreeTarget and refuses worktree dispatch on paired sessions', async () => {
 			const pairedParent = parent({
 				liftedTo: {
 					peer: 'studio',
@@ -206,6 +206,12 @@ describe('resolveAutoRunDispatchTarget', () => {
 					stationRemoteId: 'paired:studio',
 					at: 1,
 				},
+			});
+
+			// Non-worktree Auto Run must still reach startHostedAutoRun via launchingSession.id.
+			expect(await resolveAutoRunDispatchTarget(pairedParent, runConfig())).toEqual({
+				ok: true,
+				sessionId: 'parent',
 			});
 
 			const result = await resolveAutoRunDispatchTarget(

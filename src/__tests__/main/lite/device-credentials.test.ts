@@ -110,7 +110,13 @@ describe('OS-protected paired device persistence', () => {
 		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBe(first);
 		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBe(second);
 
-		// Forgetting the federation credential preserves the lite credential.
+		// Omitted purpose in forget() defaults to 'lite' and preserves the federation credential.
+		await restarted.forget(origin);
+		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBeUndefined();
+		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBe(second);
+
+		// Re-save lite, then forget federation explicitly -> preserves lite credential.
+		await restarted.save('aster-id', origin, first, undefined, 'lite');
 		await restarted.forget(origin, undefined, 'federation');
 		expect(await restarted.get('aster-id', origin, undefined, 'federation')).toBeUndefined();
 		expect(await restarted.get('aster-id', origin, undefined, 'lite')).toBe(first);

@@ -255,7 +255,23 @@ export function followFederationStationLinks(): () => void {
 	}
 
 	const onStorage = (event: StorageEvent) => {
-		if (event.key === null || event.key.startsWith(COLLAPSED_KEY_PREFIX)) {
+		if (event.key === null) {
+			if (!api?.stations) {
+				useFederationStationStore.setState({ links: readLegacyStationLinks() });
+				return;
+			}
+			const current = useFederationStationStore.getState().links;
+			if (current.length > 0) {
+				useFederationStationStore.setState({
+					links: current.map((link) => ({
+						...link,
+						collapsed: readCollapsedPreference(link.remoteId),
+					})),
+				});
+			}
+			return;
+		}
+		if (event.key.startsWith(COLLAPSED_KEY_PREFIX)) {
 			const current = useFederationStationStore.getState().links;
 			if (current.length > 0) {
 				useFederationStationStore.setState({
@@ -598,6 +614,8 @@ function reconcileStationMembers(): void {
 	for (const { remoteId, linked } of links) {
 		const rows = stationRows.get(remoteId) ?? [];
 		if (!linked) {
+			// Do not delete station agent rows or change selection until main confirms the unlink.
+			if (pendingStationMutations.get(remoteId)?.linked === false) continue;
 			remove.push(...rows);
 			continue;
 		}

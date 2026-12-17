@@ -111,16 +111,20 @@ export async function removePairedStation(
 	if (!id) {
 		throw new Error('Missing station id');
 	}
-	const pairedStore =
-		deps.pairedStationsStore ?? (await import('./paired-stations-store')).getPairedStationsStore();
+	const { getPairedStationsStore, isPairedStationId } = await import('./paired-stations-store');
+	if (!isPairedStationId(id)) {
+		return false;
+	}
+	const pairedStore = deps.pairedStationsStore ?? getPairedStationsStore();
 	const existing = pairedStore.get(id);
 	const removed = await pairedStore.remove(id);
-	// Always reconcile the Left Bar station link even if the paired record was already
-	// deleted in a prior partial failure so retries never leave an orphaned station link.
+	// Always reconcile the Left Bar station link for paired IDs even if the paired record was
+	// already deleted in a prior partial failure so retries never leave an orphaned station link.
 	const stationsStore =
 		deps.stationsStore ?? (await import('./stations-store')).getFederationStationsStore();
 	const currentLinks = await stationsStore.list();
-	if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
+	const wasLinked = currentLinks.some((item) => item.remoteId === id && item.linked);
+	if (wasLinked) {
 		await stationsStore.unlink(id);
 		const updatedLinks = await stationsStore.list();
 		if (deps.safeSend) {
@@ -142,5 +146,5 @@ export async function removePairedStation(
 				.catch(() => undefined);
 		}
 	}
-	return removed;
+	return removed || wasLinked;
 }

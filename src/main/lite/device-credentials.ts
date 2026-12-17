@@ -191,10 +191,10 @@ export class DeviceCredentials {
 	): Promise<void> {
 		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
-			const filterPurpose = purpose ? normalizePurpose(purpose) : undefined;
+			const filterPurpose = normalizePurpose(purpose);
 			for (const [key, row] of this.rows) {
 				if (row.origin !== connectionOrigin(origin)) continue;
-				if (filterPurpose && normalizePurpose(row.purpose) !== filterPurpose) continue;
+				if (normalizePurpose(row.purpose) !== filterPurpose) continue;
 				if (
 					expectedCredential &&
 					seal.decryptJson<SavedDevice>(row.encrypted).credential !== expectedCredential

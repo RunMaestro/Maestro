@@ -60,6 +60,9 @@ export async function resolveAutoRunDispatchTarget(
 	launchingSession: Session,
 	config: BatchRunConfig
 ): Promise<AutoRunDispatchTarget> {
+	const target = config.worktreeTarget;
+	if (!target) return { ok: true, sessionId: launchingSession.id };
+
 	if (isPairedStationSession(launchingSession)) {
 		notifyToast({
 			color: 'orange',
@@ -74,8 +77,6 @@ export async function resolveAutoRunDispatchTarget(
 			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 		};
 	}
-	const target = config.worktreeTarget;
-	if (!target) return { ok: true, sessionId: launchingSession.id };
 
 	if (target.mode === 'existing-open') {
 		const targetSession = target.sessionId

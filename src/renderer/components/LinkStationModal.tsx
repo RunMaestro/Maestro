@@ -160,6 +160,13 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	const completedPairRef = useRef(false);
 	const ownedAttemptRef = useRef(false);
 	const pairingPhaseRef = useRef<string>('idle');
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	const linkedIds = new Set(links.filter((link) => link.linked).map((link) => link.remoteId));
 	const reachable = hosting
@@ -252,7 +259,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 			ownedAttemptRef.current = false;
 			return;
 		}
-		if (pairingPhase !== 'connected' && pairingPhase !== 'paired') return;
+		if (pairingPhase !== 'connected') return;
 		if (completedPairRef.current) return;
 		completedPairRef.current = true;
 		ownedAttemptRef.current = false;
@@ -297,12 +304,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 		setRemovingStationId(station.stationId);
 		try {
 			const removed = await api.removePairedStation(station.stationId);
-			if (removed) {
-				if (linkedIds.has(station.stationId)) {
-					await unlinkFederationStationAsync(station.stationId);
-				}
-				await loadPairedStations();
-			} else {
+			if (!removed) {
 				notifyToast({
 					color: 'red',
 					title: 'Could not remove paired station',
@@ -316,7 +318,10 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 				message: error instanceof Error ? error.message : 'Please try again.',
 			});
 		} finally {
-			setRemovingStationId(null);
+			await loadPairedStations();
+			if (mountedRef.current) {
+				setRemovingStationId(null);
+			}
 		}
 	};
 
@@ -946,8 +951,9 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							setLinkingStation(true);
 							void linkFederationStationAsync(remoteId)
 								.then((saved) => {
-									if (saved) close();
-									else {
+									if (saved) {
+										if (mountedRef.current) close();
+									} else {
 										notifyToast({
 											color: 'red',
 											title: 'Could not link the station',
@@ -956,7 +962,9 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 									}
 								})
 								.finally(() => {
-									setLinkingStation(false);
+									if (mountedRef.current) {
+										setLinkingStation(false);
+									}
 								});
 						}}
 					/>

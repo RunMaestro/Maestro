@@ -144,6 +144,7 @@ export class FederationPairingSession {
 	private readonly now: () => number;
 	private pendingCompletion: Promise<void> | null = null;
 	private completionError: string | undefined;
+	private attemptId = 0;
 
 	constructor(deps: FederationPairingSessionDeps) {
 		this.deps = deps;
@@ -198,14 +199,15 @@ export class FederationPairingSession {
 			throw new Error(SELF_PAIR_ERROR);
 		}
 		this.completionError = undefined;
+		const attempt = this.attemptId;
 		const task = this.completeConnection(connection).then(
 			() => {
-				if (this.pendingCompletion !== task) return;
+				if (this.pendingCompletion !== task || this.attemptId !== attempt) return;
 				this.pendingCompletion = null;
 				this.emitState();
 			},
 			(error) => {
-				if (this.pendingCompletion !== task) return;
+				if (this.pendingCompletion !== task || this.attemptId !== attempt) return;
 				this.pendingCompletion = null;
 				this.completionError = error instanceof Error ? error.message : String(error);
 				this.emitState();
@@ -239,6 +241,7 @@ export class FederationPairingSession {
 				? connection.peerId?.trim() || existing?.transport.tailscaleNodeId
 				: undefined;
 
+		const isNewStation = !existing;
 		const station: PairedStationConfig = {
 			stationId,
 			displayName,
@@ -248,15 +251,30 @@ export class FederationPairingSession {
 				origin,
 				...(tailscaleNodeId ? { tailscaleNodeId } : {}),
 			},
-			enabled: true,
+			// Stage brand-new stations disabled until their Left Bar link is persisted so the
+			// mirror does not start connecting if link() fails.
+			enabled: isNewStation ? false : existing.enabled,
 			createdAt: existing?.createdAt ?? this.now(),
 		};
 
-		const saved = await this.deps.pairedStationsStore.upsert(station);
-		await this.deps.stationsStore.link({
-			remoteId: saved.stationId,
-			name: saved.displayName,
-		});
+		let saved = await this.deps.pairedStationsStore.upsert(station);
+		try {
+			await this.deps.stationsStore.link({
+				remoteId: saved.stationId,
+				name: saved.displayName,
+			});
+		} catch (error) {
+			if (isNewStation) {
+				await this.deps.pairedStationsStore.remove(saved.stationId).catch(() => undefined);
+			}
+			throw error;
+		}
+		if (!saved.enabled) {
+			saved = (await this.deps.pairedStationsStore.setEnabled(saved.stationId, true)) ?? {
+				...saved,
+				enabled: true,
+			};
+		}
 		const links = await this.deps.stationsStore.list();
 		this.deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
 		if (this.deps.reconcilePeerMirror) {
@@ -277,8 +295,8 @@ export class FederationPairingSession {
 			};
 		}
 		if (
-			this.pendingCompletion &&
-			(base.pairing.phase === 'connected' || base.pairing.phase === 'paired')
+			base.pairing.phase === 'paired' ||
+			(this.pendingCompletion && base.pairing.phase === 'connected')
 		) {
 			return {
 				discovery: base.discovery,
@@ -291,7 +309,7 @@ export class FederationPairingSession {
 	async start(config: FederationPairStartConfig = {}): Promise<DiscoveryPairingState> {
 		this.completionError = undefined;
 		const currentPhase = this.controller.snapshot().pairing.phase;
-		if (currentPhase === 'connected' || currentPhase === 'paired') {
+		if (!this.pendingCompletion && currentPhase === 'connected') {
 			await this.controller.control('pair-cancel', undefined);
 		}
 		await this.controller.control('discovery-start', {
@@ -313,6 +331,8 @@ export class FederationPairingSession {
 	}
 
 	async request(payload: FederationPairRequestPayload): Promise<DiscoveryPairingState> {
+		this.attemptId++;
+		this.pendingCompletion = null;
 		this.completionError = undefined;
 		if (!payload.silent) {
 			const candidate = this.controller
@@ -343,6 +363,8 @@ export class FederationPairingSession {
 	}
 
 	async cancel(): Promise<DiscoveryPairingState> {
+		this.attemptId++;
+		this.pendingCompletion = null;
 		this.completionError = undefined;
 		await this.controller.control('pair-cancel', undefined);
 		return this.status();

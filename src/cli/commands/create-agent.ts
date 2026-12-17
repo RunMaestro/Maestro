@@ -212,6 +212,12 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				options.json
 			);
 		}
+		if (options.focus) {
+			return failCommand(
+				'--station does not support --focus (station agents are created in the background)',
+				options.json
+			);
+		}
 		const stationCwd = options.cwd.trim();
 		if (!stationCwd) {
 			return failCommand('--cwd is required', options.json);
