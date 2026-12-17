@@ -1728,5 +1728,29 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
 			vi.useRealTimers();
 		});
+
+		it('isolates restart-prep save signals to the owning sender', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			// Queue a user quit during the save.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Sender 2 cannot advance or cancel sender 1's restart-prep save.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 2 } });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Sender 1 can advance and cancel its own restart-prep save, replaying the queued quit.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
+		});
 	});
 });

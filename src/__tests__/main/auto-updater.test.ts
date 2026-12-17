@@ -782,7 +782,10 @@ describe('main/auto-updater', () => {
 					await import('../../main/auto-updater');
 				initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
 
-				await downloadRelease('v1.2.0').catch(() => undefined);
+				await expect(downloadRelease('v1.2.0')).resolves.toEqual({
+					success: false,
+					error: 'electron-updater failed to load',
+				});
 
 				__setAutoUpdaterForTesting(
 					mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
