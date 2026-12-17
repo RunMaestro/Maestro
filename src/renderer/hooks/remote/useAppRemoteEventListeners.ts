@@ -941,6 +941,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(`Session ${sessionId} not found`);
 					return;
 				}
+				if (isPairedStationSession(session)) {
+					reply.fail(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+					return;
+				}
 
 				let folderRelativeDocuments: Array<{ filename: string; resetOnCompletion?: boolean }> = [];
 				if (config.saveAsPlaybook || config.launch) {

@@ -272,7 +272,11 @@ describe('federation_command paired-station, pairing, and remote agent actions',
 		const links = await stationsStore.list();
 		expect(links.find((l) => l.remoteId === 'paired:station-1')).toMatchObject({ linked: false });
 		expect(safeSend).toHaveBeenCalledWith(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
-		expect(credentials.forget).toHaveBeenCalledWith('http://100.64.0.10:4123');
+		expect(credentials.forget).toHaveBeenCalledWith(
+			'http://100.64.0.10:4123',
+			undefined,
+			'federation'
+		);
 	});
 
 	it('drives the shared FederationPairingSession singleton across all pair-* actions', async () => {

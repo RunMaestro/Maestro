@@ -24,8 +24,14 @@ import { spawnWorktreeAgentAndDispatch } from '../../../renderer/utils/worktreeS
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { captureException } from '../../../renderer/utils/sentry';
 
-const parent = () =>
-	createMockSession({ id: 'parent', name: 'Parent', cwd: '/repo', state: 'idle' }) as Session;
+const parent = (over: Partial<Session> = {}) =>
+	createMockSession({
+		id: 'parent',
+		name: 'Parent',
+		cwd: '/repo',
+		state: 'idle',
+		...over,
+	}) as Session;
 
 const child = (over: Partial<Session> = {}) =>
 	createMockSession({
@@ -190,6 +196,32 @@ describe('resolveAutoRunDispatchTarget', () => {
 				expect.objectContaining({ title: 'Worktree Error', message: 'git exploded' })
 			);
 			expect(captureException).toHaveBeenCalled();
+		});
+
+		it('refuses a paired Zero-SSH station session before touching worktree dispatch', async () => {
+			const pairedParent = parent({
+				liftedTo: {
+					peer: 'studio',
+					agentId: 'remote-a1',
+					stationRemoteId: 'paired:studio',
+					at: 1,
+				},
+			});
+
+			const result = await resolveAutoRunDispatchTarget(
+				pairedParent,
+				runConfig({ worktreeTarget: target })
+			);
+
+			expect(result).toEqual({
+				ok: false,
+				reason: 'spawn-failed',
+				message: expect.stringContaining('unavailable for paired Zero-SSH'),
+			});
+			expect(spawnWorktreeAgentAndDispatch).not.toHaveBeenCalled();
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Unavailable for paired station' })
+			);
 		});
 	});
 });

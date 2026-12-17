@@ -859,4 +859,23 @@ describe('create-agent --control-mode', () => {
 		expect(sentPayload.harnessControlMode).toBe('native');
 		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
 	});
+
+	it.each([
+		['--cyber-access-program', { cyberAccessProgram: 'yes' }],
+		['--codex-transport', { codexTransport: 'websocket' }],
+		['--provider-path', { providerPath: '/custom/bin/codex' }],
+	])('refuses %s when creating an agent on a --station', async (flag, extra) => {
+		await createAgent('Station Agent', {
+			cwd: '/srv/project',
+			type: 'codex',
+			station: 'paired:office-mac',
+			json: true,
+			...extra,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(lastJson().success).toBe(false);
+		expect(lastJson().error).toContain(flag);
+	});
 });

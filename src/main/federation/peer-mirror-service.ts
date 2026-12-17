@@ -261,7 +261,7 @@ export class PeerMirrorService {
 	/** Per-station task chains for paired stations (never blocking SSH dials). */
 	private readonly pairedChains = new Map<string, Promise<void>>();
 	/** Queued (not yet started) paired station tasks by station id. */
-	private readonly pairedPending = new Map<string, Promise<void>>();
+	private readonly pairedPending = new Map<PeerEntry, Promise<void>>();
 	private activePairedDials = 0;
 	private readonly pairedDialWaiters: Array<() => void> = [];
 	private readonly turnBuffer = new Map<
@@ -440,7 +440,7 @@ export class PeerMirrorService {
 			};
 			this.entries.set(station.stationId, created);
 			this.emit(created, { type: 'peer.state', peer: summarizePeer(created.state) });
-			void this.enqueuePaired(station.stationId, () => this.connect(created));
+			void this.enqueuePaired(created, () => this.connect(created));
 		}
 	}
 
@@ -1071,7 +1071,7 @@ export class PeerMirrorService {
 	private enqueueForEntry(entry: PeerEntry, task: () => Promise<void>): Promise<void> {
 		return entry.source.kind === 'ssh'
 			? this.enqueue(entry.id, task)
-			: this.enqueuePaired(entry.id, task);
+			: this.enqueuePaired(entry, task);
 	}
 
 	/** Run `task` for `remoteId` in the one SSH queue, unless one is already waiting for it. */
@@ -1096,15 +1096,16 @@ export class PeerMirrorService {
 	 * Run `task` for a paired station without blocking the serialized SSH queue, serialized per
 	 * `stationId` and bounded across stations by `MAX_CONCURRENT_PAIRED_DIALS`.
 	 */
-	private enqueuePaired(stationId: string, task: () => Promise<void>): Promise<void> {
-		const waiting = this.pairedPending.get(stationId);
+	private enqueuePaired(entry: PeerEntry, task: () => Promise<void>): Promise<void> {
+		const waiting = this.pairedPending.get(entry);
 		if (waiting) return waiting;
+		const stationId = entry.id;
 		const prev = this.pairedChains.get(stationId) ?? Promise.resolve();
 		const run = prev.then(async () => {
-			this.pairedPending.delete(stationId);
-			if (this.stopped) return;
+			this.pairedPending.delete(entry);
+			if (this.stopped || entry.dropped) return;
 			await this.acquirePairedDialSlot();
-			if (this.stopped) {
+			if (this.stopped || entry.dropped) {
 				this.releasePairedDialSlot();
 				return;
 			}
@@ -1116,7 +1117,7 @@ export class PeerMirrorService {
 				this.releasePairedDialSlot();
 			}
 		});
-		this.pairedPending.set(stationId, run);
+		this.pairedPending.set(entry, run);
 		this.pairedChains.set(stationId, run);
 		return run;
 	}

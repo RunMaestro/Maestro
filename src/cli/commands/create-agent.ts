@@ -206,6 +206,12 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				options.json
 			);
 		}
+		if (options.cyberAccessProgram || options.codexTransport || options.providerPath) {
+			return failCommand(
+				'--station does not support --cyber-access-program, --codex-transport, or --provider-path',
+				options.json
+			);
+		}
 		const stationCwd = options.cwd.trim();
 		if (!stationCwd) {
 			return failCommand('--cwd is required', options.json);

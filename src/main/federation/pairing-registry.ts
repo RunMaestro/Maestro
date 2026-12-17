@@ -115,29 +115,31 @@ export async function removePairedStation(
 		deps.pairedStationsStore ?? (await import('./paired-stations-store')).getPairedStationsStore();
 	const existing = pairedStore.get(id);
 	const removed = await pairedStore.remove(id);
-	if (removed) {
-		const stationsStore =
-			deps.stationsStore ?? (await import('./stations-store')).getFederationStationsStore();
-		const currentLinks = await stationsStore.list();
-		if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
-			await stationsStore.unlink(id);
-			const updatedLinks = await stationsStore.list();
-			if (deps.safeSend) {
-				deps.safeSend(FEDERATION_STATIONS_CHANGED_CHANNEL, updatedLinks);
-			} else {
-				broadcastFederationStationsChanged(updatedLinks);
-			}
+	// Always reconcile the Left Bar station link even if the paired record was already
+	// deleted in a prior partial failure so retries never leave an orphaned station link.
+	const stationsStore =
+		deps.stationsStore ?? (await import('./stations-store')).getFederationStationsStore();
+	const currentLinks = await stationsStore.list();
+	if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
+		await stationsStore.unlink(id);
+		const updatedLinks = await stationsStore.list();
+		if (deps.safeSend) {
+			deps.safeSend(FEDERATION_STATIONS_CHANGED_CHANNEL, updatedLinks);
+		} else {
+			broadcastFederationStationsChanged(updatedLinks);
 		}
-		if (existing?.transport.origin) {
-			const stillUsed = pairedStore
-				.list()
-				.some((item) => item.transport.origin === existing.transport.origin);
-			if (!stillUsed) {
-				const credentials =
-					deps.deviceCredentials ??
-					(await import('./pairing-session')).getFederationDeviceCredentials();
-				await credentials.forget(existing.transport.origin).catch(() => undefined);
-			}
+	}
+	if (removed && existing?.transport.origin) {
+		const stillUsed = pairedStore
+			.list()
+			.some((item) => item.transport.origin === existing.transport.origin);
+		if (!stillUsed) {
+			const credentials =
+				deps.deviceCredentials ??
+				(await import('./pairing-session')).getFederationDeviceCredentials();
+			await credentials
+				.forget(existing.transport.origin, undefined, 'federation')
+				.catch(() => undefined);
 		}
 	}
 	return removed;

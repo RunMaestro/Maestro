@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	answerFederationStationRequest,
 	followFederationStationLinks,
 	linkFederationStation,
+	linkFederationStationAsync,
 	refreshFederationStationLinks,
 	setFederationStationCollapsed,
 	unlinkFederationStation,
+	unlinkFederationStationAsync,
 	useFederationStationStore,
 	type LinkedStationRecord,
 } from '../../../renderer/services/federationStations';
@@ -291,5 +294,47 @@ describe('federationStations main-process sync', () => {
 				collapsed: true,
 			},
 		]);
+	});
+
+	it('rolls back optimistic link/unlink on persistence failure and allows immediate retry', async () => {
+		const paired = connectedPeer('paired:office-mac', 'Office Mac', 'office-mac');
+		usePeerMirrorStore.getState().hydrate([paired]);
+
+		const stop = followFederationStationLinks();
+		await flushMicrotasks();
+
+		// 1. Link fails on first attempt -> returns false, rolls back optimistic store state.
+		linkStationMock.mockRejectedValueOnce(new Error('disk full'));
+		const failedLink = await answerFederationStationRequest({
+			action: 'link-station',
+			remoteId: 'paired:office-mac',
+		});
+		expect(failedLink.success).toBe(false);
+		expect(useFederationStationStore.getState().links).toEqual([]);
+
+		// 2. Immediate retry succeeds and persists.
+		expect(await linkFederationStationAsync('paired:office-mac')).toBe(true);
+		expect(useFederationStationStore.getState().links).toEqual([
+			expect.objectContaining({ remoteId: 'paired:office-mac', linked: true }),
+		]);
+
+		// 3. Unlink fails on first attempt -> returns false, restores linked state so retry works.
+		unlinkStationMock.mockRejectedValueOnce(new Error('disk full'));
+		const failedUnlink = await answerFederationStationRequest({
+			action: 'unlink-station',
+			remoteId: 'paired:office-mac',
+		});
+		expect(failedUnlink.success).toBe(false);
+		expect(useFederationStationStore.getState().links).toEqual([
+			expect.objectContaining({ remoteId: 'paired:office-mac', linked: true }),
+		]);
+
+		// 4. Immediate unlink retry issues a fresh write and succeeds.
+		expect(await unlinkFederationStationAsync('paired:office-mac')).toBe(true);
+		expect(useFederationStationStore.getState().links).toEqual([
+			expect.objectContaining({ remoteId: 'paired:office-mac', linked: false }),
+		]);
+
+		stop();
 	});
 });

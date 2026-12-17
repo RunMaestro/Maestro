@@ -216,7 +216,8 @@ export function acquirePairedTransportLease(
 			credential = await deps.credentials.get(
 				station.instanceId,
 				originUrl.origin,
-				station.transport.tailscaleNodeId
+				station.transport.tailscaleNodeId,
+				'federation'
 			);
 		} catch (error) {
 			if (!isCurrent()) return;

@@ -1461,7 +1461,7 @@ function SessionListInner(props: SessionListProps) {
 			collapsed = false,
 			setCollapsed?: SidebarNavigationSection['setCollapsed'],
 			parentSectionId?: string,
-			unlinkControlId?: string
+			extraControlIds?: string[]
 		) => {
 			const rows = buildSidebarRowOrder({
 				starredItems: [],
@@ -1469,11 +1469,12 @@ function SessionListInner(props: SessionListProps) {
 				drawnWorktreeChildren,
 				groupChats: [],
 			});
-			const controlIds = unlinkControlId
-				? [`sidebar-header:${id}`, unlinkControlId]
-				: setCollapsed && rows.length === 0
-					? [`sidebar-header:${id}`]
-					: undefined;
+			const controlIds =
+				extraControlIds && extraControlIds.length > 0
+					? [`sidebar-header:${id}`, ...extraControlIds]
+					: setCollapsed && rows.length === 0
+						? [`sidebar-header:${id}`]
+						: undefined;
 			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed, controlIds });
 		};
 		if (pianolaRowDrawn && pianolaSession) {
@@ -1512,13 +1513,19 @@ function SessionListInner(props: SessionListProps) {
 			);
 		}
 		for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
+			const station = stationsByGroupId.get(group.id);
 			addAgentSection(
 				`group:${group.id}`,
 				{ variant: 'group', groupId: group.id, sessions },
 				!expanded,
 				(next) => setSidebarGroupCollapsed(group.id, next),
 				nested ? `group:${group.parentGroupId}` : undefined,
-				stationsByGroupId.has(group.id) ? `sidebar-unlink:${group.id}` : undefined
+				station
+					? [
+							...(station.status === 'Connected' ? [`sidebar-new-agent:${group.id}`] : []),
+							`sidebar-unlink:${group.id}`,
+						]
+					: undefined
 			);
 		}
 		if (ungroupedLayout === 'flat') {

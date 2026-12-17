@@ -16,9 +16,9 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { isImeComposing } from '../utils/ime';
 import {
-	linkFederationStation,
+	linkFederationStationAsync,
 	refreshFederationStationLinks,
-	unlinkFederationStation,
+	unlinkFederationStationAsync,
 	useFederationStationStore,
 } from '../services/federationStations';
 import { Modal, ModalFooter } from './ui/Modal';
@@ -144,6 +144,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	const [pairedStations, setPairedStations] = useState<PairedStationConfig[]>([]);
 	const [removingStationId, setRemovingStationId] = useState<string | null>(null);
 	const [enablingHosting, setEnablingHosting] = useState(false);
+	const [linkingStation, setLinkingStation] = useState(false);
 
 	// Pairing state (desktop-only)
 	const [pairState, setPairState] = useState<DiscoveryPairingState | null>(null);
@@ -158,6 +159,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	const [refreshingDiscovery, setRefreshingDiscovery] = useState(false);
 	const completedPairRef = useRef(false);
 	const ownedAttemptRef = useRef(false);
+	const pairingPhaseRef = useRef<string>('idle');
 
 	const linkedIds = new Set(links.filter((link) => link.linked).map((link) => link.remoteId));
 	const reachable = hosting
@@ -223,13 +225,18 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	}, [webDesktop, activeTab, includeLan]);
 
 	// Cancel an unfinished pairing attempt owned by this modal if the user leaves
-	// the Pair tab or closes the modal (never canceling a completed pairing or
-	// another caller's attempt on the shared pairing session).
+	// the Pair tab or closes the modal (never canceling a completed pairing, an
+	// uncancellable finishing save, or another caller's attempt on the shared
+	// pairing session).
 	useEffect(() => {
 		if (webDesktop || activeTab !== 'pair') return;
 		const api = getPairingBridge();
 		return () => {
-			if (ownedAttemptRef.current && !completedPairRef.current) {
+			if (
+				ownedAttemptRef.current &&
+				!completedPairRef.current &&
+				pairingPhaseRef.current !== 'finishing'
+			) {
 				ownedAttemptRef.current = false;
 				void api?.pairCancel?.().catch(() => {});
 			}
@@ -238,6 +245,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 
 	// Handle completed pairing transitions.
 	const pairingPhase = pairState?.pairing?.phase ?? 'idle';
+	pairingPhaseRef.current = pairingPhase;
 	useEffect(() => {
 		if (webDesktop || activeTab !== 'pair') return;
 		if (pairingPhase === 'cancelled' || pairingPhase === 'idle') {
@@ -291,7 +299,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 			const removed = await api.removePairedStation(station.stationId);
 			if (removed) {
 				if (linkedIds.has(station.stationId)) {
-					unlinkFederationStation(station.stationId);
+					await unlinkFederationStationAsync(station.stationId);
 				}
 				await loadPairedStations();
 			} else {
@@ -377,6 +385,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	};
 
 	const handleCancelPair = async () => {
+		if (pairingPhaseRef.current === 'finishing') return;
 		const api = getPairingBridge();
 		ownedAttemptRef.current = false;
 		setPinInput('');
@@ -581,17 +590,19 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 								Pairing with {pairingHostName || 'Maestro host'}
 							</span>
 						</div>
-						<button
-							type="button"
-							onClick={() => void handleCancelPair()}
-							className="px-2.5 py-1 rounded border text-xs hover:bg-white/5 transition-colors"
-							style={{
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-						>
-							Cancel
-						</button>
+						{pairingPhase !== 'finishing' && (
+							<button
+								type="button"
+								onClick={() => void handleCancelPair()}
+								className="px-2.5 py-1 rounded border text-xs hover:bg-white/5 transition-colors"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								Cancel
+							</button>
+						)}
 					</div>
 
 					{pairingPhase === 'requesting' && (
@@ -928,17 +939,25 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 					<ModalFooter
 						theme={theme}
 						onCancel={close}
-						confirmLabel="Link Station"
-						confirmDisabled={!canLink}
+						confirmLabel={linkingStation ? 'Linking...' : 'Link Station'}
+						confirmDisabled={!canLink || linkingStation}
 						onConfirm={() => {
-							if (linkFederationStation(remoteId)) close();
-							else {
-								notifyToast({
-									color: 'red',
-									title: 'Could not link the station',
-									message: 'Check the host connection and try again.',
+							if (linkingStation) return;
+							setLinkingStation(true);
+							void linkFederationStationAsync(remoteId)
+								.then((saved) => {
+									if (saved) close();
+									else {
+										notifyToast({
+											color: 'red',
+											title: 'Could not link the station',
+											message: 'Check the host connection and try again.',
+										});
+									}
+								})
+								.finally(() => {
+									setLinkingStation(false);
 								});
-							}
 						}}
 					/>
 				) : (
@@ -1004,13 +1023,15 @@ export function requestUnlinkStation(remoteId: string, name: string): void {
 	openConfirmModal(
 		`Unlink "${name}" and remove the agent rows added by this station from your Left Bar?`,
 		() => {
-			if (!unlinkFederationStation(remoteId)) {
-				notifyToast({
-					color: 'red',
-					title: 'Could not unlink the station',
-					message: 'The desktop could not save the change.',
-				});
-			}
+			void unlinkFederationStationAsync(remoteId).then((saved) => {
+				if (!saved) {
+					notifyToast({
+						color: 'red',
+						title: 'Could not unlink the station',
+						message: 'The desktop could not save the change.',
+					});
+				}
+			});
 		}
 	);
 }

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { connectionOrigin } from './discovery/types';
 import { tailnetIPv4 } from './tailnet-origin';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
-import { DEVICE_CREDENTIAL_RE } from './pairing/protocol';
+import { DEVICE_CREDENTIAL_RE, type PairedDevicePurpose } from './pairing/protocol';
 import {
 	createPrivateJsonStore,
 	createSafeStorageSeal,
@@ -16,11 +16,21 @@ interface SavedDevice {
 	origin: string;
 	credential: string;
 	peerId?: string;
+	purpose?: PairedDevicePurpose;
+}
+interface SavedDeviceRow {
+	instanceId: string;
+	origin: string;
+	encrypted: string;
+	purpose?: PairedDevicePurpose;
 }
 const seal = createSafeStorageSeal(safeStorage);
+function normalizePurpose(purpose?: PairedDevicePurpose): PairedDevicePurpose {
+	return purpose === 'federation' ? 'federation' : 'lite';
+}
 /** Main-process only. Never send credentials to the renderer, URLs, clipboard or logs. */
 export class DeviceCredentials {
-	private rows = new Map<string, { instanceId: string; origin: string; encrypted: string }>();
+	private rows = new Map<string, SavedDeviceRow>();
 	private writes = createKeyedWriteQueue();
 	private loaded?: Promise<void>;
 	private readonly store: PrivateJsonStore;
@@ -34,9 +44,14 @@ export class DeviceCredentials {
 	assertAvailable(): void {
 		seal.assertAvailable();
 	}
-	private key(instanceId: string, origin: string): string {
+	private key(instanceId: string, origin: string, purpose: PairedDevicePurpose = 'lite'): string {
+		const normalizedPurpose = normalizePurpose(purpose);
 		return createHash('sha256')
-			.update(JSON.stringify([instanceId, origin]))
+			.update(
+				normalizedPurpose === 'lite'
+					? JSON.stringify([instanceId, origin])
+					: JSON.stringify([instanceId, origin, normalizedPurpose])
+			)
 			.digest('hex');
 	}
 	private load(): Promise<void> {
@@ -49,10 +64,7 @@ export class DeviceCredentials {
 				}
 				if (!Array.isArray(rows) || rows.length > 128)
 					throw new Error('Saved device credentials are invalid.');
-				const loadedRows = new Map<
-					string,
-					{ instanceId: string; origin: string; encrypted: string }
-				>();
+				const loadedRows = new Map<string, SavedDeviceRow>();
 				for (const row of rows) {
 					if (
 						!row ||
@@ -62,7 +74,13 @@ export class DeviceCredentials {
 						!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
 					)
 						throw new Error('Saved device credentials are invalid.');
-					loadedRows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
+					const purpose = normalizePurpose(row.purpose);
+					loadedRows.set(this.key(row.instanceId, connectionOrigin(row.origin), purpose), {
+						instanceId: row.instanceId,
+						origin: connectionOrigin(row.origin),
+						encrypted: row.encrypted,
+						...(purpose === 'federation' ? { purpose } : {}),
+					});
 				}
 				this.rows = loadedRows;
 			})().catch((error) => {
@@ -73,11 +91,17 @@ export class DeviceCredentials {
 		}
 		return this.loaded;
 	}
-	/** Decrypt only an exact host/origin match; Tailscale also requires the currently verified node identity. */
-	async get(instanceId: string, origin: string, peerId?: string): Promise<string | undefined> {
+	/** Decrypt only an exact host/origin/purpose match; Tailscale also requires the currently verified node identity. */
+	async get(
+		instanceId: string,
+		origin: string,
+		peerId?: string,
+		purpose: PairedDevicePurpose = 'lite'
+	): Promise<string | undefined> {
 		await this.load();
 		this.assertAvailable();
 		origin = connectionOrigin(origin);
+		const expectedPurpose = normalizePurpose(purpose);
 		const tailnet = origin.startsWith('http:') && tailnetIPv4(new URL(origin).hostname);
 		if (tailnet && !peerId) throw new Error('A verified Tailscale node identity is required.');
 		if (
@@ -86,12 +110,13 @@ export class DeviceCredentials {
 			throw new Error(
 				'Paired host identity changed. Verify this host before explicitly forgetting its old pairing.'
 			);
-		const row = this.rows.get(this.key(instanceId, origin));
+		const row = this.rows.get(this.key(instanceId, origin, expectedPurpose));
 		if (!row) return;
 		const value = seal.decryptJson<SavedDevice>(row.encrypted);
 		if (
 			value.instanceId !== instanceId ||
 			value.origin !== origin ||
+			normalizePurpose(value.purpose) !== expectedPurpose ||
 			(tailnet && value.peerId !== peerId) ||
 			!DEVICE_CREDENTIAL_RE.test(value.credential)
 		)
@@ -103,24 +128,33 @@ export class DeviceCredentials {
 		instanceId: string,
 		origin: string,
 		credential: string,
-		peerId?: string
+		peerId?: string,
+		purpose: PairedDevicePurpose = 'lite'
 	): Promise<void> {
 		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
 			this.assertAvailable();
 			origin = connectionOrigin(origin);
+			const normalizedPurpose = normalizePurpose(purpose);
 			if (origin.startsWith('http:') && tailnetIPv4(new URL(origin).hostname) && !peerId)
 				throw new Error('A verified Tailscale node identity is required.');
 			if (!DEVICE_CREDENTIAL_RE.test(credential) || !instanceId)
 				throw new Error('Invalid paired-device credential.');
-			const key = this.key(instanceId, origin);
+			const key = this.key(instanceId, origin, normalizedPurpose);
 			if (!this.rows.has(key) && this.rows.size >= 128)
 				throw new Error('Remove a saved pairing before adding another device.');
 			const previous = this.rows.get(key);
 			this.rows.set(key, {
 				instanceId,
 				origin,
-				encrypted: seal.encryptJson({ instanceId, origin, credential, peerId }),
+				encrypted: seal.encryptJson({
+					instanceId,
+					origin,
+					credential,
+					peerId,
+					...(normalizedPurpose === 'federation' ? { purpose: normalizedPurpose } : {}),
+				}),
+				...(normalizedPurpose === 'federation' ? { purpose: normalizedPurpose } : {}),
 			});
 			try {
 				await this.persist();
@@ -150,11 +184,17 @@ export class DeviceCredentials {
 		}
 		return results;
 	}
-	async forget(origin: string, expectedCredential?: string): Promise<void> {
+	async forget(
+		origin: string,
+		expectedCredential?: string,
+		purpose?: PairedDevicePurpose
+	): Promise<void> {
 		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
+			const filterPurpose = purpose ? normalizePurpose(purpose) : undefined;
 			for (const [key, row] of this.rows) {
 				if (row.origin !== connectionOrigin(origin)) continue;
+				if (filterPurpose && normalizePurpose(row.purpose) !== filterPurpose) continue;
 				if (
 					expectedCredential &&
 					seal.decryptJson<SavedDevice>(row.encrypted).credential !== expectedCredential

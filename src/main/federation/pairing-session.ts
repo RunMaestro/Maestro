@@ -197,15 +197,13 @@ export class FederationPairingSession {
 		this.completionError = undefined;
 		const task = this.completeConnection(connection).then(
 			() => {
-				if (this.pendingCompletion === task) {
-					this.pendingCompletion = null;
-				}
+				if (this.pendingCompletion !== task) return;
+				this.pendingCompletion = null;
 				this.emitState();
 			},
 			(error) => {
-				if (this.pendingCompletion === task) {
-					this.pendingCompletion = null;
-				}
+				if (this.pendingCompletion !== task) return;
+				this.pendingCompletion = null;
 				this.completionError = error instanceof Error ? error.message : String(error);
 				this.emitState();
 			}

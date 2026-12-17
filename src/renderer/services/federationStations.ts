@@ -314,15 +314,26 @@ export function followFederationStationLinks(): () => void {
 	};
 }
 
-/** Link an existing reachable Federation peer (SSH or paired station) by its remote ID. */
-export function linkFederationStation(remoteId: string): boolean {
-	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) return false;
+function restoreStoreLinks(version: number, previousLinks: StationLink[]): void {
+	if (version === linkMutationVersion) {
+		useFederationStationStore.setState({ links: previousLinks });
+	}
+}
+
+function startLinkFederationStation(
+	remoteId: string
+): { started: false } | { started: true; persisted: Promise<boolean> } {
+	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) {
+		return { started: false };
+	}
 	const current = getCurrentStationLinks();
-	if (current.some((link) => link.remoteId === remoteId && link.linked)) return true;
+	if (current.some((link) => link.remoteId === remoteId && link.linked)) {
+		return { started: true, persisted: Promise.resolve(true) };
+	}
 	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
 		(candidate) => candidate.remoteId === remoteId
 	);
-	if (!peer || peer.connection !== 'connected') return false;
+	if (!peer || peer.connection !== 'connected') return { started: false };
 	const collapsed = readCollapsedPreference(remoteId);
 	const nextLink: StationLink = {
 		remoteId,
@@ -332,31 +343,53 @@ export function linkFederationStation(remoteId: string): boolean {
 		collapsed,
 	};
 	const api = getStationsIpc();
-	if (!api?.linkStation && !writeLegacyStationLink(nextLink)) return false;
-	if (api?.linkStation) {
-		writeLegacyStationLink(nextLink);
+	if (!api?.linkStation) {
+		if (!writeLegacyStationLink(nextLink)) return { started: false };
+		linkMutationVersion++;
+		upsertStoreLink(nextLink);
+		return { started: true, persisted: Promise.resolve(true) };
 	}
+
+	const previousLinks = useFederationStationStore.getState().links;
 	const version = ++linkMutationVersion;
 	upsertStoreLink(nextLink);
-	if (api?.linkStation) {
-		void api
-			.linkStation({ remoteId, name: peer.name, peerId: peer.peerId })
-			.then((mainLinks) => {
-				if (
-					Array.isArray(mainLinks) &&
-					mainLinks.some((item) => item.remoteId === remoteId && item.linked)
-				) {
-					removeLegacyStationLink(remoteId, collapsed);
-					if (version === linkMutationVersion) {
-						applyMainStationLinks(mainLinks);
-					}
+
+	const persisted = api
+		.linkStation({ remoteId, name: peer.name, peerId: peer.peerId })
+		.then((mainLinks) => {
+			if (
+				Array.isArray(mainLinks) &&
+				mainLinks.some((item) => item.remoteId === remoteId && item.linked)
+			) {
+				removeLegacyStationLink(remoteId, collapsed);
+				if (version === linkMutationVersion) {
+					applyMainStationLinks(mainLinks);
 				}
-			})
-			.catch((error: unknown) => {
-				logger.warn('[Federation] Could not persist linked station to main', undefined, error);
-			});
-	}
-	return true;
+				return true;
+			}
+			restoreStoreLinks(version, previousLinks);
+			return false;
+		})
+		.catch((error: unknown) => {
+			logger.warn('[Federation] Could not persist linked station to main', undefined, error);
+			restoreStoreLinks(version, previousLinks);
+			return false;
+		});
+
+	return { started: true, persisted };
+}
+
+/** Link an existing reachable Federation peer (SSH or paired station) by its remote ID. */
+export function linkFederationStation(remoteId: string): boolean {
+	const result = startLinkFederationStation(remoteId);
+	return result.started;
+}
+
+/** Link an existing reachable Federation peer and wait for main-process persistence confirmation. */
+export async function linkFederationStationAsync(remoteId: string): Promise<boolean> {
+	const result = startLinkFederationStation(remoteId);
+	if (!result.started) return false;
+	return result.persisted;
 }
 
 export function setFederationStationCollapsed(remoteId: string, collapsed: boolean): boolean {
@@ -368,51 +401,74 @@ export function setFederationStationCollapsed(remoteId: string, collapsed: boole
 	return true;
 }
 
-/** Forget this station, even while the station is offline. */
-export function unlinkFederationStation(remoteId: string): boolean {
+function startUnlinkFederationStation(
+	remoteId: string
+): { started: false } | { started: true; persisted: Promise<boolean> } {
 	const link = getCurrentStationLinks().find((candidate) => candidate.remoteId === remoteId);
-	if (!link) return false;
-	if (!link.linked) return true;
+	if (!link) return { started: false };
+	if (!link.linked) return { started: true, persisted: Promise.resolve(true) };
 	const nextLink: StationLink = { ...link, linked: false };
 	const api = getStationsIpc();
-	if (!api?.unlinkStation && !writeLegacyStationLink(nextLink)) return false;
-	if (api?.unlinkStation) {
-		writeLegacyStationLink(nextLink);
+	if (!api?.unlinkStation) {
+		if (!writeLegacyStationLink(nextLink)) return { started: false };
+		linkMutationVersion++;
+		upsertStoreLink(nextLink);
+		return { started: true, persisted: Promise.resolve(true) };
 	}
+
+	const previousLinks = useFederationStationStore.getState().links;
 	const version = ++linkMutationVersion;
 	upsertStoreLink(nextLink);
-	if (api?.unlinkStation) {
-		void api
-			.unlinkStation(remoteId)
-			.then((mainLinks) => {
-				if (
-					Array.isArray(mainLinks) &&
-					mainLinks.some((item) => item.remoteId === remoteId && !item.linked)
-				) {
-					removeLegacyStationLink(remoteId, link.collapsed);
-					if (version === linkMutationVersion) {
-						applyMainStationLinks(mainLinks);
-					}
+
+	const persisted = api
+		.unlinkStation(remoteId)
+		.then((mainLinks) => {
+			if (
+				Array.isArray(mainLinks) &&
+				mainLinks.some((item) => item.remoteId === remoteId && !item.linked)
+			) {
+				removeLegacyStationLink(remoteId, link.collapsed);
+				if (version === linkMutationVersion) {
+					applyMainStationLinks(mainLinks);
 				}
-			})
-			.catch((error: unknown) => {
-				logger.warn('[Federation] Could not persist station unlink to main', undefined, error);
-			});
-	}
-	return true;
+				return true;
+			}
+			restoreStoreLinks(version, previousLinks);
+			return false;
+		})
+		.catch((error: unknown) => {
+			logger.warn('[Federation] Could not persist station unlink to main', undefined, error);
+			restoreStoreLinks(version, previousLinks);
+			return false;
+		});
+
+	return { started: true, persisted };
+}
+
+/** Forget this station, even while the station is offline. */
+export function unlinkFederationStation(remoteId: string): boolean {
+	const result = startUnlinkFederationStation(remoteId);
+	return result.started;
+}
+
+/** Forget this station and wait for main-process persistence confirmation. */
+export async function unlinkFederationStationAsync(remoteId: string): Promise<boolean> {
+	const result = startUnlinkFederationStation(remoteId);
+	if (!result.started) return false;
+	return result.persisted;
 }
 
 /** Answer CLI requests with the same link operations the Left Bar uses. */
-export function answerFederationStationRequest(
+export async function answerFederationStationRequest(
 	request: FederationStationRequest
-): FederationWindowReply {
+): Promise<FederationWindowReply> {
 	if (request.action !== 'stations') {
 		const { action, remoteId } = request;
 		const saved =
 			action === 'link-station'
-				? linkFederationStation(remoteId)
+				? await linkFederationStationAsync(remoteId)
 				: action === 'unlink-station'
-					? unlinkFederationStation(remoteId)
+					? await unlinkFederationStationAsync(remoteId)
 					: setFederationStationCollapsed(remoteId, action === 'collapse-station');
 		if (!saved) {
 			return {

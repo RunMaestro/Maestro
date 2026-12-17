@@ -237,6 +237,13 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 			peerId,
 			remoteId: event.type === 'peer.state' ? event.peer.remoteId : '',
 			name: event.type === 'peer.state' ? event.peer.name : peerId,
+			...(event.type === 'peer.state'
+				? {
+						transport: event.peer.transport,
+						transportKind: event.peer.transportKind,
+						temporary: event.peer.temporary,
+					}
+				: {}),
 		});
 
 	switch (event.type) {
@@ -254,6 +261,11 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 			if (summary.reportedSinceLink) next.reportedSinceLink = true;
 			else delete next.reportedSinceLink;
 			if (summary.hostKind) next.hostKind = summary.hostKind;
+			if (summary.transport) next.transport = summary.transport;
+			if (summary.transportKind) next.transportKind = summary.transportKind;
+			else delete next.transportKind;
+			if (summary.temporary !== undefined) next.temporary = summary.temporary;
+			else delete next.temporary;
 			return settlePeer(state, peerId, next);
 		}
 		case 'peer.agents': {

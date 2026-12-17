@@ -39,6 +39,7 @@ import {
 	isPairedStationId,
 	setPeerMirrorServiceForTests,
 	type FederationStationsStore,
+	type PairedStationConfig,
 	type PairedStationsStore,
 	type PeerMirrorService,
 } from '../../../../main/federation';
@@ -356,7 +357,32 @@ describe('Federation stations, agent creation, and pairing IPC handlers', () => 
 				linked: false,
 			});
 			expect(safeSend).toHaveBeenCalledWith(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
-			expect(credentials.forget).toHaveBeenCalledWith('http://100.64.0.2:4123');
+			expect(credentials.forget).toHaveBeenCalledWith(
+				'http://100.64.0.2:4123',
+				undefined,
+				'federation'
+			);
+		});
+
+		it('unlinks a lingering station record when retrying removePairedStation after partial removal', async () => {
+			await stationsStore.link({
+				remoteId: 'paired:stale-1',
+				name: 'Stale Mac',
+			});
+			safeSend.mockClear();
+
+			// Paired config is already absent from pairedStationsStore, but station link still exists.
+			const removed = await ipc.invokeWithEvent(
+				'federation:removePairedStation',
+				DESKTOP_EVENT,
+				'paired:stale-1'
+			);
+			expect(removed).toBe(false);
+			const links = await stationsStore.list();
+			expect(links.find((item) => item.remoteId === 'paired:stale-1')).toMatchObject({
+				linked: false,
+			});
+			expect(safeSend).toHaveBeenCalledWith(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
 		});
 
 		it('delegates pairing control IPCs to FederationPairingSession for desktop senders', async () => {
@@ -673,5 +699,41 @@ describe('FederationPairingSession', () => {
 			FEDERATION_PAIR_STATE_CHANNEL,
 			expect.objectContaining({ pairing: { phase: 'cancelled', error: 'disk full' } })
 		);
+
+		// 3. Superseded attempt failure must not overwrite a newer in-flight pairing attempt.
+		let rejectFirst: ((error: Error) => void) | undefined;
+		let resolveSecond: ((record: PairedStationConfig) => void) | undefined;
+		upsertSpy.mockImplementationOnce(
+			() =>
+				new Promise<PairedStationConfig>((_resolve, reject) => {
+					rejectFirst = reject;
+				})
+		);
+		upsertSpy.mockImplementationOnce(
+			() =>
+				new Promise<PairedStationConfig>((resolve) => {
+					resolveSecond = resolve;
+				})
+		);
+		capturedConnect?.(conn);
+		capturedConnect?.(conn);
+		rejectFirst?.(new Error('stale failure'));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(session.status().pairing.phase).toBe('finishing');
+		resolveSecond?.({
+			stationId: 'paired:studio-2',
+			displayName: 'Studio Mac',
+			instanceId: 'remote-studio-mac',
+			transport: {
+				kind: 'tailscale',
+				origin: 'http://100.64.0.99:4123',
+				tailscaleNodeId: 'node-studio',
+			},
+			enabled: true,
+			createdAt: 1_700_000_000_000,
+		});
+		await session.flushPending();
+		expect(session.status().pairing.phase).toBe('connected');
 	});
 });

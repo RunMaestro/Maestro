@@ -281,4 +281,51 @@ describe('LinkStationModal', () => {
 			expect(screen.getByText('Confirm access on the other computer')).toBeInTheDocument();
 		});
 	});
+
+	it('hides Cancel and skips pairCancel on unmount while pairing is finishing', async () => {
+		pairStartMock.mockResolvedValue(
+			makePairState({
+				discovery: {
+					running: true,
+					generation: 1,
+					candidates: [
+						{
+							key: 'ts:studio',
+							id: 'studio',
+							name: 'Studio Mac',
+							endpoint: 'https://studio.ts.net',
+							source: 'tailscale',
+							expiresAt: Date.now() + 60_000,
+							availability: 'ready',
+						},
+					],
+					errors: [],
+					sources: {},
+				},
+			})
+		);
+
+		const { unmount } = renderModal();
+		fireEvent.click(screen.getByRole('tab', { name: 'Pair a Maestro' }));
+		await waitFor(() => {
+			expect(screen.getByText('Studio Mac')).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Pair' }));
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+		});
+
+		act(() => {
+			for (const handler of pairStateHandlers) {
+				handler(makePairState({ pairing: { phase: 'finishing' } }));
+			}
+		});
+
+		expect(screen.getByText('Saving paired station...')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+
+		unmount();
+		expect(pairCancelMock).not.toHaveBeenCalled();
+	});
 });
