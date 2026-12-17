@@ -184,8 +184,12 @@ export interface CueBoundaryPresetConfig {
 	readonly max_global_concurrent: number;
 	readonly max_chain_depth: number;
 	readonly max_chain_runs: number;
+	/**
+	 * Runs per hour for one subscription. Balanced and Power User leave room
+	 * above a 1-minute heartbeat (60 an hour), the shortest interval a preset
+	 * allows without approval: manual runs and fan-out targets share the count.
+	 */
 	readonly max_runs_per_hour: number;
-	readonly max_global_runs_per_hour: number;
 	/**
 	 * Rolling 24h USD cap, or null for none. The cost Cue sees is an API
 	 * list-price estimate (src/shared/modelPricing.ts), which a subscription plan

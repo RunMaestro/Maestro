@@ -92,7 +92,7 @@ settings:
   max_global_concurrent: number # Default: the preset's (6 on Balanced). Runs at once across all agents (1-32)
   max_chain_depth: number # Default: 10. Chain hops from the first trigger (1-15)
   max_chain_runs: number # Default: 25. Runs per chain (1-250)
-  max_runs_per_hour: number # Default: the preset's (60 on Balanced). Runs per hour, per subscription (1-10000)
+  max_runs_per_hour: number # Default: the preset's (120 on Balanced). Runs per hour, per subscription (1-10000)
   circuit_breaker_failures: number # Default: 5. Failures in a row before a subscription pauses (1-100)
   circuit_breaker_cooldown_minutes: number # Default: 15. How long that pause lasts (1-1440)
   max_cost_usd_per_day: number # Default: the preset's (none on Balanced, $10 on Strict). Cap on estimated API cost over a rolling 24 hours, in USD
@@ -491,11 +491,11 @@ These settings limit what unattended runs can do. They are optional: a setting y
 | `max_global_concurrent`            | `6`         | 1-32                         | Runs at once across all agents                                                                                              |
 | `max_chain_depth`                  | `10`        | 1-15                         | Chain hops from the first trigger. Above 10 also needs `max_chain_runs`                                                     |
 | `max_chain_runs`                   | `25`        | 1-250                        | Runs per chain (one triggering event and every run that follows it)                                                         |
-| `max_runs_per_hour`                | `60`        | 1-10000                      | Runs per hour, per subscription                                                                                             |
+| `max_runs_per_hour`                | `120`       | 1-10000                      | Runs per hour, per subscription                                                                                             |
 | `circuit_breaker_failures`         | `5`         | 1-100                        | Failures in a row before the subscription pauses                                                                            |
 | `circuit_breaker_cooldown_minutes` | `15`        | 1-1440                       | How long a subscription stays paused after those failures                                                                   |
-| `max_cost_usd_per_day`             | `25`        | above 0                      | Spend over a rolling 24 hours, in USD                                                                                       |
-| `max_tokens_per_day`               | `2000000`   | 1000 or more                 | Tokens over a rolling 24 hours. The preset's cap counts only runs with no reported cost; a value you set counts every token |
+| `max_cost_usd_per_day`             | none        | above 0                      | Spend over a rolling 24 hours, in USD, estimated at API list price                                                          |
+| `max_tokens_per_day`               | none        | 1000 or more                 | Tokens over a rolling 24 hours. The preset's cap counts only runs with no reported cost; a value you set counts every token |
 | `susfactor_enabled`                | `true`      | `true` / `false`             | Prompt-injection screening of GitHub and webhook text                                                                       |
 | `susfactor_threshold`              | `0.95`      | above 0, at most 1           | Score that blocks an item                                                                                                   |
 | `susfactor_fail_mode`              | from preset | `closed`, `escalate`, `open` | What happens when SusFactor gives no score                                                                                  |

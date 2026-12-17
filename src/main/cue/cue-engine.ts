@@ -889,6 +889,11 @@ export class CueEngine {
 				this.runManager.clearQueue(sessionId, preserveStartup),
 			retainQueue: (sessionId, classify) => this.runManager.retainQueue(sessionId, classify),
 			clearFanInState: (sessionId) => this.fanInTracker.clearForSession(sessionId),
+			// A lift was granted for the subscription as it was. Drop it before a
+			// reloaded source can fire, so an edited subscription is matched against
+			// the waiver again instead of running once on the old lift.
+			onSessionConfigRegistered: (sessionId) =>
+				this.runtimeGuards.clearGuardLiftsForSession(sessionId),
 			selfDestruct: (projectRoot, subscriptionName) =>
 				this.selfDestructSubscription(projectRoot, subscriptionName),
 			isSelfEditSuppressed: (projectRoot, cooldownMs) =>
@@ -1967,7 +1972,10 @@ export class CueEngine {
 		const result = await this.sessionRuntimeService.refreshSession(sessionId, projectRoot, reason);
 		if (result.reloaded || result.configRemoved) {
 			// A lift was granted for the subscription as it was; an edit must be
-			// matched against the waiver again before the guard lifts.
+			// matched against the waiver again before the guard lifts. A reload
+			// already dropped them when the new config registered, before its
+			// sources started (`onSessionConfigRegistered`); a removed config
+			// registers nothing, so this call is the one that covers it.
 			this.runtimeGuards.clearGuardLiftsForSession(sessionId);
 		}
 		if (result.reloaded) {
@@ -2200,6 +2208,8 @@ export class CueEngine {
 		const gate = this.deps.escalationGate;
 		if (!gate || (hit.guardKind !== 'cost_cap' && hit.guardKind !== 'rate_limit')) return false;
 		const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+		// Read before the lookup: a reload while it runs makes its answer stale.
+		const epoch = this.runtimeGuards.guardLiftEpoch(policySessionId);
 		let waiver: { waiverId: string; expiresAt: number } | null = null;
 		try {
 			waiver = await gate.findGuardWaiver({
@@ -2217,10 +2227,12 @@ export class CueEngine {
 			return false;
 		}
 		if (!waiver) return false;
-		this.runtimeGuards.liftGuard(hit.guardKind, `${policySessionId}\u0000${hit.subscriptionName}`, {
-			...waiver,
-			pipelineName: hit.pipelineName,
-		});
+		const lifted = this.runtimeGuards.liftGuard(
+			hit.guardKind,
+			`${policySessionId}\u0000${hit.subscriptionName}`,
+			{ ...waiver, pipelineName: hit.pipelineName, epoch }
+		);
+		if (!lifted) return false;
 		this.meteredOnLog(
 			'info',
 			`[CUE] "${hit.subscriptionName}" ${hit.guardKind} lifted by waiver ${waiver.waiverId} until ${new Date(waiver.expiresAt).toISOString()}`

@@ -416,8 +416,9 @@ export interface CueRunManagerDeps {
 	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
 	/**
 	 * Fired when `drainQueue` holds a queued entry on a timed `cost_cap` or
-	 * `rate_limit` guard. The engine looks for a timed waiver that lifts the
-	 * guard and drains the queues again when it finds one. Non-blocking.
+	 * `rate_limit` guard, and when a heartbeat tick is skipped on `rate_limit`.
+	 * The engine looks for a timed waiver that lifts the guard and drains the
+	 * queues again when it finds one. Non-blocking.
 	 */
 	onQueuedGuardHold?: (hit: CueRuntimeGuardHit) => void;
 }
@@ -622,6 +623,25 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		return action === 'command' && settings?.max_concurrent_commands !== undefined
 			? 'command'
 			: 'prompt';
+	}
+
+	/**
+	 * Whether a refused event is a scheduled heartbeat tick stopped by a guard
+	 * that reopens by itself (the hourly window slides, the breaker cools down).
+	 * The next tick replaces it, so there is nothing for a person to approve:
+	 * one parked approval per tick per subscription is what buried the Safety
+	 * tab in issue #2381. A manual run is a person asking and keeps the approval
+	 * path, and so does the daily cap, which only its owner can raise.
+	 */
+	function isSkippableHeartbeatTick(
+		event: CueEvent,
+		guardKind: CueRuntimeGuardHit['guardKind']
+	): boolean {
+		return (
+			event.type === 'time.heartbeat' &&
+			event.payload?.manual !== true &&
+			(guardKind === 'rate_limit' || guardKind === 'circuit_breaker')
+		);
 	}
 
 	function laneCounter(lane: RunLane): Map<string, number> {
@@ -2199,6 +2219,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						guardHit.retryAfterMs > 0;
 					if (exemptFromQueueCap === true && hasTimedRetry) {
 						deferredGuardRetryAfterMs = guardHit.retryAfterMs;
+					} else if (hasTimedRetry && isSkippableHeartbeatTick(event, guardHit.guardKind)) {
+						// Skipped, already logged by the guard check. A waiver granted for
+						// the rate cap still lifts it for the ticks that follow.
+						if (guardHit.guardKind === 'rate_limit') {
+							deps.onQueuedGuardHold?.(
+								toGuardHit(sessionId, dispatchEntry, guardHit.guardKind, guardHit.reason)
+							);
+						}
+						return false;
 					} else {
 						return reportGuardDenial(guardHit.guardKind, guardHit.reason);
 					}

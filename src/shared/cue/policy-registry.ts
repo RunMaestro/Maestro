@@ -97,7 +97,6 @@ export const CUE_CHAIN_RUNS_BOUNDS = Object.freeze({
 export const CUE_HEARTBEAT_INTERVAL_BOUNDS = Object.freeze({
 	recommended: 5,
 	defaultValue: 5,
-	softWarnBelow: 5,
 	minAllowed: 0.25,
 	maxAllowed: 10_080,
 	unit: 'minutes' as const,
@@ -135,9 +134,8 @@ export const CUE_QUEUE_SIZE_BOUNDS = Object.freeze({
 
 /** `settings.max_chain_depth` (`cue.guard.chain-depth`). */
 export const CUE_CHAIN_DEPTH_BOUNDS = Object.freeze({
-	recommended: 4,
+	recommended: 10,
 	defaultValue: 10,
-	softWarnAbove: 4,
 	minAllowed: 1,
 	maxAllowed: 15,
 	unit: 'count' as const,
@@ -519,7 +517,7 @@ const RAW_POLICY_RULES = [
 		requireReason: false,
 		allowRemoteGrant: false,
 		bounds: {
-			defaultValue: 60,
+			defaultValue: 120,
 			minAllowed: 1,
 			maxAllowed: 1_000,
 			unit: 'count',
@@ -544,7 +542,7 @@ const RAW_POLICY_RULES = [
 		tier: 2,
 		title: 'Broad File Watcher Glob or Reduced Self-Edit Cooldown',
 		summary:
-			'Gate overriding default file-watcher ignores (.git, node_modules, .maestro, build dirs), enabling self-retrigger, or reducing self-edit cooldown below 3000 ms.',
+			'Gate overriding default file-watcher ignores (.git, node_modules, .maestro, build dirs), enabling self-retrigger, or reducing self-edit cooldown below 2000 ms.',
 		overridable: true,
 		chokePoints: ['config-load', 'config-save', 'trigger-admit'],
 		allowedScopes: ['subscription', 'project'],
@@ -677,7 +675,6 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		max_chain_depth: 5,
 		max_chain_runs: 10,
 		max_runs_per_hour: 20,
-		max_global_runs_per_hour: 60,
 		max_cost_usd_per_day: 10,
 		max_tokens_per_day: 500_000,
 		circuit_breaker_failures: 3,
@@ -696,8 +693,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		max_global_concurrent: 6,
 		max_chain_depth: 10,
 		max_chain_runs: 25,
-		max_runs_per_hour: 60,
-		max_global_runs_per_hour: 180,
+		max_runs_per_hour: 120,
 		max_cost_usd_per_day: null,
 		max_tokens_per_day: null,
 		circuit_breaker_failures: 5,
@@ -716,8 +712,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		max_global_concurrent: 12,
 		max_chain_depth: 12,
 		max_chain_runs: 60,
-		max_runs_per_hour: 180,
-		max_global_runs_per_hour: 500,
+		max_runs_per_hour: 300,
 		max_cost_usd_per_day: null,
 		max_tokens_per_day: null,
 		circuit_breaker_failures: 10,

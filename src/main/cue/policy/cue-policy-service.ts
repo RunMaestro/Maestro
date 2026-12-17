@@ -1710,13 +1710,6 @@ export class CuePolicyService {
 						safeFix: settingsSafeFix('max_chain_depth', presetConfig.max_chain_depth),
 						remediationSummary: `Lower settings.max_chain_depth to ${presetConfig.max_chain_depth} or grant a Tier 1 waiver.`,
 					},
-					{
-						when: (v) => v > 4,
-						severity: 'warn',
-						message: (v) => `settings.max_chain_depth (${v}) exceeds soft recommendation (4).`,
-						limitValue: 4,
-						remediationSummary: 'Keep max_chain_depth <= 4 for low amplification risk.',
-					},
 				],
 			}),
 			settingsRule('max_chain_runs', {
@@ -2164,19 +2157,7 @@ export class CuePolicyService {
 							safeFix: { label: 'Set interval_minutes to 1', patch: { interval_minutes: 1 } },
 							blastRadiusSummary: (v) =>
 								`High-frequency heartbeat (${v}m) can generate rapid recurring runs.`,
-							remediationSummary:
-								'Use integer interval_minutes >= 1 (recommended >= 5) or grant a Tier 1 waiver.',
-						},
-						{
-							when: (v) => v < 5,
-							severity: 'warn',
-							message: (v) =>
-								`Subscription "${subName}" interval_minutes (${v}m) is below the 5m recommendation.`,
-							limitValue: 5,
-							safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
-							blastRadiusSummary: (v) => `Fires ${Math.round(60 / v)} times per hour.`,
-							remediationSummary:
-								'Consider interval_minutes >= 5 or waive cue.guard.heartbeat-interval.',
+							remediationSummary: 'Use integer interval_minutes >= 1 or grant a Tier 1 waiver.',
 						},
 					],
 				});
@@ -2225,10 +2206,12 @@ export class CuePolicyService {
 				],
 				['webhook_body_max_chars', sub.webhook_body_max_chars, 'webhook_body_max_chars'],
 				['cli_send_timeout_ms', sub.cli_send_timeout_ms, 'cli_send_timeout_ms'],
+				// Same precedence as the file watcher, so the value checked is the
+				// value that runs.
 				[
 					'file_debounce_ms',
-					sub.file_debounce_ms ?? sub.debounce_ms,
-					sub.file_debounce_ms !== undefined ? 'file_debounce_ms' : 'debounce_ms',
+					sub.debounce_ms ?? sub.file_debounce_ms,
+					sub.debounce_ms !== undefined ? 'debounce_ms' : 'file_debounce_ms',
 				],
 				['fan_in_timeout_minutes', sub.fan_in_timeout_minutes, 'fan_in_timeout_minutes'],
 			];
@@ -2246,17 +2229,22 @@ export class CuePolicyService {
 						patch: { [yamlKey]: bounds.defaultValue },
 					}),
 					hardBlastRadiusSummary: (v) => `${yamlKey} set to ${v} ${bounds.unit}.`,
-					softBranches: [
-						{
-							when: (v) => v > bounds.defaultValue,
-							severity: 'warn',
-							message: (v) =>
-								`Subscription "${subName}" ${yamlKey} (${v}) exceeds default (${bounds.defaultValue}).`,
-							limitValue: bounds.defaultValue,
-							blastRadiusSummary: (v) => `${yamlKey} raised to ${v} ${bounds.unit}.`,
-							remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
-						},
-					],
+					// A longer debounce fires less often, so only its hard range is
+					// checked. Every other field here grows a run when it is raised.
+					softBranches:
+						field === 'file_debounce_ms'
+							? []
+							: [
+									{
+										when: (v) => v > bounds.defaultValue,
+										severity: 'warn',
+										message: (v) =>
+											`Subscription "${subName}" ${yamlKey} (${v}) exceeds default (${bounds.defaultValue}).`,
+										limitValue: bounds.defaultValue,
+										blastRadiusSummary: (v) => `${yamlKey} raised to ${v} ${bounds.unit}.`,
+										remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
+									},
+								],
 				});
 			}
 

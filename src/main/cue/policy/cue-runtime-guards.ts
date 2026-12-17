@@ -16,7 +16,7 @@ const MAX_CHAIN_COUNTERS = 10_000;
 const MAX_RATE_LIMIT_BONUS_KEYS = 10_000;
 
 export const DEFAULT_MAX_CHAIN_RUNS = 25;
-export const DEFAULT_MAX_RUNS_PER_HOUR = 60;
+export const DEFAULT_MAX_RUNS_PER_HOUR = 120;
 export const DEFAULT_CIRCUIT_BREAKER_FAILURES = 5;
 export const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS =
 	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue * 60 * 1000;
@@ -191,6 +191,9 @@ export class CueRuntimeGuards {
 	private readonly dailyTokenBumps: TimedGrant[] = [];
 	/** Waiver-backed windows in which a guard does not apply to one subscription. */
 	private readonly guardLifts = new Map<string, TimedGrant[]>();
+	/** Times each policy session's lifts were cleared: see `guardLiftEpoch`. */
+	private readonly guardLiftClears = new Map<string, number>();
+	private guardLiftResets = 0;
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
 
@@ -653,11 +656,22 @@ export class CueRuntimeGuards {
 	liftGuard(
 		guardKind: CueLiftableGuardKind,
 		subKey: string,
-		lift: { expiresAt: number; waiverId: string; pipelineName?: string },
+		lift: { expiresAt: number; waiverId: string; pipelineName?: string; epoch?: string },
 		now: number = Date.now()
-	): void {
+	): boolean {
 		const waiverId = normalizeWaiverId(lift.waiverId);
-		if (!subKey || !waiverId || !Number.isFinite(lift.expiresAt) || lift.expiresAt <= now) return;
+		if (!subKey || !waiverId || !Number.isFinite(lift.expiresAt) || lift.expiresAt <= now) {
+			return false;
+		}
+		// The waiver was matched against the config as it was when the lookup
+		// began. A reload since then may have changed the subscription, so the
+		// answer no longer says anything about the one that is loaded now.
+		if (
+			lift.epoch !== undefined &&
+			lift.epoch !== this.guardLiftEpoch(subKey.split('\u0000')[0] ?? '')
+		) {
+			return false;
+		}
 		const key = guardLiftKey(guardKind, subKey, lift.pipelineName);
 		if (!this.guardLifts.has(key) && this.guardLifts.size >= MAX_RATE_LIMIT_BONUS_KEYS) {
 			for (const [k, grants] of this.guardLifts) {
@@ -668,6 +682,17 @@ export class CueRuntimeGuards {
 		const grants = this.guardLifts.get(key) ?? [];
 		addTimedGrant(grants, 1, lift.expiresAt, now, waiverId);
 		this.guardLifts.set(key, grants);
+		return true;
+	}
+
+	/**
+	 * A token that changes whenever this policy session's lifts are cleared
+	 * (config reload, removal, reset). Read it before an async waiver lookup and
+	 * hand it to `liftGuard`, which then refuses a lift the lookup matched
+	 * against a config that has since been replaced.
+	 */
+	guardLiftEpoch(sessionId: string): string {
+		return `${this.guardLiftResets}:${this.guardLiftClears.get(sessionId) ?? 0}`;
 	}
 
 	/**
@@ -679,6 +704,7 @@ export class CueRuntimeGuards {
 	 */
 	clearGuardLiftsForSession(sessionId: string): void {
 		if (!sessionId) return;
+		this.guardLiftClears.set(sessionId, (this.guardLiftClears.get(sessionId) ?? 0) + 1);
 		for (const key of this.guardLifts.keys()) {
 			if (key.split('\u0000')[1] === sessionId) this.guardLifts.delete(key);
 		}
@@ -819,6 +845,8 @@ export class CueRuntimeGuards {
 		this.dailyCostBumps.length = 0;
 		this.dailyTokenBumps.length = 0;
 		this.guardLifts.clear();
+		this.guardLiftClears.clear();
+		this.guardLiftResets++;
 		this.activeRunsByRoot.clear();
 		this.lastRunEndedByRoot.clear();
 	}
