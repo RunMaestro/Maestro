@@ -146,7 +146,7 @@ describe('linked station membership', () => {
 			const [reused] = rows();
 			expect(reused.liftedTo?.peer).toBe(original.peerId);
 			expect(await sendHostedTurn(reused, 'tab', 'hello', [])).toEqual({ status: 'started' });
-			expect(await interruptHostedTurn(reused, 'tab')).toEqual({});
+			expect(await interruptHostedTurn(reused, 'tab')).toEqual({ notStoppedTabIds: [] });
 			expect(act.mock.calls).toEqual([
 				[
 					{ remoteId: original.remoteId },
@@ -479,7 +479,7 @@ describe('linked station membership', () => {
 			expect(rows().map((row) => row.id)).toEqual([legacy.id]);
 			const [row] = rows();
 			expect(await sendHostedTurn(row, 'tab', 'hello', [])).toEqual({ status: 'started' });
-			expect(await interruptHostedTurn(row, 'tab')).toEqual({});
+			expect(await interruptHostedTurn(row, 'tab')).toEqual({ notStoppedTabIds: [] });
 			expect(act.mock.calls).toEqual([
 				[
 					{ remoteId: oldReport.remoteId },
@@ -547,27 +547,28 @@ describe('linked station membership', () => {
 		ready();
 		hydrate(peer);
 		expect(
-			answerFederationStationRequest({ action: 'link-station', remoteId: 'box' })
+			await answerFederationStationRequest({ action: 'link-station', remoteId: 'box' })
 		).toMatchObject({
 			success: false,
 		});
 		expect(
-			answerFederationStationRequest({ action: 'link-station', remoteId: peer.remoteId })
+			await answerFederationStationRequest({ action: 'link-station', remoteId: peer.remoteId })
 		).toMatchObject({ success: true, stations: [{ remoteId: peer.remoteId, peerId: 'box' }] });
 		await Promise.resolve();
 		expect(rows()).toHaveLength(1);
 
 		expect(setFederationStationCollapsed(peer.remoteId, true)).toBe(true);
-		expect(answerFederationStationRequest({ action: 'stations' }).stations).toMatchObject([
+		expect((await answerFederationStationRequest({ action: 'stations' })).stations).toMatchObject([
 			{ collapsed: true },
 		]);
 		useSettingsStore.setState({ federationHostedAgents: false });
 		usePeerMirrorStore.getState().reset();
 		expect(
-			answerFederationStationRequest({ action: 'expand-station', remoteId: peer.remoteId }).stations
+			(await answerFederationStationRequest({ action: 'expand-station', remoteId: peer.remoteId }))
+				.stations
 		).toMatchObject([{ collapsed: false, connection: 'federation-off' }]);
 		expect(
-			answerFederationStationRequest({ action: 'unlink-station', remoteId: peer.remoteId })
+			await answerFederationStationRequest({ action: 'unlink-station', remoteId: peer.remoteId })
 		).toEqual({ success: true, stations: [] });
 		await Promise.resolve();
 		expect(rows()).toEqual([]);

@@ -54,6 +54,7 @@ import {
 } from '../browserTabPersistence';
 import { getLiveDraft } from '../liveDraftStore';
 import { hostedTabHoldsLine } from '../hostedTabLine';
+import { migrationHoldsTurns } from '../../../shared/maestro-lib/translation/session';
 import { getStuckTabIds } from '../stuckTabs';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
@@ -1018,6 +1019,10 @@ export function isQueueHeldByHosting(session: Pick<Session, 'liftedTo'>): boolea
  * a turn on its way to the host, or a consult waiting for its turn to start there. The tab
  * reads the host's state, idle until the host's first frame of that turn, and the next
  * item must not overtake it (U1).
+ *
+ * A provider migration in flight (`migrationHoldsTurns()`) holds every tab here too, BEFORE the
+ * dequeue: once taken, a held item could only be refused, and the drain's look-back runs it
+ * when the migration settles.
  */
 export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
 	if (isQueueHeldByHosting(session)) return true;
@@ -1027,7 +1032,8 @@ export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 
 	const tab =
 		session.aiTabs?.find((candidate) => candidate.id === target.tabId) ??
 		session.orphanedThinkingTabs?.find((candidate) => candidate.id === target.tabId);
-	return tab?.state === 'busy';
+	if (tab?.state === 'busy') return true;
+	return migrationHoldsTurns(session.providerMigration);
 }
 
 /**

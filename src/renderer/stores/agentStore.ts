@@ -465,7 +465,22 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			session.executionQueue.some((row) => row.id === item.id && row.admissionRelease)
 		)
 			return false;
-		if (migrationHoldsTurns(session.providerMigration)) return false;
+		if (migrationHoldsTurns(session.providerMigration)) {
+			// Every drain holds such an item before it dequeues (`isQueuedItemTargetBusy`). A path
+			// that took it anyway (Force Send) puts it back as it was: it runs once the migration
+			// settles. A managed admission was never dequeued.
+			if (!managedQueue)
+				updateSessionWith(sessionId, (s) => {
+					const recovered = applyQueuedItemDispatchFailure(s, item, { collision: false });
+					return {
+						...recovered,
+						executionQueue: recovered.executionQueue.map((queued) =>
+							queued.id === item.id ? { ...queued, paused: item.paused } : queued
+						),
+					};
+				});
+			return false;
+		}
 
 		// A hosted agent's turns run on its Federation host, and main refuses a spawn here. Whatever
 		// queued this item (a snooze, a review, a web client, one left from before the move), it goes

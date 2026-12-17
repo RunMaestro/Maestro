@@ -510,4 +510,52 @@ describe('useGitStatusPolling perf optimizations', () => {
 			delete (window as any).maestro.git.statusSummaryBatch;
 		}
 	});
+
+	it('never probes hub git state or repo transitions for paired Zero-SSH station sessions', async () => {
+		mockGit.isRepo.mockResolvedValue(true);
+
+		const pairedNonGit = {
+			...makeSession('paired-non-git', '/shared/repo', false),
+			liftedTo: {
+				peer: 'peer-1',
+				agentId: 'remote-1',
+				at: 1,
+				stationRemoteId: 'paired:station-1',
+			},
+		} as Session;
+		const pairedMarkedGit = {
+			...makeSession('paired-git', '/shared/repo-2', true),
+			liftedTo: {
+				peer: 'peer-1',
+				agentId: 'remote-2',
+				at: 1,
+				stationRemoteId: 'paired:station-1',
+			},
+		} as Session;
+
+		const { result, rerender } = renderHook(
+			({ activeSessionId }) =>
+				useGitStatusPolling([pairedNonGit, pairedMarkedGit], {
+					activeSessionId,
+					pollInterval: 30_000,
+				}),
+			{ initialProps: { activeSessionId: 'paired-non-git' } }
+		);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+			await result.current.refreshGitStatus();
+		});
+
+		rerender({ activeSessionId: 'paired-git' });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+			await result.current.refreshGitStatus();
+		});
+
+		expect(mockGit.isRepo).not.toHaveBeenCalled();
+		expect(mockGit.info).not.toHaveBeenCalled();
+		expect(mockGit.status).not.toHaveBeenCalled();
+		expect(result.current.gitStatusMap.size).toBe(0);
+	});
 });

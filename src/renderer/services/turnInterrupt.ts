@@ -19,11 +19,16 @@
  */
 
 import { hostedTargetOf, interruptHostedTurn } from './hostedTurns';
-import { cutHostedTurnTabs, endHostedTurnsHere, markHostedTurnsStopped } from './hostedLinkLoss';
+import type { MirroredStopAnswer } from './peerMirror';
+import {
+	cutHostedTurnTabs,
+	endHostedTurnsHere,
+	markHostedTurnsStopped,
+	noteHostedTurnsNotOnHost,
+} from './hostedLinkLoss';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
 import { logsKeptAtTurnEnd } from '../../shared/types';
-import type { HostStopAnswer } from '../../shared/maestro-lib/client/peer-actions';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
@@ -39,6 +44,7 @@ import {
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 	runningQueuedItemIds,
+	settleTabThinkingState,
 	syncAgentStateToTabs,
 } from '../utils/tabHelpers';
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
@@ -206,7 +212,7 @@ export async function interruptTurn(
 		// A consult whose message may be a turn Stop ends goes with it, also before any await.
 		const hostStop = dropStoppedHostStartMentions(sessionId, stopHere);
 		const hostNotTold = !!peer && peer.connection !== 'connected' && stopHere.length > 0;
-		let hostAnswer: HostStopAnswer | undefined;
+		let hostAnswer: MirroredStopAnswer | undefined;
 		try {
 			if (hostNotTold) {
 				// The host cannot be told: the turn ends here, as a local Stop ends it, and says so.
@@ -218,6 +224,15 @@ export async function interruptTurn(
 		} finally {
 			// The host answered (or was not told): what it reported before then ran before the stop.
 			settleStoppedHostStartMentions(hostStop, hostAnswer);
+		}
+		// A tab the host reports busy but says has no turn to stop is a report that outlived its turn
+		// (a stored record on an older host): it ends here, or nothing would ever draw it idle.
+		const notOnHost = hostAnswer?.notStoppedTabIds.filter((id) => hostBusy.includes(id)) ?? [];
+		if (notOnHost.length > 0) {
+			noteHostedTurnsNotOnHost(sessionId, notOnHost, hostedTarget.agent);
+			updateSessionWith(sessionId, (current) =>
+				notOnHost.reduce((next, id) => settleTabThinkingState(next, id), current)
+			);
 		}
 		const consults = await cancelConsults(sessionId, scopeTabId);
 		const consultsCanceled = consults.canceled;

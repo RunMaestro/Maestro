@@ -76,6 +76,7 @@ export function BadgeProgressionBar({
 				{shownBadge && (
 					<BadgeTooltip
 						badge={shownBadge}
+						allBadges={allBadges}
 						theme={theme}
 						isUnlocked={shownBadge.level <= currentLevel}
 					/>

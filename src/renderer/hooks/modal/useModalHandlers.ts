@@ -70,7 +70,6 @@ export interface ModalHandlersReturn {
 	handleStandingOvationClose: () => void;
 
 	// Leaderboard handlers
-	handleOpenLeaderboardRegistrationFromAbout: () => void;
 	handleSaveLeaderboardRegistration: (registration: LeaderboardRegistration) => void;
 	handleLeaderboardOptOut: () => void;
 
@@ -245,12 +244,6 @@ export function useModalHandlers(
 	// ====================================================================
 	// Leaderboard Handlers
 	// ====================================================================
-
-	const handleOpenLeaderboardRegistrationFromAbout = useCallback(() => {
-		const store = useModalStore.getState();
-		store.closeModal('about');
-		store.openModal('leaderboard');
-	}, []);
 
 	const handleSaveLeaderboardRegistration = useCallback((registration: LeaderboardRegistration) => {
 		useSettingsStore.getState().setLeaderboardRegistration(registration);
@@ -852,7 +845,6 @@ export function useModalHandlers(
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleOpenLeaderboardRegistrationFromAbout,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
 		handleShowAgentErrorModal,

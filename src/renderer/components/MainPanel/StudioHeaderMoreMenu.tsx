@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { MoreHorizontal, type LucideIcon } from 'lucide-react';
 import type { Theme } from '../../types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';

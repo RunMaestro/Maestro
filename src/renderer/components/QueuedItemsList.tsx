@@ -122,7 +122,7 @@ interface QueuedItemsListProps {
 	// the images are read-only (navigable, no delete).
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
-	waitingNote?: string;
+	waitingNote?: React.ReactNode;
 	// True only where Studio renders a replacement queue surface (ExecutionQueueIndicator).
 	// Surfaces without a replacement (e.g. Group Chat) keep this false so queued cards stay visible.
 	hideInStudio?: boolean;

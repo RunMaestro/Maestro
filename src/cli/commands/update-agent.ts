@@ -829,8 +829,10 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 						console.log(
 							`Provider migration: ${report.plan.source.provider} -> ${report.plan.destination.provider}; ${report.result?.state ?? report.plan.status}; ${report.plan.verification}`
 						);
+						// A deferred plan never reads a transcript mid-turn: its counts are not known yet, not zero.
+						const unread = report.plan.status === 'deferred';
 						console.log(
-							`  ${report.plan.tabs.length} conversations; ${report.plan.counts.records} records; ${report.plan.counts.artifacts} artifacts`
+							`  ${report.plan.tabs.length} conversations; ${unread ? 'records read once the source turn finishes' : `${report.plan.counts.records} records`}; ${report.plan.counts.artifacts} artifacts`
 						);
 						for (const limitation of report.plan.limitations)
 							console.log(`  [${limitation.severity}] ${limitation.code}: ${limitation.message}`);

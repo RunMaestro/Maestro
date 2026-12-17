@@ -17,6 +17,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { captureException } from '../../utils/sentry';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
 import type { AutoRunTreeNode } from './useAutoRunHandlers';
 
@@ -89,7 +90,7 @@ export async function readTaskCountsAndContent(
 }> {
 	const counts = new Map<string, { completed: number; total: number }>();
 	const captureInList = !!captureContentFor && documents.includes(captureContentFor);
-	if (documents.length === 0) {
+	if (isPairedStationRemoteId(sshRemoteId) || documents.length === 0) {
 		return { counts, capturedContent: undefined, captureInList };
 	}
 
@@ -129,9 +130,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id);
 	const autoRunFolderPath = useSessionStore((s) => selectActiveSession(s)?.autoRunFolderPath);
 	const autoRunSelectedFile = useSessionStore((s) => selectActiveSession(s)?.autoRunSelectedFile);
+	const isPairedStation = useSessionStore((s) => isPairedStationSession(selectActiveSession(s)));
 	const autoRunSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session?.sshRemoteId || session?.sessionSshRemoteConfig?.remoteId || undefined;
+		if (!session || isPairedStationSession(session)) return undefined;
+		return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 	});
 
 	// --- Store actions (stable via getState) ---
@@ -146,6 +149,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	// Public API: load task counts for all documents (back-compat signature)
 	const loadTaskCounts = useCallback(
 		async (folderPath: string, documents: string[], sshRemoteId?: string) => {
+			if (isPairedStationRemoteId(sshRemoteId)) return new Map();
 			const { counts } = await readTaskCountsAndContent(folderPath, documents, sshRemoteId);
 			return counts;
 		},
@@ -178,7 +182,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	useEffect(() => {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
-		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs) {
+		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs || isPairedStation) {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
@@ -278,6 +282,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		autoRunFolderPath,
 		autoRunSelectedFile,
 		autoRunSshRemoteId,
+		isPairedStation,
 		shouldLoadAutoRunDocs,
 	]);
 
@@ -290,17 +295,21 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const folderPath = autoRunFolderPath;
 		const sshRemoteId = autoRunSshRemoteId;
 
-		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile)
-		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs) return;
+		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile).
+		// Paired Zero-SSH station sessions never watch the hub's local disk.
+		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs || isPairedStation) return;
 
 		let disposed = false;
 		let unsubscribe = () => {};
 		let remotePollTimeout: ReturnType<typeof setTimeout> | null = null;
 		let isRefreshing = false;
 		// Work queued behind the pass in flight: a full pass (list and re-read
-		// every document), or a re-read of only the documents whose content changed.
+		// every document), a re-list of the folder for documents that were added,
+		// removed, or are not in the list yet, or a re-read of only the documents
+		// whose content changed.
 		let fullRefreshQueued = false;
 		const changedDocsQueued = new Set<string>();
+		const renamedDocsQueued = new Set<string>();
 
 		const refreshAutoRunData = async () => {
 			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -378,6 +387,50 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 		};
 
+		// A document added to or removed from the folder changes the list, and
+		// only its own task count. A looping Auto Run adds one working copy under
+		// `runs/` per loop, and re-reading the whole folder for each one grew with
+		// the square of the loop count (#2346: 233 reads per new document). List
+		// the folder again, drop the counts of documents that left it, and read
+		// only the documents the events named.
+		const refreshDocumentList = async (touched: string[]) => {
+			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
+			if (disposed) return;
+			if (!listResult.success) return;
+
+			const files = listResult.files || [];
+			const previouslyListed = new Set(useBatchStore.getState().documentList);
+			setAutoRunDocumentList(files);
+			setAutoRunDocumentTree(listResult.tree || []);
+
+			const present = new Set(files);
+			setAutoRunDocumentTaskCounts((prev) => {
+				let next: Map<string, { completed: number; total: number }> | null = null;
+				for (const name of prev.keys()) {
+					if (present.has(name)) continue;
+					next ??= new Map(prev);
+					next.delete(name);
+				}
+				return next ?? prev;
+			});
+
+			// The open document is read even when it left the list, so its editor
+			// empties the same way a full pass would empty it.
+			const currentSelected = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
+			const toRead = new Set(
+				touched.filter((name) => present.has(name) || name === currentSelected)
+			);
+			// A document can enter the list under a path no event named: the
+			// scanner lists one path per real directory, so removing one of two
+			// symlinks to a folder surfaces its documents under the other.
+			for (const name of files) {
+				if (!previouslyListed.has(name)) toRead.add(name);
+			}
+			if (toRead.size > 0) await refreshChangedDocuments([...toRead]);
+		};
+
 		(async () => {
 			const watchResult = await window.maestro.autorun.watchFolder(folderPath, sshRemoteId);
 			if (disposed) return;
@@ -434,7 +487,9 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			// arrives as hundreds of events. Run at most one pass at a time and fold
 			// every event that lands meanwhile into a single trailing pass (#2208).
 			// A content edit to a listed document re-reads only that document; an
-			// add, a removal, or an event of unknown kind lists the folder again.
+			// add, a removal, or an edit to an unlisted document lists the folder
+			// again and reads only the documents named. Only a document that could
+			// not be read falls back to a full pass.
 			const refreshCoalesced = async () => {
 				if (isRefreshing) return;
 				isRefreshing = true;
@@ -444,14 +499,21 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				let firstError: unknown;
 				let failed = false;
 				try {
-					while ((fullRefreshQueued || changedDocsQueued.size > 0) && !disposed) {
+					while (
+						(fullRefreshQueued || changedDocsQueued.size > 0 || renamedDocsQueued.size > 0) &&
+						!disposed
+					) {
 						const full = fullRefreshQueued;
 						const changed = [...changedDocsQueued];
+						const renamed = [...renamedDocsQueued];
 						fullRefreshQueued = false;
 						changedDocsQueued.clear();
+						renamedDocsQueued.clear();
 						try {
-							// A full pass re-reads every document, the changed ones included.
-							await (full ? refreshAutoRunData() : refreshChangedDocuments(changed));
+							// A full pass re-reads every document, the named ones included.
+							if (full) await refreshAutoRunData();
+							else if (renamed.length > 0) await refreshDocumentList([...renamed, ...changed]);
+							else await refreshChangedDocuments(changed);
 						} catch (err) {
 							if (!failed) {
 								failed = true;
@@ -479,7 +541,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 					// is exactly the work the cap exists to avoid.
 					return;
 				} else {
-					fullRefreshQueued = true;
+					renamedDocsQueued.add(data.filename);
 				}
 				await refreshCoalesced().catch((error) => {
 					if (isExpectedBridgeError(error)) return;
@@ -522,6 +584,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		activeSessionId,
 		autoRunFolderPath,
 		autoRunSshRemoteId,
+		isPairedStation,
 		shouldLoadAutoRunDocs,
 		applySelectedContent,
 	]);

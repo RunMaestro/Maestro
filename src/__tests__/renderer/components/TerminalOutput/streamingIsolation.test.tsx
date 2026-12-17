@@ -46,6 +46,7 @@ import {
 	updateAiTab,
 } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useRetryStore } from '../../../../renderer/stores/retryStore';
 import { mainPanelChromeEquality } from '../../../../renderer/stores/sessionEquality';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -100,7 +101,56 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 
 	afterEach(() => {
 		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+		useRetryStore.setState({ retries: {}, outages: {} });
 	});
+
+	it.each([false, true])(
+		'opens the retrying tab from its queue wait note (closed: %s)',
+		(closed) => {
+			const active = createMockAITab({ id: 'waiting-tab' });
+			const retrying = createMockAITab({ id: 'retrying-tab', name: 'Provider recovery' });
+			const session = createMockSession({
+				id: 'retry-navigation',
+				inputMode: 'ai',
+				activeTabId: active.id,
+				aiTabs: closed ? [active] : [active, retrying],
+				orphanedThinkingTabs: closed ? [retrying] : [],
+				executionQueue: [
+					{ id: 'waiting-item', timestamp: 1, tabId: active.id, type: 'message', text: 'Continue' },
+				],
+			});
+			const key = `${session.id}:${retrying.id}`;
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			useRetryStore.setState({
+				retries: {
+					[key]: {
+						key,
+						sessionId: session.id,
+						tabId: retrying.id,
+						outageId: 'outage',
+						strategy: 'availability',
+						mode: 'resend',
+						status: 'scheduled',
+						attempt: 0,
+						startedAt: 1,
+						nextRetryAt: 30001,
+						lastMessage: 'Provider unavailable',
+					},
+				},
+			});
+			const { getByRole } = render(
+				<LayerStackProvider>
+					<TerminalOutput {...makeTerminalProps(session)} />
+				</LayerStackProvider>
+			);
+			fireEvent.click(getByRole('button', { name: 'Waiting: auto-retry on Provider recovery' }));
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.activeTabId).toBe(retrying.id);
+			expect(updated.aiTabs.some((tab) => tab.id === retrying.id)).toBe(true);
+			expect(updated.executionQueue).toEqual(session.executionQueue);
+			expect(useRetryStore.getState().retries[key].status).toBe('scheduled');
+		}
+	);
 
 	it('updates TerminalOutput on streaming chunks while a MainPanel chrome subscriber does 0 re-renders', () => {
 		const tab1 = createMockAITab({

@@ -54,6 +54,7 @@ import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
+import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
 	keepHostFileTabBaseline,
@@ -85,7 +86,7 @@ import type {
 } from '../../stores/queue-item-receipt';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
-import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
 import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
@@ -386,7 +387,7 @@ export function broadcastSessionLifecycle(
 			}
 		: undefined;
 	const sparseArgs = sparsePayload ? [sparsePayload] : undefined;
-	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const hostedHere = (session: StoredSession) => !readLiftedTo(session.liftedTo);
 	const added = fullPayload.added.filter(hostedHere);
 	const updated = fullPayload.updated?.filter(hostedHere);
 	if (added.length === projectedAdded.length && updated?.length === projectedUpdated?.length) {
@@ -1366,9 +1367,12 @@ export function registerPersistenceHandlers(
 		logger.debug(`Loaded ${sessions.length} sessions from store`, 'Sessions');
 		return sessions;
 	};
-	ipcMain.handle('sessions:getAll', async () => {
+	ipcMain.handle('sessions:getAll', async (event) => {
 		const sessions = await loadStoredSessions();
-		return sessions.map(projectDesktopSession);
+		const isFederationPeer =
+			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
+		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
+		return visible.map(projectDesktopSession);
 	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
@@ -1627,9 +1631,14 @@ export function registerPersistenceHandlers(
 		'sessions:getBootstrap',
 		async (event, options?: { includeLiveTranscripts?: boolean }) => {
 			const stored = await loadStoredSessions();
-			const visible = isCliBridgeInvokeEvent(event)
-				? stored.filter((s) => !isStationPointer(s.liftedTo))
-				: stored;
+			const isFederationPeer =
+				isBridgeInvokeEvent(event) &&
+				(event as { federationPeer?: unknown }).federationPeer === true;
+			const visible = isFederationPeer
+				? stored.filter((s) => !readLiftedTo(s.liftedTo))
+				: isCliBridgeInvokeEvent(event)
+					? stored.filter((s) => !isStationPointer(s.liftedTo))
+					: stored;
 			if (options && typeof options === 'object' && options.includeLiveTranscripts === false) {
 				return visible.map((session) => ({ id: session.id }));
 			}
@@ -1904,11 +1913,16 @@ export function registerPersistenceHandlers(
 				}
 				// Normalize after the merge, never before: a peer baseline can hold a
 				// stack in a form the stored side would not, and normalizing only one
-				// side would turn that into a conflict.
+				// side would turn that into a conflict. A tab's turn state never rests
+				// on disk: a save that skipped the renderer's persistence reset (a raw
+				// write of the live agent mid-turn) left a tab busy forever, and the
+				// tracked saves after it read that field as unchanged.
 				const sessionsToPersist = merged.map((session) =>
 					touchedIds.has(session.id)
-						? withoutFileTreeCache(
-								compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+						? withRestingAiTabs(
+								withoutFileTreeCache(
+									compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+								)
 							)
 						: session
 				);

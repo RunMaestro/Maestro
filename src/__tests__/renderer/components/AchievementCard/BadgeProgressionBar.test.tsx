@@ -1,6 +1,6 @@
 import { createRef } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { level5Stats, mockTheme } from './_fixtures';
 import { BadgeProgressionBar } from '../../../../renderer/components/AchievementCard/components/BadgeProgressionBar';
 import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
@@ -43,6 +43,10 @@ function renderBar(
 const shownLevel = () => screen.queryByTestId('badge-tooltip')?.getAttribute('data-level') ?? null;
 
 describe('BadgeProgressionBar level card', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
 	it('previews a level on hover and drops the preview on leave', () => {
 		renderBar();
 		expect(shownLevel()).toBeNull();
@@ -88,6 +92,64 @@ describe('BadgeProgressionBar level card', () => {
 		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
 		expect(portrait.style.filter).toContain('grayscale');
 		expect(within(card).getByText('Locked')).toBeInTheDocument();
+	});
+
+	it.each([0, 6, 11])(
+		'reserves every level at current level %s, exposing only the selected content',
+		(currentLevel) => {
+			renderBar(2, currentLevel, 'theatre');
+			const card = screen.getByTestId('badge-tooltip');
+			const stack = card.parentElement!;
+			expect(stack.children).toHaveLength(CONDUCTOR_BADGES.length);
+			for (const [index, candidate] of Array.from(stack.children).entries()) {
+				expect(candidate).toHaveStyle({ gridArea: '1 / 1' });
+				expect(candidate).toHaveTextContent(CONDUCTOR_BADGES[index].description);
+				expect(candidate).toHaveTextContent(CONDUCTOR_BADGES[index].flavorText);
+				if (candidate !== card) {
+					expect(candidate).toHaveAttribute('aria-hidden', 'true');
+					expect(candidate).not.toBeVisible();
+				}
+			}
+			expect(within(stack).getAllByRole('button')).toHaveLength(1);
+			const flavor = within(card).getByText(`"${CONDUCTOR_BADGES[1].flavorText}"`);
+			if (currentLevel >= 2) {
+				expect(flavor).toBeVisible();
+				expect(within(card).getByText('Unlocked')).toBeVisible();
+			} else {
+				expect(flavor).not.toBeVisible();
+				expect(within(card).getByText('Locked')).toBeVisible();
+			}
+			fireEvent.mouseEnter(screen.getByTestId('badge-segment-11'));
+			expect(screen.getByTestId('badge-tooltip').parentElement).toBe(stack);
+			expect(shownLevel()).toBe('11');
+		}
+	);
+
+	it('limits the card to available space and recalculates on resize', () => {
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+			this: HTMLElement
+		) {
+			return {
+				top: 100,
+				bottom: 110,
+				left: 0,
+				right: 460,
+				width: 460,
+				height: 10,
+				x: 0,
+				y: 100,
+				toJSON() {},
+			} as DOMRect;
+		});
+		vi.stubGlobal('innerHeight', 200);
+		vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(240);
+		renderBar(2, 6, 'theatre');
+		const stack = screen.getByTestId('badge-tooltip').parentElement!;
+		expect(stack).toHaveStyle({ maxHeight: '84px' });
+		vi.stubGlobal('innerHeight', 500);
+		fireEvent.resize(window);
+		expect(stack).toHaveStyle({ maxHeight: '374px' });
+		expect(stack).toHaveClass('top-full');
 	});
 
 	it('falls back to the silhouette when a painting fails to load', () => {

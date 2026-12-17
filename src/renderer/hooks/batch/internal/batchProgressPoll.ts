@@ -1,5 +1,9 @@
 import type { BatchRunState, Session } from '../../../types';
 import { DEFAULT_BATCH_STATE } from '../batchReducer';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+} from '../../../../shared/executionTarget';
 
 interface DocRef {
 	filename: string;
@@ -82,8 +86,14 @@ export function createProgressPoll(deps: ProgressPollDeps): ProgressPollControll
 	let otherDocsChecked = 0;
 	let baselineComputed = false;
 
+	const isPairedBlocked = (): boolean => {
+		if (isPairedStationRemoteId(sshRemoteId)) return true;
+		const currentSession = getSessions().find((s) => s.id === sessionId);
+		return isPairedStationSession(currentSession);
+	};
+
 	const computeBaseline = async () => {
-		if (baselineComputed) return;
+		if (baselineComputed || isPairedBlocked()) return;
 		baselineComputed = true;
 		for (const doc of documents) {
 			if (doc.filename === docEntry.filename) continue;
@@ -98,7 +108,7 @@ export function createProgressPoll(deps: ProgressPollDeps): ProgressPollControll
 	};
 
 	const tick = async () => {
-		if (!active || inFlight) return;
+		if (!active || inFlight || isPairedBlocked()) return;
 		const gen = generation;
 		inFlight = true;
 		try {
@@ -175,6 +185,7 @@ export function createProgressPoll(deps: ProgressPollDeps): ProgressPollControll
 	};
 
 	const start = async () => {
+		if (isPairedBlocked()) return;
 		active = true;
 		generation++;
 		// Compute the baseline counts of every other document before scheduling

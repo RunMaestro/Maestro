@@ -22,6 +22,10 @@
  * call the LIVE panel's "Use your own domain" form makes. The read never
  * carries the token. A save moves a running tunnel onto the new setting and
  * answers once that restart has finished.
+ *
+ * `stable-link-get` / `stable-link-set` read and change the fixed link through
+ * runmaestro.ai (`maestro-cli live stable-link`), the LIVE panel's Stable Link
+ * row. The answer never carries the write key.
  */
 
 import { logger } from '../../../utils/logger';
@@ -31,6 +35,7 @@ import {
 	isLiveCommandAction,
 	type LiveCommandResult,
 } from '../../../../shared/liveMode';
+import type { StableLinkAction } from '../../../../shared/stableLink';
 import { LOG_CONTEXT } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
@@ -92,6 +97,28 @@ export function handleLiveCommand(
 					namedTunnel: result.namedTunnel,
 					status: result.status,
 					...(result.tunnel ? { tunnel: result.tunnel } : {}),
+					...(result.error ? { error: result.error } : {}),
+				}),
+			(error: unknown) =>
+				reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+		);
+		return;
+	}
+
+	if (action === 'stable-link-get') {
+		reply({ success: true, stableLink: controller.getStableLink(), status });
+		return;
+	}
+
+	if (action === 'stable-link-set') {
+		// The controller validates the action and answers an unknown one with an error.
+		const change = (message as Record<string, unknown>).stableLinkAction as StableLinkAction;
+		controller.setStableLink(change).then(
+			(result) =>
+				reply({
+					success: result.success,
+					stableLink: result.stableLink,
+					status: controller.getStatus(),
 					...(result.error ? { error: result.error } : {}),
 				}),
 			(error: unknown) =>

@@ -800,7 +800,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				if (
 					useSessionStore.getState().sessions.length > 0 ||
-					(!isWebDesktop() && useSettingsStore.getState().federationHostedAgents)
+					useSettingsStore.getState().federationHostedAgents
 				) {
 					ctx.setQuickActionOpen(true, 'main');
 					trackShortcut('quickAction');
@@ -866,7 +866,6 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				trackShortcut('autoRunProgramme');
 			} else if (
 				ctx.isShortcut(e, 'linkFederationStation') &&
-				!isWebDesktop() &&
 				useSettingsStore.getState().federationHostedAgents
 			) {
 				e.preventDefault();

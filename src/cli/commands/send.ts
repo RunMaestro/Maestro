@@ -10,7 +10,12 @@ import {
 	addHistoryEntry,
 	readStoredAiTabs,
 } from '../services/storage';
-import { emitCodedError, listDesktopTabs } from '../services/session-command';
+import {
+	emitCodedError,
+	exitIfCallerRunUnavailable,
+	listDesktopTabs,
+} from '../services/session-command';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import { errorText } from '../../shared/serializeError';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';
 import { requestCliSynopsis } from '../services/synopsis';
@@ -447,8 +452,11 @@ export async function send(
 	let desktop: MaestroClient | null = new MaestroClient();
 	try {
 		await desktop.connect();
-	} catch {
+	} catch (error) {
 		desktop.disconnect();
+		if (error instanceof CallerRunUnavailableError) {
+			return exitIfCallerRunUnavailable(error, { json: true });
+		}
 		desktop = null;
 	}
 	if (
@@ -510,6 +518,9 @@ export async function send(
 						);
 					} catch (error) {
 						if (interrupt.signal.aborted) return interruptedResult();
+						if (error instanceof CallerRunUnavailableError) {
+							throw error;
+						}
 						// An older desktop echoes an unsupported verb before starting any
 						// provider run. Ordinary sends may fall back; required plugin
 						// runs must fail without starting a standalone provider.
@@ -606,6 +617,11 @@ export async function send(
 				interrupt.signal
 			);
 		}
+	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			return exitIfCallerRunUnavailable(error, { json: true });
+		}
+		throw error;
 	} finally {
 		desktop?.disconnect();
 		interrupt.dispose();

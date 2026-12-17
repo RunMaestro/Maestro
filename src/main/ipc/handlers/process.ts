@@ -52,6 +52,11 @@ import {
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
 import {
 	TRANSCRIPT_CHANGED_CHANNEL,
@@ -332,11 +337,30 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		resolveHarnessInteractionResponse(response, harnessControlOwner(event))
 	);
 
+	const isPairedStationProcess = (
+		processSessionId: string,
+		sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: string | null }
+	): boolean => {
+		if (isPairedStationRemoteId(sessionSshRemoteConfig?.remoteId)) return true;
+		const sessions = deps.sessionsStore?.get('sessions', []) ?? [];
+		return sessions.some(
+			(session) =>
+				!!session &&
+				typeof session.id === 'string' &&
+				(processSessionId === session.id || processSessionId.startsWith(`${session.id}-`)) &&
+				isPairedStationSession(session)
+		);
+	};
+
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
 		if (deps.isRestartCommitted?.()) {
 			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+		}
+		// Paired Zero-SSH Federation station sessions never spawn local or SSH processes on the hub.
+		if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+			throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
 		}
 		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
@@ -862,6 +886,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				if (deps.isRestartCommitted?.()) {
 					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
 				}
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn(
+						'Refusing terminal tab spawn for paired Zero-SSH station session',
+						LOG_CONTEXT,
+						{
+							sessionId: config.sessionId,
+						}
+					);
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -1090,6 +1124,13 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn('Refusing runCommand for paired Zero-SSH station session', LOG_CONTEXT, {
+						sessionId: config.sessionId,
+					});
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
+
 				logger.warn(
 					'process:runCommand is deprecated - use process:spawnTerminalTab for persistent PTY sessions'
 				);

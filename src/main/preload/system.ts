@@ -10,6 +10,7 @@ import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
 import type { AppDiagnostics } from '../../shared/appDiagnostics';
 import type { NamedTunnelSummary } from '../../shared/liveMode';
+import type { StableLinkAction, StableLinkSummary } from '../../shared/stableLink';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
 
 /**
@@ -95,6 +96,14 @@ export function createTunnelApi() {
 			namedTunnel: NamedTunnelSummary | null;
 			tunnel?: { success: boolean; url?: string; error?: string };
 		}> => ipcRenderer.invoke('tunnel:setNamedTunnel', input),
+		/** The stable link through runmaestro.ai (no write key), or null while it is off. */
+		getStableLink: (): Promise<StableLinkSummary | null> =>
+			ipcRenderer.invoke('tunnel:getStableLink'),
+		/** Turn the stable link on, off, or replace it with a new one. */
+		setStableLink: (
+			action: StableLinkAction
+		): Promise<{ success: boolean; error?: string; stableLink: StableLinkSummary | null }> =>
+			ipcRenderer.invoke('tunnel:setStableLink', action),
 	};
 }
 
