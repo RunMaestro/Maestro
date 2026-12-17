@@ -9,7 +9,7 @@
 export interface MemoryTarget {
 	/** The agent's project root. Claude keys its memory store by it. */
 	projectPath: string;
-	/** Provider id (`claude-code`, `codex`). */
+	/** Provider id (`claude-code`, `codex`, `hermes`). */
 	toolType: string;
 	/**
 	 * The Maestro agent id. Resolves the account dir the agent actually runs
@@ -27,6 +27,12 @@ export interface MemoryEntry {
 	modifiedAt: string; // ISO8601
 	/** The viewer may not delete this file (an index, or a file the provider regenerates). */
 	protected?: boolean;
+	/**
+	 * A file the provider reads but has not created yet (Hermes creates `USER.md`
+	 * on its first save there). Listed so it can be written; empty when read,
+	 * `size` is 0, both dates are '', and it counts toward no stats.
+	 */
+	missing?: boolean;
 }
 
 export interface MemoryStats {
@@ -52,6 +58,11 @@ export interface MemoryLayoutInfo {
 	newEntryDir: string;
 	/** Whether entries link to each other, so an unreferenced entry means something. */
 	tracksLinks: boolean;
+	/**
+	 * Whether the viewer may add a file. False when the provider reads a fixed set
+	 * of files (Hermes: `MEMORY.md` and `USER.md`), so a new one would never load.
+	 */
+	allowsNewEntries: boolean;
 }
 
 export interface MemoryListResponse {

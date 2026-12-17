@@ -435,7 +435,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		usesJsonLineOutput: false,
 		usesCombinedContextWindow: false,
 		supportsAppendSystemPrompt: false,
-		supportsProjectMemory: false,
+		supportsProjectMemory: true, // <Hermes home>/memories/ MEMORY.md + USER.md (per Hermes profile, verified on v1.0.0)
 		supportsAdditionalDirectories: false, // Unverified - no directory-grant flag confirmed for this CLI
 		tokenSpeedMeasurement: 'none', // plain-text output, no usage at all
 	},

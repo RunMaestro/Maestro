@@ -477,6 +477,109 @@ describe('memory-manager', () => {
 			expect(await findOrphanMemories(codex())).toEqual({ orphans: [], brokenLinks: [] });
 		});
 	});
+
+	describe('Hermes layout', () => {
+		const hermesHome = () => path.join(tempHome, '.hermes');
+		const hermes = () =>
+			memoryLayoutFor('hermes', { projectPath: '/ignored', accountDir: hermesHome() });
+		const memoryFile = (name: string) => path.join(hermesHome(), 'memories', name);
+		const seed = (name: string, body: string) => {
+			fs.mkdirSync(path.dirname(memoryFile(name)), { recursive: true });
+			fs.writeFileSync(memoryFile(name), body);
+		};
+
+		it('turns the Memory Viewer on for Hermes agents', () => {
+			expect(getAgentCapabilities('hermes').supportsProjectMemory).toBe(true);
+		});
+
+		it('lives under <Hermes home>/memories, shared by every project, with no new entries', () => {
+			const layout = hermes();
+			expect(layout.directoryPath).toBe(path.join(hermesHome(), 'memories'));
+			expect(layout.scope).toBe('account');
+			expect(layout.nested).toBe(false);
+			expect(layout.tracksLinks).toBe(false);
+			expect(layout.allowsNewEntries).toBe(false);
+		});
+
+		it('lists both files, showing a missing USER.md as empty', async () => {
+			seed('MEMORY.md', 'First note.\n§\nSecond note.');
+
+			const { entries, stats, layout } = await listMemoryEntries(hermes());
+			expect(entries.map((e) => e.name)).toEqual(['MEMORY.md', 'USER.md']);
+			// 27 bytes: `§` is two bytes in UTF-8.
+			expect(entries[0]).toMatchObject({ protected: true, size: 27 });
+			expect(entries[0].missing).toBeUndefined();
+			expect(entries[1]).toMatchObject({
+				name: 'USER.md',
+				missing: true,
+				protected: true,
+				size: 0,
+			});
+			// Only files on disk count toward the totals.
+			expect(stats.fileCount).toBe(1);
+			expect(layout.allowsNewEntries).toBe(false);
+		});
+
+		it('shows both files before Hermes has written any memory', async () => {
+			const result = await listMemoryEntries(hermes());
+			expect(result.exists).toBe(false);
+			expect(result.entries.map((e) => [e.name, e.missing])).toEqual([
+				['MEMORY.md', true],
+				['USER.md', true],
+			]);
+		});
+
+		it('reads a missing USER.md as empty and creates it on the first save', async () => {
+			seed('MEMORY.md', 'note');
+			expect(await readMemoryEntry(hermes(), 'USER.md')).toBe('');
+
+			await writeMemoryEntry(hermes(), 'USER.md', 'Prefers tabs.');
+			expect(fs.readFileSync(memoryFile('USER.md'), 'utf8')).toBe('Prefers tabs.');
+			const { entries } = await listMemoryEntries(hermes());
+			expect(entries.find((e) => e.name === 'USER.md')?.missing).toBeUndefined();
+		});
+
+		it('hides the lock and backup files Hermes keeps beside its memory', async () => {
+			seed('MEMORY.md', 'note');
+			seed('MEMORY.md.lock', '');
+			seed('MEMORY.md.bak.1765000000', 'old');
+			const { entries } = await listMemoryEntries(hermes());
+			expect(entries.map((e) => e.name)).toEqual(['MEMORY.md', 'USER.md']);
+		});
+
+		it('refuses to delete either file or to create another one', async () => {
+			seed('MEMORY.md', 'note');
+			seed('USER.md', 'profile');
+			await expect(deleteMemoryEntry(hermes(), 'MEMORY.md')).rejects.toThrow(/cannot be deleted/);
+			await expect(deleteMemoryEntry(hermes(), 'USER.md')).rejects.toThrow(/cannot be deleted/);
+			await expect(createMemoryEntry(hermes(), 'notes.md', 'x')).rejects.toThrow(
+				/reads only its own memory files/
+			);
+			expect(fs.existsSync(memoryFile('notes.md'))).toBe(false);
+		});
+
+		it('replaces a file in one step, so Hermes never reads a half-written one', async () => {
+			seed('MEMORY.md', 'old');
+			const before = fs.statSync(memoryFile('MEMORY.md'), { bigint: true }).ino;
+
+			await writeMemoryEntry(hermes(), 'MEMORY.md', 'new');
+
+			expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('new');
+			// A rename puts a new file in place; an in-place write keeps the old one.
+			expect(fs.statSync(memoryFile('MEMORY.md'), { bigint: true }).ino).not.toBe(before);
+			// No temporary file is left behind.
+			expect(fs.readdirSync(path.join(hermesHome(), 'memories'))).toEqual(['MEMORY.md']);
+		});
+
+		it('still writes other providers in place, keeping their creation dates', async () => {
+			const projectPath = path.join(tempHome, 'project');
+			await createMemoryEntry(claude(projectPath), 'note.md', 'old');
+			const file = path.join(claude(projectPath).directoryPath, 'note.md');
+			const before = fs.statSync(file, { bigint: true }).ino;
+			await writeMemoryEntry(claude(projectPath), 'note.md', 'new');
+			expect(fs.statSync(file, { bigint: true }).ino).toBe(before);
+		});
+	});
 });
 
 describe('shared memory link discovery', () => {
