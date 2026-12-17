@@ -43,6 +43,12 @@ vi.mock('../../../renderer/contexts/WindowContext', () => ({
 	useIsLifecycleOwner: () => mockIsLifecycleOwner,
 }));
 
+let mockHasActiveShellCommands = false;
+vi.mock('../../../renderer/services/shellCommand', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/shellCommand')>()),
+	hasActiveShellCommands: () => mockHasActiveShellCommands,
+}));
+
 vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 	useLayerStack: () => ({
 		registerLayer: vi.fn(() => 'layer-123'),
@@ -100,6 +106,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockIsLifecycleOwner = true;
+		mockHasActiveShellCommands = false;
 		useRestartPendingStore.getState().clear();
 		useFeedbackDraftStore.getState().reset();
 		useNotificationStore.setState({ toasts: [] });
@@ -858,5 +865,18 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(screen.getByText('Restart and Resume Auto Run').closest('button')).not.toBeDisabled();
 		expect(screen.getByText('Cancel').closest('button')).not.toBeDisabled();
 		expect(screen.getByText('Restart When Idle').closest('button')).not.toBeDisabled();
+	});
+
+	it('names shell commands in the busy warning when a shell command is the only active work', async () => {
+		mockHasActiveShellCommands = true;
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(screen.getByText(/One or more shell commands are running/)).toBeInTheDocument();
+		expect(screen.queryByText(/Auto Runs are in progress/)).not.toBeInTheDocument();
 	});
 });

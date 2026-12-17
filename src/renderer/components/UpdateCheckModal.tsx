@@ -648,11 +648,24 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 								</>
 							) : (
 								<>
-									{anySessionBusy && anyBatchRunning
-										? 'Agents are working and Auto Runs are in progress.'
-										: anySessionBusy
-											? 'One or more agents are currently working.'
-											: 'One or more Auto Runs are in progress.'}{' '}
+									{(() => {
+										const shellCommandsActive = hasActiveShellCommands();
+										if (anySessionBusy && anyBatchRunning && shellCommandsActive) {
+											return 'Agents are working, Auto Runs are in progress, and shell commands are running.';
+										}
+										if (anySessionBusy && anyBatchRunning) {
+											return 'Agents are working and Auto Runs are in progress.';
+										}
+										if (anySessionBusy && shellCommandsActive) {
+											return 'Agents are working and shell commands are running.';
+										}
+										if (anyBatchRunning && shellCommandsActive) {
+											return 'Auto Runs are in progress and shell commands are running.';
+										}
+										if (anySessionBusy) return 'One or more agents are currently working.';
+										if (shellCommandsActive) return 'One or more shell commands are running.';
+										return 'One or more Auto Runs are in progress.';
+									})()}{' '}
 									{resumableCount > 0
 										? `Restarting now interrupts agent work in progress. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
 										: 'Restarting now will interrupt them.'}
