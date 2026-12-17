@@ -1541,10 +1541,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		},
 
 		addTotalActiveTimeMs: (delta) => {
-			const prev = get().totalActiveTimeMs;
-			const updated = prev + delta;
-			set({ totalActiveTimeMs: updated });
-			window.maestro.settings.set('totalActiveTimeMs', updated);
+			// Shown at once, then corrected to the total on disk, which also holds
+			// the time other clients added (main sums it; see the IPC handler).
+			set({ totalActiveTimeMs: get().totalActiveTimeMs + delta });
+			void window.maestro.settings.addTotalActiveTimeMs(delta).then((total) => {
+				if (typeof total === 'number') set({ totalActiveTimeMs: total });
+			});
 		},
 
 		// ============================================================================

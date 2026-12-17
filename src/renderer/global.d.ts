@@ -291,6 +291,7 @@ interface MaestroAPI {
 		get: (key: string) => Promise<unknown>;
 		set: (key: string, value: unknown) => Promise<boolean>;
 		getAll: () => Promise<Record<string, unknown>>;
+		addTotalActiveTimeMs: (deltaMs: number) => Promise<number>;
 		onExternalChange: (handler: () => void) => () => void;
 	};
 	sessions: {

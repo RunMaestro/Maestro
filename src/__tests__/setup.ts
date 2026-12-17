@@ -215,6 +215,7 @@ const mockMaestro = {
 		get: vi.fn().mockResolvedValue(undefined),
 		set: vi.fn().mockResolvedValue(undefined),
 		getAll: vi.fn().mockResolvedValue({}),
+		addTotalActiveTimeMs: vi.fn().mockResolvedValue(undefined),
 		onExternalChange: vi.fn().mockReturnValue(() => {}),
 	},
 	sessions: {

@@ -26,6 +26,9 @@ export function createSettingsApi() {
 		get: (key: string) => ipcRenderer.invoke('settings:get', key),
 		set: (key: string, value: unknown) => ipcRenderer.invoke('settings:set', key, value),
 		getAll: () => ipcRenderer.invoke('settings:getAll'),
+		/** Add to the hands-on time counter on disk; resolves to the new total. */
+		addTotalActiveTimeMs: (deltaMs: number): Promise<number> =>
+			ipcRenderer.invoke('settings:addTotalActiveTimeMs', deltaMs),
 		/** Listen for external settings file changes (e.g., from maestro-cli) */
 		onExternalChange: (handler: () => void) => {
 			const wrappedHandler = () => handler();
