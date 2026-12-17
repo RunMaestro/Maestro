@@ -581,7 +581,7 @@ and launch bindings use the knowledge root for the provider host.
 ## Related
 
 - [Provider Notes](./provider-notes#switching-providers-with-memory-and-session-carry) - the review-then-apply CLI flow and what a conversion covers
-- [Editing Agents](./general-usage#editing-agents) - the Edit Agent tabs, including **Provider**
+- [Editing Agents](./general-usage#editing-agents) - the Edit Agent tabs, including **Harness** (the agent CLI)
 - [SSH Remote Execution](./ssh-remote-execution) - where an SSH agent's conversations and project knowledge live
 - [Remote Control](./remote-control) - the web interface, where Edit Agent conversion works the same way
 - [CLI Reference](./cli-reference) - the full flag list for `update-agent` and `tab show`

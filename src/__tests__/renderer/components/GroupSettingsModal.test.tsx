@@ -108,7 +108,7 @@ describe('GroupSettingsModal', () => {
 		expect(explainer).toHaveTextContent('Leave a field blank to use the Maestro default.');
 		expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
 			'General',
-			'Provider',
+			'Harness',
 			'Models',
 			'Peers',
 			'SSH',
@@ -132,7 +132,7 @@ describe('GroupSettingsModal', () => {
 		expect(screen.getByDisplayValue('/srv/app')).toBeInTheDocument();
 		expect(screen.getByDisplayValue('Be brief.')).toBeInTheDocument();
 
-		openTab('Provider');
+		openTab('Harness');
 		expect(screen.getByDisplayValue('CLAUDE_CONFIG_DIR')).toBeInTheDocument();
 		expect(screen.getByDisplayValue('~/.claude-work')).toBeInTheDocument();
 	});
@@ -331,13 +331,13 @@ describe('GroupSettingsModal', () => {
 		});
 	});
 
-	describe('Provider tab', () => {
+	describe('Harness tab', () => {
 		it('starts on no default provider and keeps the env vars when one is chosen', async () => {
 			const group = createGroup({
 				defaults: { customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work' } },
 			});
 			renderModal(group);
-			openTab('Provider');
+			openTab('Harness');
 
 			const select = screen.getByTestId('group-settings-provider');
 			expect(select).toHaveValue('');
@@ -354,7 +354,7 @@ describe('GroupSettingsModal', () => {
 
 		it('draws the model options on the Models tab, not here', async () => {
 			renderModal(createGroup({ defaults: { toolType: 'claude-code' } }));
-			openTab('Provider');
+			openTab('Harness');
 
 			await waitFor(() => expect(screen.getByText('Claude Code Settings')).toBeInTheDocument());
 			expect(screen.queryByRole('textbox', { name: 'Model' })).not.toBeInTheDocument();
@@ -388,7 +388,7 @@ describe('GroupSettingsModal', () => {
 			openTab('Models');
 
 			expect(screen.getByTestId('group-settings-models-no-provider')).toHaveTextContent(
-				'Choose a provider on the Provider tab to set its model'
+				'Choose a harness on the Harness tab to set its model'
 			);
 			expect(screen.queryByTestId('group-settings-model')).not.toBeInTheDocument();
 		});

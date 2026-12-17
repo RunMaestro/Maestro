@@ -368,9 +368,11 @@ describe('ModelSourceDetails: what it says about a chosen model', () => {
 		);
 	});
 
-	it('says which Provider tab setting a source model takes out of force', async () => {
+	it('says which Harness tab setting a source model takes out of force', async () => {
 		renderField({ value: QWEN });
-		expect(screen.getByText(/runs as claude --print/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/runs as claude --print\. The token source on the Harness tab/)
+		).toBeInTheDocument();
 	});
 
 	it('shows nothing about a model while the agent runs on its provider', async () => {

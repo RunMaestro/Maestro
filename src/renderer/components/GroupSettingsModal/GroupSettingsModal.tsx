@@ -830,8 +830,8 @@ export function GroupSettingsModal({
 										style={{ color: theme.colors.textDim }}
 										data-testid="group-settings-models-no-provider"
 									>
-										Choose a provider on the Provider tab to set its model, its tiers and its
-										gateway. A model belongs to one provider's harness.
+										Choose a harness on the Harness tab to set its model, its tiers and its gateway.
+										A model belongs to one harness.
 									</p>
 								)
 							}

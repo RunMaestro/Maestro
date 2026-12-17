@@ -158,9 +158,9 @@ export function modelSourceGroups(groups: readonly RunOnOptionGroup[]): ModelSou
  */
 const HARNESS_MODE_NOTES: Readonly<Record<string, string>> = {
 	'claude-code':
-		'While a source model is chosen, Claude Code runs as claude --print. The token source on the Provider tab does not apply.',
+		'While a source model is chosen, Claude Code runs as claude --print. The token source on the Harness tab does not apply.',
 	codex:
-		'While a source model is chosen, Codex runs as codex exec. The transport on the Provider tab does not apply.',
+		'While a source model is chosen, Codex runs as codex exec. The transport on the Harness tab does not apply.',
 };
 
 /** The context dropdown's last option, which opens the number field. */

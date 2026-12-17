@@ -336,7 +336,7 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['edit-agent'],
 		modal: 'editAgent',
 		description:
-			"One agent's settings form: General, Provider, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
+			"One agent's settings form: General, Harness, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
 		tabs: AGENT_SETTINGS_SURFACE_TABS,
 		shortcutId: 'agentSettings',
 		commandPalette: 'Edit Agent',

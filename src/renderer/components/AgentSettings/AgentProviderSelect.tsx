@@ -45,7 +45,7 @@ export function AgentProviderSelect({
 }: AgentProviderSelectProps) {
 	return (
 		<div>
-			<FormFieldLabel theme={theme}>Agent Provider</FormFieldLabel>
+			<FormFieldLabel theme={theme}>Agent Harness</FormFieldLabel>
 			{options ? (
 				<ThemedSelect
 					theme={theme}
@@ -53,14 +53,14 @@ export function AgentProviderSelect({
 					onChange={onChange}
 					disabled={disabled}
 					options={options}
-					aria-label="Agent Provider"
+					aria-label="Agent Harness"
 				/>
 			) : (
 				<select
 					disabled={disabled}
 					value={value}
 					onChange={(e) => onChange(e.target.value)}
-					aria-label="Agent Provider"
+					aria-label="Agent Harness"
 					className="w-full p-2 rounded border bg-transparent outline-none text-sm"
 					style={{
 						borderColor: theme.colors.border,

@@ -1533,7 +1533,7 @@ export function EditAgentModal({
 								) : conversionFailed ? (
 									'Saving switches without converting.'
 								) : migrationError || migrationPlan?.status === 'blocked' ? (
-									'Provider switch blocked. Review the Provider tab.'
+									'Provider switch blocked. Review the Harness tab.'
 								) : null}
 							</div>
 						)}

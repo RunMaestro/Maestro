@@ -18,7 +18,10 @@ export type AgentSettingsTabId = (typeof AGENT_SETTINGS_TAB_IDS)[number];
 export const AGENT_SETTINGS_TAB_LABELS: Readonly<Record<AgentSettingsTabId, string>> =
 	Object.freeze({
 		general: 'General',
-		provider: 'Provider',
+		// The agent CLI (Claude Code, Codex, OpenCode...). Labeled "Harness" so
+		// users do not confuse it with a model source or proxy. The id stays
+		// `provider` for deep links and stored state.
+		provider: 'Harness',
 		models: 'Models',
 		peers: 'Peers',
 		ssh: 'SSH',

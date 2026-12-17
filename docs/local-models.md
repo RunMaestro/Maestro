@@ -1043,7 +1043,7 @@ A plugin must select a model that is listed. For example, `small` needs `ggml-sm
 
 Set it with the **Model** field at the top of the agent's **Models** tab, in **New Agent** or **Edit Agent**. One field picks both the model and where it runs: it lists the provider's own models first, under the provider's name, then the models of each source, grouped by source. Pick a provider model to run on the provider; pick a source model to run on that source, and the field shows the source's name beside the model. **Clear** goes back to the provider's default model. **Group Settings -> Models** has the same field without **Test**: the choice is copied onto each agent created in the group. The Maestro model server is the first source and lists the models you have installed. A saved source is listed only while it is enabled. Opening the tab starts nothing: the server's list comes from disk and the server is never started for it, and each enabled saved source is asked for its models.
 
-The model options that used to sit on the **Provider** tab (Model, Effort, Reasoning Summary, Context Window) are all on **Models** now, for every provider. **Provider** keeps the harness: path, arguments, environment, token source, transport and Agent Resilience. The Group Chat moderator's settings have the same **Models** tab, with the Model field and effort; the moderator runs on its provider's own models, so its field lists no sources.
+The model options that used to sit on the **Harness** tab (formerly **Provider**) (Model, Effort, Reasoning Summary, Context Window) are all on **Models** now, for every provider. **Harness** keeps the agent CLI: path, arguments, environment, token source, transport and Agent Resilience. The Group Chat moderator's settings have the same **Models** tab, with the Model field and effort; the moderator runs on its provider's own models, so its field lists no sources.
 
 | Control                   | What it does                                                                                                                                                                       |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1080,7 +1080,7 @@ Copilot CLI picks its tools from the model's name, and a name it takes for a GPT
 
 Maestro checks that the source lists the model. It does not check that the source speaks the route the harness uses. Ollama and LM Studio serve the routes above; a server that serves only Chat Completions works with OpenCode and Copilot CLI, and a turn from the others fails with the harness's own error. Claude Code was measured against Ollama and the Maestro model server, Codex against the Maestro model server, and OpenCode and Copilot CLI against the Maestro model server with `gpt-oss 20B`.
 
-An agent on a source keeps to the mode its recipe was measured in. Claude Code runs as `claude --print`, never through the maestro-p TUI, so the **Token source** setting on the Provider tab does not apply. Codex runs as `codex exec`, so the **Codex transport** setting does not apply.
+An agent on a source keeps to the mode its recipe was measured in. Claude Code runs as `claude --print`, never through the maestro-p TUI, so the **Token source** setting on the **Harness** tab does not apply. Codex runs as `codex exec`, so the **Codex transport** setting does not apply.
 
 ### The rules
 
@@ -1311,7 +1311,7 @@ Maestro offers **Auto** only where it would change something. Its tooltip names 
 
 If neither axis is true, Auto is not in the list. It is in these places, and nowhere else:
 
-- The **Provider** tab of **New Agent**, **Edit Agent** and **Group Settings**. In Edit Agent, mapping a tier on the **Models** tab makes Auto appear before you save.
+- The **Harness** tab of **New Agent**, **Edit Agent** and **Group Settings**. In Edit Agent, mapping a tier on the **Models** tab makes Auto appear before you save.
 - The composer's model pill, and its phone sheet.
 - The **Change Tabs Model and Effort** console (`Opt+Cmd+.`).
 - The queued-message editor.
