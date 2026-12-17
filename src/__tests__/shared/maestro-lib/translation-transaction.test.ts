@@ -1662,6 +1662,43 @@ describe('Grok carry-over transactions (deterministic fixtures, not native quali
 		}
 	});
 
+	it.each(['commit', 'rollback'] as const)(
+		'stages Claude Code -> Codex into a sessions folder linked to a shared folder (%s)',
+		async (action) => {
+			// The reported setup: CODEX_HOME=~/.codex-banaco with `sessions -> ../.codex/sessions`.
+			const w = await grokWorld();
+			try {
+				const shared = path.join(w.root, 'codex-shared/sessions');
+				await mkdir(shared, { recursive: true });
+				await mkdir(w.codex.accountRoot);
+				await symlink(
+					'../codex-shared/sessions',
+					path.join(w.codex.accountRoot, 'sessions'),
+					'dir'
+				);
+				const journal = await w.journalFor(w.claude, w.codex, w.twoTabs());
+				expect(journal.plan.status).toBe('ready');
+				if (action === 'rollback')
+					w.host.commit.mockRejectedValueOnce(new Error('commit interrupted'));
+				const result = await applyTranslation(w.archive, w.registry, journal, w.host, true);
+				expect(result.state).toBe(action === 'commit' ? 'committed' : 'failed');
+				const rollouts = result.mappings.map((m) => `${m.destinationSessionId}.jsonl`).sort();
+				expect(rollouts).toHaveLength(2);
+				expect((await readdir(shared)).sort()).toEqual(rollouts);
+				if (action === 'rollback') {
+					const durable = await w.archive.read('agent', journal.plan.id);
+					expect((await recoverTranslation(w.archive, durable, w.host, true)).state).toBe(
+						'rolled-back'
+					);
+					// Codex owns its rollouts: rollback validates their root and retains them.
+					expect((await readdir(shared)).sort()).toEqual(rollouts);
+				}
+			} finally {
+				await rm(w.root, { recursive: true, force: true });
+			}
+		}
+	);
+
 	it.each(['claude-code', 'codex'] as const)(
 		'repeats Grok -> %s -> Grok round trips without duplicating history or crossing accounts',
 		async (middleProvider) => {

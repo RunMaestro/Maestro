@@ -16,7 +16,7 @@ import {
 	extractNativeConversation,
 } from './native-records';
 import { activeContextRecords } from './context-window';
-import { nativeRecordKey, recordKey, translationHash } from './identity';
+import { nativeRecordKey, nativeTranscriptRoot, recordKey, translationHash } from './identity';
 import { TranslationRegistry } from './registry';
 import { TRANSLATION_DIRECTIONS, TRANSLATION_PROVIDER_VERSIONS } from './support';
 import { assertTranslationTarget } from './resource-projections';
@@ -308,10 +308,13 @@ async function stageCodex(
 	const sessionId = started.thread?.id;
 	if (!sessionId || !started.thread.path)
 		throw new Error('Codex did not return a durable native thread identity');
-	const relative = paths.relative(context.destination.accountRoot, started.thread.path);
-	if (relative.startsWith('..') || paths.isAbsolute(relative))
-		throw new Error('Codex returned a rollout outside the selected account');
-	await assertTranslationTarget(started.thread.path, context.destination.accountRoot, nativeFs);
+	// Confined to `<account>/sessions`, the folder Codex itself writes: a user who links it to a
+	// shared folder keeps working, while a link inside it that leaves it is still refused.
+	const sessionsRoot = nativeTranscriptRoot(context.destination, paths);
+	const relative = paths.relative(sessionsRoot, started.thread.path);
+	if (!relative || relative.startsWith('..') || paths.isAbsolute(relative))
+		throw new Error('Codex returned a rollout outside the selected account sessions folder');
+	await assertTranslationTarget(started.thread.path, sessionsRoot, nativeFs);
 	const mapping: TranslationTabMapping = {
 		...intent,
 		destinationSessionId: sessionId,

@@ -502,8 +502,8 @@ describe('translation filesystem boundary', () => {
 			const virtualRoot = path.join(root, 'virtual');
 			const { nativeFs } = remapTranslationFs(virtualRoot, path.join(root, 'native'));
 			const accountRoot = path.join(virtualRoot, 'codex');
-			await nativeFs.mkdir(accountRoot, { recursive: true });
-			const file = path.join(accountRoot, 'rollout.jsonl');
+			await nativeFs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			const file = path.join(accountRoot, 'sessions', 'rollout.jsonl');
 			const source = {
 				provider: 'claude-code' as const,
 				version: '2.1.296',

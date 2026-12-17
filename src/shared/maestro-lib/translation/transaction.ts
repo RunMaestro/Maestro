@@ -5,7 +5,12 @@ import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import { canonicalJson } from '../../canonicalJson';
-import { translationHash, nativeRecordKey, translationArtifact } from './identity';
+import {
+	translationHash,
+	nativeRecordKey,
+	nativeTranscriptRoot,
+	translationArtifact,
+} from './identity';
 import {
 	encodeGrokSessionSnapshot,
 	extractGrokConversation,
@@ -60,8 +65,10 @@ async function translationWriteRoot(
 	nativeFs: TranslationFs = localTranslationFs
 ): Promise<string> {
 	const paths = nativeFs?.paths ?? path;
+	// A native transcript artifact (a staged Claude or Grok file, a Codex rollout) is confined to
+	// the folder that provider keeps transcripts in, for its staging, readback and rollback alike.
 	if (!journal.resourceWrites.includes(write))
-		return journal.plan.destination.nativeSessionRoot ?? journal.plan.destination.accountRoot;
+		return nativeTranscriptRoot(journal.plan.destination, paths);
 	if (write.gitExcludeBlock) {
 		const git = await resolveProjectGit?.(journal.plan.destination.projectRoot);
 		if (!git || paths.resolve(write.path) !== paths.join(git.commonDirectory, 'info', 'exclude'))
@@ -524,7 +531,7 @@ async function removeStagedGrokSessionDirectory(
 		return;
 	await assertTranslationTarget(
 		directory,
-		journal.plan.destination.nativeSessionRoot ?? journal.plan.destination.accountRoot,
+		nativeTranscriptRoot(journal.plan.destination, paths),
 		nativeFs
 	);
 	if (!nativeFs.rmdir) return;

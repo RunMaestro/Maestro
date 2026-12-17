@@ -314,7 +314,8 @@ describe('destination native projections', () => {
 		async (changed) => {
 			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-native-ids-'));
 			try {
-				const file = path.join(root, 'native.jsonl');
+				const file = path.join(root, 'sessions', 'native.jsonl');
+				await fs.mkdir(path.dirname(file));
 				const conversation = extractNativeConversation(
 					{ ...identity, version: '2.1.302' },
 					'tab',
@@ -402,40 +403,102 @@ describe('destination native projections', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('refuses a Codex rollout parent symlink before injecting history', async () => {
+	/** A Codex `thread/start` + `thread/inject_items` double that persists what it was given. */
+	function codexImportRpc(file: string) {
+		return vi.fn(async (method: string, params: { items: Record<string, unknown>[] }) => {
+			if (method === 'thread/start') return { thread: { id: 'native', path: file } };
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			await fs.writeFile(
+				file,
+				params.items
+					.map((item, i) =>
+						JSON.stringify({ type: 'response_item', payload: { ...item, id: `msg_native_${i}` } })
+					)
+					.join('\n')
+			);
+			return {};
+		});
+	}
+	const codexStageConversation = () =>
+		extractNativeConversation(
+			identity,
+			'tab',
+			'source',
+			Buffer.from(
+				JSON.stringify({
+					type: 'user',
+					uuid: 'one',
+					message: { role: 'user', content: 'synthetic' },
+				})
+			)
+		);
+	it('stages into a Codex account whose sessions folder links to a shared folder', async () => {
+		// The reported setup: CODEX_HOME=~/.codex-banaco with `sessions -> ../.codex/sessions`.
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-shared-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'codex-banaco');
+			const shared = path.join(root, 'codex/sessions');
+			await fs.mkdir(accountRoot);
+			await fs.mkdir(shared, { recursive: true });
+			await fs.symlink('../codex/sessions', path.join(accountRoot, 'sessions'), 'dir');
+			const file = path.join(accountRoot, 'sessions/2026/12/17/rollout-native.jsonl');
+			const request = codexImportRpc(file);
+			const mapping = await codexTranslationAdapter.stage(codexStageConversation(), {
+				operationId: 'operation',
+				destination: { ...identity, provider: 'codex', version: '0.163.0', accountRoot },
+				codex: { request: request as TranslationRpc['request'], onNotification: () => () => {} },
+				recordIntent: async () => {},
+			});
+			expect(mapping.destinationSessionId).toBe('native');
+			expect(mapping.artifacts[0].path).toBe(file);
+			expect(request.mock.calls.map(([method]) => method)).toEqual([
+				'thread/start',
+				'thread/inject_items',
+			]);
+			expect(await fs.readdir(path.join(shared, '2026/12/17'))).toEqual(['rollout-native.jsonl']);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a link inside the Codex sessions folder before injecting history', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-target-'));
 		try {
 			const accountRoot = path.join(root, 'codex');
 			const external = path.join(root, 'external');
-			await fs.mkdir(accountRoot);
+			await fs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
 			await fs.mkdir(external);
-			await fs.symlink(external, path.join(accountRoot, 'sessions'), 'dir');
-			const request = vi.fn().mockResolvedValue({
-				thread: { id: 'native', path: path.join(accountRoot, 'sessions', 'native.jsonl') },
-			});
-			const conversation = extractNativeConversation(
-				identity,
-				'tab',
-				'source',
-				Buffer.from(
-					JSON.stringify({
-						type: 'user',
-						uuid: 'one',
-						message: { role: 'user', content: 'synthetic' },
-					})
-				)
-			);
+			await fs.symlink(external, path.join(accountRoot, 'sessions', '2026'), 'dir');
+			const request = codexImportRpc(path.join(accountRoot, 'sessions/2026/rollout-native.jsonl'));
 			await expect(
-				codexTranslationAdapter.stage(conversation, {
+				codexTranslationAdapter.stage(codexStageConversation(), {
 					operationId: 'operation',
 					destination: { ...identity, provider: 'codex', version: '0.162.1', accountRoot },
-					codex: { request, onNotification: () => () => {} },
+					codex: { request: request as TranslationRpc['request'], onNotification: () => () => {} },
 					recordIntent: async () => {},
 				})
 			).rejects.toThrow('symlink');
-			expect(request).toHaveBeenCalledTimes(1);
-			expect(request.mock.calls[0][0]).toBe('thread/start');
+			expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/start']);
 			expect(await fs.readdir(external)).toEqual([]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a Codex rollout outside the sessions folder before injecting history', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-outside-'));
+		try {
+			const request = codexImportRpc(path.join(root, 'rollout-native.jsonl'));
+			await expect(
+				codexTranslationAdapter.stage(codexStageConversation(), {
+					operationId: 'operation',
+					destination: { ...identity, provider: 'codex', version: '0.162.1', accountRoot: root },
+					codex: { request: request as TranslationRpc['request'], onNotification: () => () => {} },
+					recordIntent: async () => {},
+				})
+			).rejects.toThrow('outside the selected account');
+			expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/start']);
+			expect(await fs.readdir(root)).toEqual([]);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}

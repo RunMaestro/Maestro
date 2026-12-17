@@ -25,8 +25,8 @@ export function nativeRecordKey(
 }
 
 /**
- * The folder a Claude or Codex native transcript is confined to when Maestro reads it or checks
- * a rollout it staged. Claude's is its canonical projects folder (`nativeSessionRoot`). Codex's
+ * The folder a Claude or Codex native transcript is confined to when Maestro reads it, stages
+ * it, reads it back or rolls it back. Claude's is its canonical projects folder (`nativeSessionRoot`). Codex's
  * is `<account>/sessions`, the folder Codex itself reads and writes: a user who links it to a
  * shared folder (two `CODEX_HOME` accounts, one history) keeps working, while a link INSIDE it
  * that leaves that folder is still refused. Confining to the account itself refused the shared
