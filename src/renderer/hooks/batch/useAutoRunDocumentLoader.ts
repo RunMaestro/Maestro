@@ -536,9 +536,15 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 					changedDocsQueued.add(data.filename);
 				} else if (isEdit && documentListTruncation) {
 					// An edit to a document past the listing cap changes nothing the
-					// panel shows. Rescanning a folder of thousands of documents for it
-					// is exactly the work the cap exists to avoid.
-					return;
+					// list shows. Rescanning a folder of thousands of documents for it
+					// is exactly the work the cap exists to avoid. The open document is
+					// the exception: the editor shows it, so read that one document
+					// again, or a later save would overwrite the edit on disk.
+					const currentSelected = useSessionStore
+						.getState()
+						.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
+					if (data.filename !== currentSelected) return;
+					changedDocsQueued.add(data.filename);
 				} else {
 					renamedDocsQueued.add(data.filename);
 				}
