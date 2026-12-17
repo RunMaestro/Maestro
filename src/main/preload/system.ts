@@ -202,7 +202,7 @@ export function createUpdatesApi() {
 			requireCueIdle?: boolean;
 			expectedVersion?: string;
 			attemptId?: string;
-		}): Promise<{ accepted: boolean; busy?: boolean; error?: string }> =>
+		}): Promise<{ accepted: boolean; busy?: boolean; work?: boolean; error?: string }> =>
 			ipcRenderer.invoke('updates:install', options),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
 		onStatus: (callback: (status: UpdateStatus) => void) =>
@@ -235,7 +235,7 @@ export function createAppApi() {
 		 * `{ success: false, error }` in unpackaged dev builds, when the launch
 		 * target is missing, or if shutdown is already underway.
 		 */
-		relaunch: (): Promise<{ success: boolean; busy?: boolean; error?: string }> =>
+		relaunch: (): Promise<{ success: boolean; busy?: boolean; work?: boolean; error?: string }> =>
 			ipcRenderer.invoke('app:relaunch'),
 		cancelQuit: () => {
 			ipcRenderer.send('app:quitCancelled');

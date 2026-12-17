@@ -315,6 +315,7 @@ describe('main/auto-updater', () => {
 			expect(result).toEqual({
 				accepted: false,
 				busy: true,
+				work: true,
 				error: 'A shell command is currently active.',
 			});
 			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();

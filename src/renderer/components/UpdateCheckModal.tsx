@@ -292,7 +292,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		setSavingAutoRuns(false);
 		switch (result.stage) {
 			case 'busy':
-				if (result.reason) {
+				if (result.work) {
+					setShowBusyWarning(true);
+					if (result.reason) setDownloadError(result.reason);
+				} else if (result.reason) {
 					setDownloadError(result.reason);
 				} else {
 					setShowBusyWarning(true);

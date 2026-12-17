@@ -1665,6 +1665,7 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(result).toEqual({
 				success: false,
 				busy: true,
+				work: true,
 				error: 'A shell command is currently active.',
 			});
 			expect(mockQuit).not.toHaveBeenCalled();

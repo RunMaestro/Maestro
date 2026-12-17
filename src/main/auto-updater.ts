@@ -71,6 +71,8 @@ export interface InstallUpdateResult {
 	accepted: boolean;
 	/** True when install was declined because live work (e.g. a Cue run) is active. */
 	busy?: boolean;
+	/** True when `busy` was caused by active main-side work that a forced restart can override. */
+	work?: boolean;
 	error?: string;
 }
 /** Where electron-updater put the last package it downloaded (kept after a failed install). */
@@ -578,6 +580,7 @@ function setupIpcHandlers(): void {
 					return {
 						accepted: false,
 						busy: true,
+						work: true,
 						error: activeWorkReason,
 					};
 				}

@@ -965,4 +965,22 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(screen.getByText('Restart to Update')).toBeInTheDocument();
 	});
+
+	it('opens busy warning with Restart Now Anyway and shows reason when main refuses for active work', async () => {
+		(window.maestro.updates.install as any).mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			work: true,
+			error: 'A Cue run is currently active.',
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+
+		await waitFor(() => {
+			expect(screen.getByText('A Cue run is currently active.')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		expect(screen.getByText('Restart Now Anyway')).toBeInTheDocument();
+	});
 });
