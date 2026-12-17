@@ -39,8 +39,10 @@ import {
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { hasActiveShellCommands } from '../services/shellCommand';
 import {
+	performDeferredRestart,
 	runExclusiveRestartAttempt,
 	saveActiveFeedbackDraftForRestart,
+	type DeferredRestartResult,
 } from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { generateId } from '../utils/ids';
@@ -292,64 +294,91 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		}
 	};
 
+	const handleRestartResult = (result: DeferredRestartResult) => {
+		if (result.ok) {
+			setShowBusyWarning(false);
+			return;
+		}
+		setSavingAutoRuns(false);
+		switch (result.stage) {
+			case 'busy':
+				setShowBusyWarning(true);
+				break;
+			case 'draft':
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: result.message,
+					dismissible: true,
+				});
+				break;
+			case 'save':
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`,
+					dismissible: true,
+				});
+				break;
+			case 'checkpoint':
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: `The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(result.error)}`,
+					dismissible: true,
+				});
+				break;
+			case 'install':
+			case 'relaunch':
+				setDownloadError(result.message);
+				break;
+			case 'cancelled':
+			case 'flush':
+				break;
+		}
+	};
+
 	const handleInstallUpdate = async () => {
 		if (!isLifecycleOwner) return;
-		if (isAppActive) {
+		if (isAppActive || hasActiveShellCommands()) {
 			setShowBusyWarning(true);
 			return;
 		}
 		const expectedVersion =
 			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
-		const attempt = await runExclusiveRestartAttempt(async () => {
-			const draftResult = await saveActiveFeedbackDraftForRestart();
-			if (!draftResult.ok) {
-				notifyToast({
-					type: 'error',
-					title: 'Restart Canceled',
-					message: draftResult.message,
-					dismissible: true,
-				});
-				return;
+		cancelRestart();
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: [] },
+			{
+				allowAutoRunResume: activeDownloadKind !== 'rollback',
+				expectedVersion,
 			}
-			// Re-check live draft edits and activity after the async draft save so a
-			// turn, Auto Run, or edit that started during the save is not cut off.
-			if (useFeedbackDraftStore.getState().draftRevision !== draftResult.revision) {
-				notifyToast({
-					type: 'info',
-					title: 'Restart Canceled',
-					message: 'Your Feedback draft changed while preparing to restart. Try again.',
-					dismissible: true,
-				});
-				return;
-			}
-			const liveSessionBusy = selectIsAnySessionBusy(useSessionStore.getState());
-			const liveBatchRunning = selectHasAnyActiveBatch(useBatchStore.getState());
-			if (liveSessionBusy || liveBatchRunning || hasActiveShellCommands()) {
-				setShowBusyWarning(true);
-				return;
-			}
-			cancelRestart();
-			const installResult = await window.maestro.updates.install(
-				expectedVersion ? { expectedVersion } : undefined
-			);
-			if (installResult && installResult.accepted === false) {
-				setDownloadError(installResult.error ?? 'Could not install update.');
-			}
-		});
-		if (!attempt.acquired) {
-			notifyToast({
-				type: 'error',
-				title: 'Restart Already In Progress',
-				message: 'Another restart attempt is already running. Wait a moment and try again.',
-				dismissible: true,
-			});
-		}
+		);
+		handleRestartResult(result);
 	};
 
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
 		const expectedVersion =
 			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
+		if (onlyResumableWork) {
+			cancelRestart();
+			setSavingAutoRuns(true);
+			const result = await performDeferredRestart(
+				'update',
+				{
+					action: 'restart',
+					resumeSessionIds: resumableAutoRunIds,
+				},
+				{
+					allowAutoRunResume: activeDownloadKind !== 'rollback',
+					expectedVersion,
+				}
+			);
+			handleRestartResult(result);
+			return;
+		}
 		const runningBatchRunsAtClick = new Map(
 			Object.entries(useBatchStore.getState().batchRunStates)
 				.filter(([, s]) => s.isRunning)

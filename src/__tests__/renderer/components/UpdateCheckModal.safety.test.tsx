@@ -587,6 +587,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
 		expect(entries[0]?.attemptId).toEqual(expect.any(String));
 		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			requireCueIdle: true,
 			attemptId: entries[0]!.attemptId,
 			expectedVersion: '1.1.0',
 		});
@@ -661,7 +662,6 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 		(window.maestro.updates.install as any).mockResolvedValueOnce({
 			accepted: false,
-			busy: true,
 			error: 'Downloaded update changed before installation.',
 		});
 
@@ -676,6 +676,8 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 		await waitFor(() => {
 			expect(window.maestro.updates.install).toHaveBeenCalledWith({
+				requireCueIdle: true,
+				attemptId: expect.any(String),
 				expectedVersion: '1.1.0',
 			});
 		});
@@ -717,7 +719,6 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 
 		(window.maestro.updates.install as any).mockResolvedValueOnce({
 			accepted: false,
-			busy: true,
 			error: 'Downloaded update changed before installation.',
 		});
 
@@ -739,6 +740,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
 		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			requireCueIdle: true,
 			attemptId: entries[0]!.attemptId,
 			expectedVersion: '1.1.0',
 		});
@@ -768,6 +770,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
 		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			requireCueIdle: true,
 			attemptId: entries[0]!.attemptId,
 			expectedVersion: '1.1.0',
 		});
