@@ -158,7 +158,23 @@ const LOG_CONTEXT = '[ProcessManager]';
 
 const pendingDesktopSpawns = new Map<string, Set<AbortController>>();
 
-/** Stop a visible desktop turn that is still waiting for its writer or preflight. */
+/** Register a desktop launch before it waits, so Stop can cancel it. */
+export function registerPendingDesktopSpawn(processId: string) {
+	const controller = new AbortController();
+	const pending = pendingDesktopSpawns.get(processId) ?? new Set<AbortController>();
+	pending.add(controller);
+	pendingDesktopSpawns.set(processId, pending);
+	return {
+		signal: controller.signal,
+		release: () => {
+			pending.delete(controller);
+			if (!pending.size && pendingDesktopSpawns.get(processId) === pending)
+				pendingDesktopSpawns.delete(processId);
+		},
+	};
+}
+
+/** Stop a desktop launch that is still waiting for preflight. */
 export function cancelPendingDesktopSpawns(processId: string): boolean {
 	const pending = pendingDesktopSpawns.get(processId);
 	if (!pending?.size) return false;
@@ -196,10 +212,7 @@ export async function handleProcessSpawn(
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};
-	const controller = new AbortController();
-	const pending = pendingDesktopSpawns.get(config.sessionId) ?? new Set<AbortController>();
-	pending.add(controller);
-	pendingDesktopSpawns.set(config.sessionId, pending);
+	const pending = registerPendingDesktopSpawn(config.sessionId);
 	try {
 		const manager = requireProcessManager(deps.getProcessManager);
 		const records = () =>
@@ -242,12 +255,12 @@ export async function handleProcessSpawn(
 					config.toolType,
 					config.sessionId,
 					requestedId,
-					controller.signal,
+					pending.signal,
 					resolveCurrentSessionId ? () => (protectedId = resolveCurrentSessionId()) : undefined
 				);
 				let currentId: string | undefined;
 				try {
-					if (controller.signal.aborted) throw new Error('Provider writer wait cancelled');
+					if (pending.signal.aborted) throw new Error('Provider writer wait cancelled');
 					currentId = resolveCurrentSessionId?.() ?? requestedId;
 				} catch (error) {
 					release();
@@ -292,7 +305,7 @@ export async function handleProcessSpawn(
 				config,
 				deps,
 				proofCleanup,
-				controller.signal,
+				pending.signal,
 				admissionGuard
 			);
 			if (!result.success) cleanupSessionRelay(config.sessionId);
@@ -314,9 +327,7 @@ export async function handleProcessSpawn(
 		}
 	} finally {
 		if (proofCleanup.notStarted) admissionGuard.notStarted();
-		pending.delete(controller);
-		if (!pending.size && pendingDesktopSpawns.get(config.sessionId) === pending)
-			pendingDesktopSpawns.delete(config.sessionId);
+		pending.release();
 	}
 }
 

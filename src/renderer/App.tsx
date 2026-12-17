@@ -186,6 +186,7 @@ import {
 	resolveCodexFollowup,
 	type CodexFollowupRequest,
 } from './services/codexFollowup';
+import { openTerminalForCommand } from './services/terminalSpawn';
 import {
 	CODE_FENCE_COMMAND_EVENT,
 	type CodeFenceCommandRequest,
@@ -238,7 +239,11 @@ import { getContextColor } from './utils/theme';
 // safeClipboardWrite moved to AppStandaloneModals (GistPublishModal handler)
 // Tiling-aware Cmd+Shift+T: restores a pane back into its tiled group when the
 // closed tab was tiled, else falls back to the plain standalone-strip restore.
-import { reopenClosedTabWithTiling as reopenUnifiedClosedTab } from './utils/panelLayout';
+import {
+	collectLeafTabRefs,
+	reopenClosedTabWithTiling as reopenUnifiedClosedTab,
+	resolveActiveTabRef,
+} from './utils/panelLayout';
 import {
 	createTab,
 	closeTab,
@@ -2629,15 +2634,29 @@ function MaestroConsoleInner() {
 		});
 	});
 
-	/*
-	 * --- CODE FENCE RUN BUTTONS ---
-	 *
-	 * A shell fence's Run button in an agent's reply. Same targeting rule as the
-	 * follow-up chips above, through the same resolver: runs via `dispatchShellCommand`,
-	 * or degrades to a command-mode prefill if the user moved away.
-	 */
+	// Run uses the same path as a typed !command. A click from a different
+	// conversation prefills the composer. A terminal command can only come from
+	// a visible AI pane in this conversation.
 	useEventListener(CODE_FENCE_COMMAND_EVENT, (event) => {
 		const request = (event as CustomEvent<CodeFenceCommandRequest>).detail;
+		if (request?.mode === 'terminal') {
+			const session = selectActiveSession(useSessionStore.getState());
+			if (
+				!request.command.trim() ||
+				!session ||
+				request.sessionId !== session.id ||
+				isWebDesktop() ||
+				useGroupChatStore.getState().activeGroupChatId
+			)
+				return;
+			const group = session.tabGroups?.find((item) => item.id === session.activeGroupId);
+			const visible = group ? collectLeafTabRefs(group.layout) : [resolveActiveTabRef(session)];
+			if (visible.some((tab) => tab?.type === 'ai' && tab.id === request.tabId)) {
+				openTerminalForCommand(session, request.command);
+			}
+			return;
+		}
+
 		handleTargetedTabAction(
 			request && {
 				prompt: request.command,

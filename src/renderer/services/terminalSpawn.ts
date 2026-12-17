@@ -20,11 +20,18 @@
  * live xterm buffer, the handler cannot. That is the `onSpawnFailure` hook.
  */
 
-import { getTerminalSessionId } from '../utils/terminalTabHelpers';
+import {
+	addTerminalTab,
+	createTerminalTab,
+	getTerminalSessionId,
+} from '../utils/terminalTabHelpers';
+import { selectSessionById, updateSessionWith, useSessionStore } from '../stores/sessionStore';
+import { resolveCommandCwd } from './shellCommand';
 import { useSettingsStore } from '../stores/settingsStore';
 import { captureException } from '../utils/sentry';
 import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
+import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	isPairedStationSession,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
@@ -48,6 +55,90 @@ import type { Session, TerminalTab } from '../types';
  * is tracked separately from the PID, which ConPTY can report as zero.
  */
 const spawnInFlight = new Set<string>();
+
+function terminalSshConfig(session: Session) {
+	// Build effective SSH config: prefer explicit sessionSshRemoteConfig, then fall back
+	// to sshRemoteId which is set after an AI agent connects. Without this fallback,
+	// terminal tabs under running SSH agents spawn locally instead of on the remote host.
+	//
+	// workingDirOverride must be a REMOTE path. Fallback chain:
+	//   1. sessionSshRemoteConfig.workingDirOverride - user-configured remote project root
+	//   2. session.remoteCwd - tracked remote cwd (set after agent reports cd)
+	//   3. session.cwd - the working directory from session creation; for SSH sessions
+	//      this IS a remote path (the user types a remote path when SSH is enabled)
+	return session.sessionSshRemoteConfig?.enabled
+		? {
+				...session.sessionSshRemoteConfig,
+				workingDirOverride:
+					session.sessionSshRemoteConfig.workingDirOverride ||
+					session.remoteCwd ||
+					session.cwd ||
+					undefined,
+			}
+		: session.sshRemoteId
+			? {
+					enabled: true,
+					remoteId: session.sshRemoteId,
+					workingDirOverride:
+						session.remoteCwd ||
+						session.sessionSshRemoteConfig?.workingDirOverride ||
+						session.cwd ||
+						undefined,
+				}
+			: undefined;
+}
+
+function terminalCommandTarget(session: Session) {
+	return {
+		sshConfig: terminalSshConfig(session),
+		cwd: resolveCommandCwd(session) || session.projectRoot || '',
+	};
+}
+
+// Keep one-shot scripts outside the persisted tab. TerminalView starts them
+// after xterm subscribes to output, so the first prompt cannot be missed.
+const pendingCommands = new Map<
+	string,
+	{
+		command: string;
+		target: ReturnType<typeof terminalCommandTarget>;
+		sshBinding?: Promise<string | null>;
+		clear: () => void;
+	}
+>();
+
+export function openTerminalForCommand(session: Session, command: string): void {
+	const target = terminalCommandTarget(session);
+	const tab = {
+		...createTerminalTab(undefined, target.cwd, 'Interactive command'),
+		keepOpenOnExit: true,
+	};
+	const processId = getTerminalSessionId(session.id, tab.id);
+	const { sshConfig } = target;
+	// Snapshot the current remote record at the click, including edits that keep its ID.
+	const sshBinding = sshConfig
+		? window.maestro.sshRemote
+				.getConfigs()
+				.then(({ success, configs }) => {
+					const remote = success && configs?.find((item) => item.id === sshConfig.remoteId);
+					return remote && remote.enabled
+						? canonicalJson({ remote, cwd: sshConfig.workingDirOverride })
+						: null;
+				})
+				.catch(() => null)
+		: undefined;
+	const selectSession = selectSessionById(session.id);
+	const unsubscribe = useSessionStore.subscribe((state) => {
+		if (!selectSession(state)?.terminalTabs?.some((item) => item.id === tab.id)) clear();
+	});
+	const clear = () => {
+		pendingCommands.delete(processId);
+		unsubscribe();
+	};
+	pendingCommands.set(processId, { command, target, sshBinding, clear });
+	updateSessionWith(session.id, (current) => addTerminalTab(current, tab));
+	if (!selectSession(useSessionStore.getState())) clear();
+}
 
 /** Whether a spawn for this tab is already on its way. Exported for tests. */
 export function isSpawnInFlight(sessionId: string, tabId: string): boolean {
@@ -100,55 +191,50 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 	}
 
 	spawnInFlight.add(terminalSessionId);
+	const pending = pendingCommands.get(terminalSessionId);
+	pending?.clear();
+	const oneShotCommand = pending?.command;
 
-	// Build effective SSH config: prefer explicit sessionSshRemoteConfig, then fall back
-	// to sshRemoteId which is set after an AI agent connects. Without this fallback,
-	// terminal tabs under running SSH agents spawn locally instead of on the remote host.
-	//
-	// workingDirOverride must be a REMOTE path. Fallback chain:
-	//   1. sessionSshRemoteConfig.workingDirOverride - user-configured remote project root
-	//   2. session.remoteCwd - tracked remote cwd (set after agent reports cd)
-	//   3. session.cwd - the working directory from session creation; for SSH sessions
-	//      this IS a remote path (the user types a remote path when SSH is enabled)
-	const effectiveSshConfig = session.sessionSshRemoteConfig?.enabled
-		? {
-				...session.sessionSshRemoteConfig,
-				workingDirOverride:
-					session.sessionSshRemoteConfig.workingDirOverride ||
-					session.remoteCwd ||
-					session.cwd ||
-					undefined,
-			}
-		: session.sshRemoteId
-			? {
-					enabled: true,
-					remoteId: session.sshRemoteId,
-					workingDirOverride:
-						session.remoteCwd ||
-						session.sessionSshRemoteConfig?.workingDirOverride ||
-						session.cwd ||
-						undefined,
-				}
-			: undefined;
+	const effectiveSshConfig = pending ? pending.target.sshConfig : terminalSshConfig(session);
 
 	// When a startup command is configured, spawn the PTY in its configured cwd
 	// (if any) so the command runs in the right directory. Otherwise keep the
 	// existing fallback chain.
 	const spawnCwd =
-		(tab.startupCommand && tab.startupCommandCwd) ||
-		tab.cwd ||
-		session.cwd ||
-		session.projectRoot ||
-		'';
+		pending?.target.cwd ??
+		((tab.startupCommand && tab.startupCommandCwd) ||
+			tab.cwd ||
+			session.cwd ||
+			session.projectRoot ||
+			'');
 
 	// Read shell settings from the store rather than taking them as props: this
 	// runs outside React for the background path, and the settings are global.
 	const { defaultShell, shellArgs, shellEnvVars } = useSettingsStore.getState();
 
 	try {
+		const sshBinding = pending?.sshBinding ? await pending.sshBinding : undefined;
+		if (pending) {
+			const current = selectSessionById(session.id)(useSessionStore.getState());
+			const currentTab = current?.terminalTabs?.find((item) => item.id === tabId);
+			if (!current || !currentTab || currentTab.state === 'exited') return;
+
+			if (
+				sshBinding === null ||
+				canonicalJson(terminalCommandTarget(current)) !== canonicalJson(pending.target)
+			) {
+				onSpawnFailure(
+					tabId,
+					'The terminal destination changed or is unavailable. Run the code block again.'
+				);
+				return;
+			}
+		}
+
 		const result = await window.maestro.process.spawnTerminalTab({
 			sessionId: terminalSessionId,
 			cwd: spawnCwd,
+			...(oneShotCommand && { oneShotCommand, oneShotSshBinding: sshBinding ?? undefined }),
 			shell: defaultShell || undefined,
 			shellArgs,
 			// Name the owning agent so `maestro-cli open-file` typed here targets it
@@ -165,7 +251,7 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 			onPid(tabId, result.pid);
 			// Run the user-configured startup command. The PTY buffers stdin, so the
 			// shell will execute it once initialization (rc files, etc.) finishes.
-			if (tab.startupCommand && !result.attached) {
+			if (!pending && tab.startupCommand && !result.attached) {
 				window.maestro.process.write(terminalSessionId, tab.startupCommand + '\n').catch(() => {
 					// Write failures are surfaced by the process exit handler
 				});
@@ -173,9 +259,10 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		} else {
 			onSpawnFailure(
 				tabId,
-				effectiveSshConfig?.enabled
-					? 'SSH terminal could not be started. Check that the SSH remote is enabled and reachable.'
-					: 'The shell process could not be started. Check system PTY availability.'
+				result.error ??
+					(effectiveSshConfig?.enabled
+						? 'SSH terminal could not be started. Check that the SSH remote is enabled and reachable.'
+						: 'The shell process could not be started. Check system PTY availability.')
 			);
 		}
 	} catch (err) {

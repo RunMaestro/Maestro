@@ -773,6 +773,12 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     those two fields from that message and adding a verb over it
     (`auto-run docs <agent> --json`).
 
+### Interactive shell code blocks
+
+The desktop terminal icon runs a shell code block once in a new PTY. Restart
+opens a plain shell. `open-terminal --command` saves a startup command that
+runs again when the PTY restarts. A CLI equivalent needs a one-shot launch option.
+
 ### Federation: remaining gaps
 
 Federation shipped its CLI verbs first (FED-SSH-01, 02 and 04); the desktop
