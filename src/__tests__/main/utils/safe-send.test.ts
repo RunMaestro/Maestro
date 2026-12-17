@@ -39,6 +39,7 @@ function makeMockWindow(): { window: BrowserWindow; webContents: Partial<WebCont
 	const webContents: Partial<WebContents> = {
 		send: vi.fn(),
 		isDestroyed: vi.fn().mockReturnValue(false),
+		isCrashed: vi.fn().mockReturnValue(false),
 	};
 	const window = {
 		isDestroyed: vi.fn().mockReturnValue(false),
@@ -60,6 +61,7 @@ describe('utils/safe-send', () => {
 		mockWebContents = {
 			send: vi.fn(),
 			isDestroyed: vi.fn().mockReturnValue(false),
+			isCrashed: vi.fn().mockReturnValue(false),
 		};
 
 		// Create mock BrowserWindow
@@ -290,6 +292,31 @@ describe('utils/safe-send', () => {
 			});
 		});
 
+		// A crashed renderer's WebContents is not destroyed, so a send "succeeds"
+		// and the message is lost.
+		describe('crashed renderer handling', () => {
+			it('should not send when the renderer has crashed', () => {
+				vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+
+				safeSend('test-channel', 'data');
+
+				expect(mockWebContents.send).not.toHaveBeenCalled();
+			});
+
+			it('still reaches the web feed and live windows when one renderer has crashed', () => {
+				const crashed = makeMockWindow();
+				const live = makeMockWindow();
+				vi.mocked(crashed.webContents.isCrashed!).mockReturnValue(true);
+				const send = createSafeSend(() => [crashed.window, live.window]);
+
+				send('test-channel', 'data');
+
+				expect(crashed.webContents.send).not.toHaveBeenCalled();
+				expect(live.webContents.send).toHaveBeenCalledWith('test-channel', 'data');
+				expect(broadcastBridgeEvent).toHaveBeenCalledWith('test-channel', ['data']);
+			});
+		});
+
 		describe('missing webContents handling', () => {
 			it('should not throw when webContents is null', () => {
 				const windowWithoutWebContents = {
@@ -414,6 +441,20 @@ describe('utils/safe-send', () => {
 		it('should return false when webContents is destroyed', () => {
 			vi.mocked(mockWebContents.isDestroyed!).mockReturnValue(true);
 			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+		});
+
+		// The renderer died but its WebContents lives on: a request sent to it
+		// would wait out its whole timeout, so report it unavailable up front.
+		it('should return false when the renderer has crashed', () => {
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+		});
+
+		it('should return true again once the crashed renderer is reloaded', () => {
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(false);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(true);
 		});
 
 		it('should return false when webContents is null', () => {

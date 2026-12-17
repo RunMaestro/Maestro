@@ -124,11 +124,22 @@ export function sendToInvoker(event: InvokerEvent, channel: string, ...args: unk
  * Check if a BrowserWindow's webContents is available for IPC.
  * This is useful for inline checks when safeSend cannot be used.
  *
+ * A crashed renderer counts as unavailable. Its WebContents is not destroyed,
+ * so `send()` succeeds and the message is silently lost; a request that waits
+ * for a reply then sits out its whole timeout and fails with a misleading
+ * "did not answer" error. A window whose renderer died and never came back
+ * (the crash-loop give-up in `window-crash-handlers.ts`) looked healthy to every
+ * caller this way.
+ *
  * @param win - The BrowserWindow to check (can be null or undefined)
  * @returns true if the window and webContents are available for sending messages
  */
 export function isWebContentsAvailable(
 	win: BrowserWindow | null | undefined
 ): win is BrowserWindow {
-	return !!(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed());
+	if (!win || win.isDestroyed()) return false;
+	const contents = win.webContents;
+	// `isCrashed?.()`: many callers are exercised against partial WebContents
+	// doubles that predate this check; a real WebContents always has it.
+	return !!contents && !contents.isDestroyed() && !contents.isCrashed?.();
 }
