@@ -43,7 +43,13 @@ export interface StableLinkSummary {
 	slug: string;
 	blocker: StableLinkBlocker;
 	lastPublish: StableLinkPublishResult | null;
+	/** The tunnel is up, but Cloudflare has not made its new address work yet. */
+	addressPending: boolean;
 }
+
+/** What the LIVE panel and the CLI say while `addressPending`. */
+export const STABLE_LINK_ADDRESS_PENDING_TEXT =
+	'Starting: Cloudflare needs a few minutes to make the new address work. The link opens Maestro as soon as it does.';
 
 /** What the CLI and the LIVE panel can ask for. */
 export type StableLinkAction = 'on' | 'off' | 'rotate';

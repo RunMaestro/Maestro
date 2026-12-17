@@ -28,6 +28,11 @@ import {
 	REMOTE_CONTROL_NAMED_TUNNEL_KEY,
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
+// A new tunnel address works at once here; the wait has its own test.
+vi.mock('../../../main/web-server/tunnel-address', () => ({
+	waitForTunnelAddress: vi.fn(async () => {}),
+}));
+
 import { deleteCliServerInfo } from '../../../shared/cli-server-discovery';
 import { fetchWithTimeout } from '../../../main/utils/fetchWithTimeout';
 import {
@@ -990,6 +995,7 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 			slug: SLUG,
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		});
 		expect(JSON.stringify(controller.getStatus())).not.toContain(KEY);
 	});
@@ -1124,11 +1130,13 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 		]);
 	});
 
-	it('publishes each new quick-tunnel origin, reconnects included', () => {
+	it('publishes each new quick-tunnel origin, reconnects included', async () => {
 		const { established } = harness(fakeServer(true, true), persistent, saved());
 
 		established('https://second-try.trycloudflare.com');
 
+		// The publish waits for the new address to work (mocked to work at once).
+		await vi.waitFor(() => expect(bodies()).toHaveLength(1), { interval: 5 });
 		expect(bodies()[0].body).toEqual({ key: KEY, origin: 'https://second-try.trycloudflare.com' });
 	});
 });

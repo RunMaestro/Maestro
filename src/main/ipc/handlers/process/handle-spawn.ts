@@ -282,18 +282,28 @@ export async function handleProcessSpawn(
 		};
 		const onExit = (id: string, code?: number) => {
 			if (id !== config.sessionId) return;
-			queueMicrotask(() => {
-				// ExitHandler removes the old process before emitting exit. The
-				// interactive replay listener can synchronously claim that same key;
-				// retain its writer and provider-id binding until its final exit.
-				// Skipped/failed replay leaves no replacement. Preflight cleanup
-				// calls this without an exit code and must release unconditionally.
+			// ExitHandler removes the old process before emitting exit. The
+			// interactive replay may claim that same key; retain its writer and
+			// provider-id binding until its final exit. Skipped/failed replay leaves
+			// no replacement. Preflight cleanup calls this without an exit code and
+			// must release unconditionally.
+			const settle = () => {
 				if (code !== undefined && manager.get(config.sessionId)) return;
 				if (config.toolType !== 'terminal') {
 					manager.off('exit', onExit);
 					manager.off('session-id', onSessionId);
 				}
 				release();
+			};
+			queueMicrotask(() => {
+				// The replay builds its config asynchronously (it awaits the transcript
+				// sanitize), so decide only once it has spawned, been skipped, or failed.
+				const replaying =
+					code !== undefined
+						? deps.interactiveReplayController?.replayInFlight(config.sessionId)
+						: null;
+				if (replaying) void replaying.then(settle);
+				else settle();
 			});
 		};
 		if (config.toolType !== 'terminal') {
@@ -1830,7 +1840,7 @@ async function handleProcessSpawnImpl(
 		deps.interactiveReplayController.registerInteractiveReplay(config.sessionId, {
 			configDirKey: resolvedConfigDirKey,
 			prompt: replayPrompt,
-			buildApiSpawnConfig: ({ prompt }): ProcessSpawnConfig | null => {
+			buildApiSpawnConfig: async ({ prompt }): Promise<ProcessSpawnConfig | null> => {
 				// Pull the freshest agentSessionId for this session/tab off the
 				// sessions store - maestro-p's session-id watcher may have stamped
 				// one between spawn and exit.
@@ -1858,7 +1868,7 @@ async function handleProcessSpawnImpl(
 				// turn re-sends it (see helper for the full thinking-block 400
 				// rationale). Best-effort: a failure must not abort the replay.
 				if (freshAgentSessionId) {
-					sanitizeClaudeTranscriptBeforeApiResume({
+					await sanitizeClaudeTranscriptBeforeApiResume({
 						configDirKey: resolvedConfigDirKey,
 						cwd: originalConfig.cwd,
 						agentSessionId: freshAgentSessionId,

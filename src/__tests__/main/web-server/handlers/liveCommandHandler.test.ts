@@ -270,6 +270,7 @@ describe('live_command handler', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		};
 
 		it('stable-link-get answers with the link and the status', () => {
