@@ -14,6 +14,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { spawn } from 'child_process';
+import { once } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 // Create hoisted mocks for more reliable mocking
 const mocks = vi.hoisted(() => ({
@@ -635,6 +639,71 @@ describe('Notification IPC Handlers', () => {
 			expect(result.success).toBe(false);
 			expect(result.error).toBe('No active notification process with that ID');
 		});
+
+		// A notification command runs in a shell, and users chain commands with
+		// pipes ("tee ~/log.txt | say"). SIGTERM to the shell alone leaves the
+		// pipeline running: the speech goes on, and the queue waits for it.
+		it.skipIf(process.platform === 'win32')(
+			'should stop every process in a piped command, not just the shell',
+			async () => {
+				const actual = await vi.importActual<typeof import('child_process')>('child_process');
+				let closed: Promise<unknown> | undefined;
+				vi.mocked(spawn).mockImplementationOnce(((...args: Parameters<typeof actual.spawn>) => {
+					const child = actual.spawn(...args);
+					closed = once(child, 'close');
+					return child;
+				}) as typeof spawn);
+
+				const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-notification-stop-'));
+				const pidFile = path.join(dir, 'speaker.pid');
+				const isRunning = (pid: number): boolean => {
+					try {
+						process.kill(pid, 0);
+						return true;
+					} catch {
+						return false;
+					}
+				};
+				const waitFor = async (check: () => boolean, timeoutMs: number): Promise<boolean> => {
+					const deadline = Date.now() + timeoutMs;
+					while (!check()) {
+						if (Date.now() > deadline) return false;
+						await new Promise((resolve) => setTimeout(resolve, 20));
+					}
+					return true;
+				};
+				let pid: number | undefined;
+
+				try {
+					// The second stage stands in for a speaker: it records its pid and runs on.
+					const speak = handlers.get('notification:speak')!;
+					const response = await speak(
+						{},
+						'Task finished',
+						`cat | sh -c 'echo $$ > "$1"; exec sleep 30' sh '${pidFile}'`
+					);
+					expect(response.success).toBe(true);
+					expect(
+						await waitFor(
+							() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '',
+							3000
+						)
+					).toBe(true);
+					pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+
+					const stop = handlers.get('notification:stopSpeak')!;
+					expect(await stop({}, response.notificationId)).toEqual({ success: true });
+
+					await waitFor(() => !isRunning(pid!), 4000);
+					expect(isRunning(pid)).toBe(false);
+				} finally {
+					if (pid !== undefined && isRunning(pid)) process.kill(pid, 'SIGKILL');
+					// Let the queue see the command finish before the next test resets it.
+					await closed;
+					fs.rmSync(dir, { recursive: true, force: true });
+				}
+			}
+		);
 	});
 
 	describe('notification state utilities', () => {
