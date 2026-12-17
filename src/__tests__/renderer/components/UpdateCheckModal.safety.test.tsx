@@ -583,4 +583,44 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			attemptId: entries[0]!.attemptId,
 		});
 	});
+
+	it('discards checkpoints and returns to busy warning if a different Auto Run starts on the same session during save', async () => {
+		startResumableRun();
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// Auto Run A finishes and Auto Run B starts on the same session ('agent-a') while save is in flight.
+		act(() => {
+			trackAutoRunLaunch(
+				'agent-a',
+				{ documents: [], prompt: 'second run', loopEnabled: false },
+				'/project/playbooks'
+			);
+			useBatchStore.setState({
+				batchRunStates: { 'agent-a': { ...DEFAULT_BATCH_STATE, isRunning: true } },
+			});
+			resolveSave(1);
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Auto Run will resume')).toBeInTheDocument();
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(window.maestro.autorun.discardRestartResume).toHaveBeenCalledWith(entries[0]!.attemptId);
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
 });

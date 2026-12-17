@@ -32,6 +32,7 @@ import { useRestartPendingStore, type DownloadKind } from '../stores/restartPend
 import { useIsLifecycleOwner } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import {
+	getTrackedAutoRunId,
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
 } from '../services/autoRunRestartResume';
@@ -340,10 +341,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const handleRestartNow = async () => {
 		if (!isLifecycleOwner) return;
-		const runningBatchIdsAtClick = new Set(
+		const runningBatchRunsAtClick = new Map(
 			Object.entries(useBatchStore.getState().batchRunStates)
 				.filter(([, s]) => s.isRunning)
-				.map(([id]) => id)
+				.map(([id]) => [id, getTrackedAutoRunId(id)])
 		);
 		const attempt = await runExclusiveRestartAttempt(async () => {
 			const draftResult = await saveActiveFeedbackDraftForRestart();
@@ -375,15 +376,22 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					return;
 				}
 			}
-			// Re-check draft edits, newly started Auto Runs, and (for the resumable-only
-			// path) newly started interactive agent turns before handing off to the installer.
+			// Re-check draft edits, changed Auto Runs (started, finished, or replaced
+			// on the same session), and (for the resumable-only path) newly started
+			// interactive agent turns before handing off to the installer.
 			const draftChanged = useFeedbackDraftStore.getState().draftRevision !== draftResult.revision;
 			const newInteractiveTurn =
 				onlyResumableWork && selectIsAnySessionBusy(useSessionStore.getState());
-			const newAutoRunStarted = Object.entries(useBatchStore.getState().batchRunStates).some(
-				([id, s]) => s.isRunning && !runningBatchIdsAtClick.has(id)
-			);
-			if (draftChanged || newInteractiveTurn || newAutoRunStarted) {
+			const currentBatchStates = useBatchStore.getState().batchRunStates;
+			const autoRunChanged =
+				Object.entries(currentBatchStates).some(
+					([id, s]) =>
+						s.isRunning &&
+						(!runningBatchRunsAtClick.has(id) ||
+							getTrackedAutoRunId(id) !== runningBatchRunsAtClick.get(id))
+				) ||
+				Array.from(runningBatchRunsAtClick.keys()).some((id) => !currentBatchStates[id]?.isRunning);
+			if (draftChanged || newInteractiveTurn || autoRunChanged) {
 				setSavingAutoRuns(false);
 				if (attemptId) {
 					try {
