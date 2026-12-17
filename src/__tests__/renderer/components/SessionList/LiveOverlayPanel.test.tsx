@@ -8,6 +8,7 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
 import { useLiveOverlay } from '../../../../renderer/hooks/remote/useLiveOverlay';
 import type { NamedTunnelSummary } from '../../../../shared/liveMode';
+import type { StableLinkSummary } from '../../../../shared/stableLink';
 
 let webDesktopMode = false;
 
@@ -45,6 +46,8 @@ function renderPanel(overrides: Partial<PanelProps> = {}) {
 				restartTunnel={vi.fn().mockResolvedValue(undefined)}
 				namedTunnel={null}
 				saveNamedTunnel={vi.fn().mockResolvedValue(null)}
+				stableLink={null}
+				changeStableLink={vi.fn().mockResolvedValue(null)}
 				{...overrides}
 			/>
 		</div>
@@ -108,6 +111,57 @@ describe('LiveOverlayPanel', () => {
 		expect(screen.queryByText('Remote Desktop Access')).toBeNull();
 	});
 
+	describe('stable link', () => {
+		const LINK: StableLinkSummary = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+		};
+		const NAMED: NamedTunnelSummary = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: null,
+		};
+
+		it('offers the stable link, off, while Remote Control uses a quick tunnel', async () => {
+			const changeStableLink = vi.fn().mockResolvedValue(null);
+			renderPanel({ changeStableLink });
+
+			const toggle = screen.getByRole('switch', { name: 'Stable Link' });
+			expect(toggle.getAttribute('aria-checked')).toBe('false');
+			await act(async () => {
+				fireEvent.click(toggle);
+			});
+			expect(changeStableLink).toHaveBeenCalledWith('on');
+		});
+
+		it('is hidden when your own domain already gives a fixed address', () => {
+			renderPanel({ namedTunnel: NAMED });
+			expect(screen.queryByRole('switch', { name: 'Stable Link' })).toBeNull();
+		});
+
+		it('is the Remote URL while it is on, except over a named tunnel', () => {
+			const remote = {
+				activeUrlTab: 'remote' as const,
+				tunnelStatus: 'connected' as const,
+				tunnelUrl: 'https://abc.trycloudflare.com/tok',
+				stableLink: LINK,
+			};
+			const { unmount } = renderPanel(remote);
+			expect(screen.getByText('runmaestro.ai/r/slug#tok')).toBeTruthy();
+			unmount();
+
+			renderPanel({
+				...remote,
+				tunnelUrl: 'https://maestro.example.com/tok',
+				namedTunnel: NAMED,
+			});
+			expect(screen.getByText('maestro.example.com/tok')).toBeTruthy();
+		});
+	});
+
 	describe('your own domain (named tunnel)', () => {
 		const NAMED: NamedTunnelSummary = {
 			hostname: 'maestro.example.com',
@@ -120,7 +174,9 @@ describe('LiveOverlayPanel', () => {
 			const saveNamedTunnel = vi.fn().mockResolvedValue(null);
 			renderPanel({ saveNamedTunnel });
 			expect(
-				screen.getByText(/The remote URL still changes unless you use your own domain/)
+				screen.getByText(
+					/The remote URL still changes unless you turn on Stable Link or use your own domain/
+				)
 			).toBeInTheDocument();
 
 			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
@@ -289,5 +345,93 @@ describe('useLiveOverlay named tunnel', () => {
 
 		expect(error).toBe('Enter the public hostname');
 		expect(result.current.tunnelStatus).toBe('off');
+	});
+});
+
+describe('useLiveOverlay stable link', () => {
+	const originalMaestro = (window as any).maestro;
+	const LINK = {
+		url: 'https://runmaestro.ai/r/slug#tok',
+		slug: 'slug',
+		blocker: null,
+		lastPublish: null,
+	};
+	let emit: ((state: any) => void) | null = null;
+	const getStableLink = vi.fn();
+	const setStableLink = vi.fn();
+
+	beforeEach(() => {
+		emit = null;
+		getStableLink.mockReset();
+		setStableLink.mockReset();
+		getStableLink.mockResolvedValue(LINK);
+		(window as any).maestro = {
+			...originalMaestro,
+			live: {
+				onStateChanged: vi.fn((handler: (state: any) => void) => {
+					emit = handler;
+					return vi.fn();
+				}),
+			},
+			tunnel: {
+				getStatus: vi.fn().mockResolvedValue({ isRunning: false, url: null, error: null }),
+				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
+				getNamedTunnel: vi.fn().mockResolvedValue(null),
+				getStableLink,
+				setStableLink,
+			},
+		};
+	});
+
+	afterEach(() => {
+		(window as any).maestro = originalMaestro;
+	});
+
+	it('reads the stable link when the panel opens', async () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		expect(getStableLink).not.toHaveBeenCalled();
+
+		await act(async () => {
+			result.current.setLiveOverlayOpen(true);
+		});
+
+		expect(result.current.stableLink).toEqual(LINK);
+	});
+
+	it('follows the stable link main pushes, and keeps it when a push omits it', () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		const tunnel = { isRunning: false, url: null, error: null };
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: LINK }));
+		expect(result.current.stableLink).toEqual(LINK);
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel }));
+		expect(result.current.stableLink).toEqual(LINK);
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: null }));
+		expect(result.current.stableLink).toBeNull();
+	});
+
+	it('changeStableLink applies the result and returns any error', async () => {
+		setStableLink.mockResolvedValueOnce({ success: true, stableLink: LINK });
+		setStableLink.mockResolvedValueOnce({
+			success: false,
+			error: 'Could not reach runmaestro.ai',
+			stableLink: LINK,
+		});
+		const { result } = renderHook(() => useLiveOverlay(true));
+
+		let error: string | null = 'unset';
+		await act(async () => {
+			error = await result.current.changeStableLink('on');
+		});
+		expect(setStableLink).toHaveBeenCalledWith('on');
+		expect(error).toBeNull();
+		expect(result.current.stableLink).toEqual(LINK);
+
+		await act(async () => {
+			error = await result.current.changeStableLink('off');
+		});
+		expect(error).toBe('Could not reach runmaestro.ai');
 	});
 });

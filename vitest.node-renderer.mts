@@ -92,6 +92,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/useResizablePanel.test.ts',
 	'src/__tests__/renderer/hooks/utils/useBracketTabCycle.test.ts',
 	'src/__tests__/renderer/hooks/ui/useDrawerSwipes.test.ts',
+	'src/__tests__/renderer/hooks/ui/usePersistedPanelWidth.test.tsx',
 	'src/__tests__/renderer/hooks/ui/useSidePanelFit.test.ts',
 	'src/__tests__/renderer/hooks/ui/useSwipeNavigation.test.ts',
 	'src/__tests__/renderer/hooks/unreadModeParity.test.ts',

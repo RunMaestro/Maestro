@@ -34,8 +34,12 @@ vi.mock('../../../renderer/services/hostedQueuedTurn', async (importOriginal) =>
 });
 vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/services/peerMirror')>()),
-	// A desktop host of this build: it names the queue items its Stop ended (none here).
-	interruptMirroredAgent: vi.fn(async () => ({ stoppedItemIds: [] as string[] })),
+	// A desktop host of this build: it stopped every tab asked, and names the queue items its Stop
+	// ended (none here).
+	interruptMirroredAgent: vi.fn(async () => ({
+		notStoppedTabIds: [] as string[],
+		stoppedItemIds: [] as string[],
+	})),
 }));
 
 import {
@@ -266,7 +270,10 @@ describe('interruptTurn: the queue items a Stop ended (M27)', () => {
 			crossAgentApi.cancel.mockResolvedValue({ canceled: 0 });
 			if (mode === 'hosted') {
 				// The host's own Stop names it (this build's desktop host, `interrupt_turn`).
-				vi.mocked(interruptMirroredAgent).mockResolvedValueOnce({ stoppedItemIds: ['q-9'] });
+				vi.mocked(interruptMirroredAgent).mockResolvedValueOnce({
+					notStoppedTabIds: [],
+					stoppedItemIds: ['q-9'],
+				});
 			}
 			const { sshRemoteId, sessionSshRemoteConfig, liftedTo } = createModeSession(mode);
 			seedAgent({
@@ -304,7 +311,10 @@ describe('interruptTurn: the queue items a Stop ended (M27)', () => {
 			expect(named.stoppedItemIds).toEqual(['q-9']);
 
 			if (mode === 'hosted') {
-				vi.mocked(interruptMirroredAgent).mockResolvedValueOnce({ stoppedItemIds: [] });
+				vi.mocked(interruptMirroredAgent).mockResolvedValueOnce({
+					notStoppedTabIds: [],
+					stoppedItemIds: [],
+				});
 			}
 			const composed = await interruptTurn('agent-1', { tabId: 'tab-a' });
 			expect(composed.stoppedItemIds).toEqual([]);
@@ -715,7 +725,7 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 	// Parity M25: a consult Stop may have ended waits for the host's answer to the Stop, because a
 	// start the host reported before it ran before the host stopped anything.
 	it.each([
-		['answers', async () => ({ waitingAtStop: ['w1'] })],
+		['answers', async () => ({ notStoppedTabIds: [], waitingAtStop: ['w1'] })],
 		['fails', async () => Promise.reject(new Error('link down'))],
 	] as const)(
 		'hosted: Stop settles the consults it left waiting only once the host %s (M25)',
@@ -749,7 +759,7 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 			);
 			// With the host's own list at the Stop, when the host gave it.
 			expect(vi.mocked(settleStoppedHostStartMentions).mock.calls[0][1]).toEqual(
-				outcome === 'answers' ? { waitingAtStop: ['w1'] } : undefined
+				outcome === 'answers' ? { notStoppedTabIds: [], waitingAtStop: ['w1'] } : undefined
 			);
 		}
 	);
@@ -840,6 +850,37 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 
 		expect(interruptMirroredAgent).toHaveBeenCalled();
 		expect(tab('tab-a').logs.some((l) => l.text === TURN_CANCELED_NOTE)).toBe(false);
+	});
+
+	// Pedsidian, 2026-12-17: a host whose stored record outlived its turn reported the tab busy for
+	// 11 hours; Stop reached the host, which had no turn to end, and the tab stayed "Thinking".
+	it('hosted: a busy tab the host says has no turn to stop ends here, and only that tab', async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		vi.mocked(interruptMirroredAgent).mockResolvedValueOnce({
+			notStoppedTabIds: ['tab-a'],
+			stoppedItemIds: [],
+		});
+		const { sshRemoteId, sessionSshRemoteConfig, liftedTo } = createModeSession('hosted');
+		seedAgent({ sshRemoteId, sessionSshRemoteConfig, liftedTo });
+
+		const result = await interruptTurn('agent-1', { tabId: 'tab-a' });
+
+		expect(result).toMatchObject({ success: true, stoppedTabIds: ['tab-a'] });
+		expect(tab('tab-a').state).toBe('idle');
+		expect(tab('tab-a').thinkingStartTime).toBeUndefined();
+		expect(tab('tab-b').state).toBe('busy');
+		expect(agent().state).toBe('busy');
+	});
+
+	it('hosted: a tab the host stopped is left for the host to report idle', async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const { sshRemoteId, sessionSshRemoteConfig, liftedTo } = createModeSession('hosted');
+		seedAgent({ sshRemoteId, sessionSshRemoteConfig, liftedTo });
+
+		await interruptTurn('agent-1', { tabId: 'tab-a' });
+
+		// The host's own report draws the end of a turn it stopped, with the note it writes.
+		expect(tab('tab-a').state).toBe('busy');
 	});
 });
 

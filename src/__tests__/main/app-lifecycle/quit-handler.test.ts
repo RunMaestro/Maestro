@@ -61,6 +61,11 @@ vi.mock('../../../main/tunnel-manager', () => ({
 	},
 }));
 
+const markStableLinkOffline = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/web-server/live-mode', () => ({
+	getLiveModeController: () => ({ markStableLinkOffline }),
+}));
+
 // Mock power-manager for the typeof import
 vi.mock('../../../main/power-manager', () => ({
 	powerManager: {
@@ -595,6 +600,11 @@ describe('app-lifecycle/quit-handler', () => {
 			const clearOrder = mockPowerManager.clearAllReasons.mock.invocationCallOrder[0];
 			expect(killOrder).toBeLessThan(clearOrder);
 			expect(mockTunnelManager.stop).toHaveBeenCalled();
+			// The stable link relay hears "offline" before the tunnel goes down.
+			expect(markStableLinkOffline).toHaveBeenCalled();
+			expect(markStableLinkOffline.mock.invocationCallOrder[0]).toBeLessThan(
+				mockTunnelManager.stop.mock.invocationCallOrder[0]
+			);
 			expect(mockWebServer.stop).toHaveBeenCalled();
 			expect(deps.closeStatsDB).toHaveBeenCalled();
 		});

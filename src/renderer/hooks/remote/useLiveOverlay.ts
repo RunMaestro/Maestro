@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, RefObject } from 'react';
 import { useClickOutside } from '../ui';
 import { logger } from '../../utils/logger';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
+import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
 
 /**
  * Tunnel status states for remote access via Cloudflare tunnel
@@ -52,6 +53,12 @@ export interface UseLiveOverlayReturn {
 	 */
 	saveNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<string | null>;
 
+	// Stable link (one fixed address through runmaestro.ai)
+	/** The stable link (no write key), or null while it is off */
+	stableLink: StableLinkSummary | null;
+	/** Turn it on, off, or replace it. Resolves with an error message, or null on success. */
+	changeStableLink: (action: StableLinkAction) => Promise<string | null>;
+
 	// Copy flash state
 	/** Flash message shown after copying URL */
 	copyFlash: string | null;
@@ -96,6 +103,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	const [tunnelError, setTunnelError] = useState<string | null>(null);
 	const [activeUrlTab, setActiveUrlTab] = useState<UrlTab>('local');
 	const [namedTunnel, setNamedTunnel] = useState<NamedTunnelSummary | null>(null);
+	const [stableLink, setStableLink] = useState<StableLinkSummary | null>(null);
 
 	// Copy flash state
 	const [copyFlash, setCopyFlashState] = useState<string | null>(null);
@@ -150,6 +158,15 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			})
 			.catch((error: unknown) => {
 				logger.error('[useLiveOverlay] Failed to read the named tunnel:', undefined, error);
+			});
+		// The stable link's URL carries the access token, which the Live server holds.
+		window.maestro?.tunnel
+			?.getStableLink?.()
+			.then((summary) => {
+				if (!cancelled) setStableLink(summary ?? null);
+			})
+			.catch((error: unknown) => {
+				logger.error('[useLiveOverlay] Failed to read the stable link:', undefined, error);
 			});
 		return () => {
 			cancelled = true;
@@ -257,6 +274,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			tunnelPushSeqRef.current += 1;
 			// A push from an older main omits the field; keep what we have then.
 			if (state.namedTunnel !== undefined) setNamedTunnel(state.namedTunnel);
+			if (state.stableLink !== undefined) setStableLink(state.stableLink);
 			// Live going off is handled by the isLiveMode reset above.
 			if (!state.live) return;
 			if (state.remoteControl && state.remoteControlUrl) {
@@ -418,6 +436,17 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		[tunnelStatus]
 	);
 
+	const changeStableLink = useCallback(async (action: StableLinkAction): Promise<string | null> => {
+		try {
+			const result = await window.maestro.tunnel.setStableLink(action);
+			setStableLink(result.stableLink);
+			return result.success ? null : (result.error ?? 'Failed to change the stable link');
+		} catch (error) {
+			logger.error('[changeStableLink] Failed to change the stable link:', undefined, error);
+			return error instanceof Error ? error.message : 'Failed to change the stable link';
+		}
+	}, []);
+
 	return {
 		// Overlay state
 		liveOverlayOpen,
@@ -438,6 +467,10 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		// Named tunnel
 		namedTunnel,
 		saveNamedTunnel,
+
+		// Stable link
+		stableLink,
+		changeStableLink,
 
 		// Copy flash state
 		copyFlash,

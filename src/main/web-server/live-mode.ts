@@ -29,6 +29,9 @@
  * - Remote Control runs the user's own Cloudflare tunnel when one is saved on
  *   this machine (`REMOTE_CONTROL_NAMED_TUNNEL_KEY`), so its address stays the
  *   same across restarts; otherwise a quick tunnel with a new address each start.
+ * - The stable link gives a quick tunnel one fixed address through runmaestro.ai.
+ *   This module decides when the relay hears a new origin or "offline";
+ *   `stable-link.ts` owns the stored identity and the HTTP.
  */
 
 import { logger } from '../utils/logger';
@@ -51,11 +54,37 @@ import {
 	type RemoteControlSetResult,
 } from '../../shared/liveMode';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
+import {
+	isStableLinkAction,
+	relayOriginFromTunnelUrl,
+	stableLinkUrl,
+	type StableLinkAction,
+	type StableLinkBlocker,
+	type StableLinkConfig,
+	type StableLinkSummary,
+} from '../../shared/stableLink';
+import {
+	cancelStableLinkPublish,
+	clearStableLink,
+	createStableLink,
+	deleteStableLinkFromRelay,
+	getLastStableLinkPublish,
+	publishStableLink,
+	readStableLink,
+	setStableLinkChangeListener,
+	stableLinkBaseUrl,
+} from './stable-link';
 
 const LOG_CONTEXT = 'LiveMode';
 
 /** One queue key: every switch runs strictly after the previous one. */
 const SWITCH_KEY = 'live';
+
+/**
+ * Stable link changes queue among themselves, apart from the switches: each can
+ * wait on runmaestro.ai, and Live off must never wait behind that.
+ */
+const STABLE_LINK_QUEUE_KEY = 'stable-link';
 
 // ============================================================================
 // Persistent Web Link memory
@@ -138,8 +167,18 @@ export const REMOTE_CONTROL_NAMED_TUNNEL_KEY = 'remoteControlNamedTunnel';
 export interface MachineLocalStore {
 	get(key: 'remoteControlWasOn'): boolean | undefined;
 	get(key: 'remoteControlNamedTunnel'): unknown;
+	get(key: 'remoteControlStableLink'): unknown;
 	set(key: 'remoteControlWasOn', value: boolean): void;
 	set(key: 'remoteControlNamedTunnel', value: NamedTunnelConfig | null): void;
+	set(key: 'remoteControlStableLink', value: StableLinkConfig | null): void;
+}
+
+/** What turning the stable link on or off, or replacing it, answers. */
+export interface SetStableLinkResult {
+	success: boolean;
+	error?: string;
+	/** The stable link after the call (never its write key), or null while it is off. */
+	stableLink: StableLinkSummary | null;
 }
 
 /** What saving or clearing the named tunnel answers. */
@@ -255,6 +294,25 @@ export interface LiveModeController {
 	 */
 	setNamedTunnel(input: { hostname: string; tunnel: string } | null): Promise<SetNamedTunnelResult>;
 	/**
+	 * The stable link through runmaestro.ai: the link to bookmark (never its
+	 * write key), why it cannot forward yet, and how the last update to the relay
+	 * went. Null while it is off.
+	 */
+	getStableLink(): StableLinkSummary | null;
+	/**
+	 * Turn the stable link on (keeps an existing link), off (runmaestro.ai
+	 * forgets it), or replace it (the old link stops working). Off and rotate
+	 * remove the old link from the relay first and stop if they cannot: saying
+	 * the link is gone while it still forwards would be worse than an error.
+	 */
+	setStableLink(action: StableLinkAction): Promise<SetStableLinkResult>;
+	/**
+	 * Tell the stable link relay this Maestro is offline, so its page says so
+	 * instead of forwarding to a dead tunnel. Not awaited: the quit path cannot
+	 * wait on the network, and a lost update only leaves a dead forward behind.
+	 */
+	markStableLinkOffline(): void;
+	/**
 	 * At launch, turn Live back on when the user has a Persistent Web Link and
 	 * Live was on when Maestro last ran (quit, crash, or update restart). A
 	 * no-op otherwise, and when "start the web interface automatically" is on:
@@ -351,6 +409,35 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		return summarizeNamedTunnel(config, port);
 	}
 
+	/** The access token the stable link carries, or null when there is none to give. */
+	function stableLinkToken(): string | null {
+		if (isLive()) return getWebServer()?.getSecurityToken() || null;
+		if (!settingsStore.get<boolean>('persistentWebLink', false)) return null;
+		const stored = settingsStore.get<string | null>('webAuthToken', null);
+		return typeof stored === 'string' && /^[0-9a-f-]{36}$/i.test(stored) ? stored : null;
+	}
+
+	function getStableLink(): StableLinkSummary | null {
+		const config = readStableLink(deps.machineLocalStore);
+		if (!config) return null;
+		const token = stableLinkToken();
+		let blocker: StableLinkBlocker = null;
+		if (readNamedTunnel()) blocker = 'named-tunnel';
+		else if (!settingsStore.get<boolean>('persistentWebLink', false)) {
+			blocker = 'persistent-link-off';
+		}
+		return {
+			url: token ? stableLinkUrl(config.slug, token, stableLinkBaseUrl()) : null,
+			slug: config.slug,
+			blocker,
+			lastPublish: getLastStableLinkPublish(config.slug),
+		};
+	}
+
+	function markStableLinkOffline(): void {
+		void publishStableLink(deps.machineLocalStore, null);
+	}
+
 	function getStatus(): LiveModeStatus {
 		const live = isLive();
 		return {
@@ -358,6 +445,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			url: live ? (getWebServer()?.getSecureUrl() ?? null) : null,
 			...readTunnel(),
 			namedTunnel: getNamedTunnel(),
+			stableLink: getStableLink(),
 			revision,
 			...(lastError ? { lastError } : {}),
 		};
@@ -392,6 +480,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				remoteControlUrl: status.remoteControlUrl,
 				...(status.remoteControlError ? { remoteControlError: status.remoteControlError } : {}),
 				namedTunnel: status.namedTunnel ?? null,
+				stableLink: status.stableLink ?? null,
 			});
 		} catch (error) {
 			logger.warn(`Failed to broadcast Live state: ${errorText(error)}`, LOG_CONTEXT);
@@ -402,10 +491,17 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	// never returns through startRemoteControlBody. Remember it here; stopping
 	// the tunnel or Live still clears the memory. Push the new state too: after a
 	// failed first attempt the LIVE pill shows off and would never see the tunnel.
-	deps.tunnel.onEstablished?.(() => {
+	deps.tunnel.onEstablished?.((url) => {
 		rememberRemoteControl(deps.machineLocalStore, true);
+		// Every connect, reconnects included, gets a new quick-tunnel origin: tell
+		// the stable link relay. A named tunnel has no relay origin, so the relay is
+		// told this Maestro is offline there rather than left on a dead address.
+		void publishStableLink(deps.machineLocalStore, relayOriginFromTunnelUrl(url));
 		broadcastState();
 	});
+
+	// A publish settles after the tunnel call returned; push it to the LIVE panel.
+	setStableLinkChangeListener(broadcastState);
 
 	/**
 	 * Settle the one restore decision of this process. Every Live start calls
@@ -463,6 +559,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		} catch (error) {
 			logger.error(`Failed to stop the tunnel before Live off: ${errorText(error)}`, LOG_CONTEXT);
 		}
+		markStableLinkOffline();
 	}
 
 	/**
@@ -697,6 +794,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		rememberRemoteControl(deps.machineLocalStore, false);
 		await deps.tunnel.stop();
 		rememberRemoteControl(deps.machineLocalStore, false);
+		markStableLinkOffline();
 		return { success: true };
 	}
 
@@ -766,6 +864,63 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		});
 	}
 
+	async function setStableLink(action: StableLinkAction): Promise<SetStableLinkResult> {
+		const store = deps.machineLocalStore;
+		if (!store) {
+			return {
+				success: false,
+				error: 'Live mode control is not ready yet. Retry once the app has finished starting.',
+				stableLink: null,
+			};
+		}
+		if (!isStableLinkAction(action)) {
+			return {
+				success: false,
+				error: `Unknown stable link action: ${String(action)}`,
+				stableLink: getStableLink(),
+			};
+		}
+		return queue.enqueue(STABLE_LINK_QUEUE_KEY, async () => {
+			const existing = readStableLink(store);
+			if (action !== 'on' && existing) {
+				cancelStableLinkPublish();
+				const removed = await deleteStableLinkFromRelay(existing);
+				if (!removed.ok) {
+					return {
+						success: false,
+						error: `${removed.error} The current link still works; try again.`,
+						stableLink: getStableLink(),
+					};
+				}
+			}
+
+			if (action === 'off') {
+				clearStableLink(store);
+				logger.info('Stable link turned off', LOG_CONTEXT);
+			} else if (action === 'rotate' || !existing) {
+				createStableLink(store);
+				logger.info(
+					action === 'rotate' ? 'Stable link replaced' : 'Stable link turned on',
+					LOG_CONTEXT
+				);
+			}
+
+			if (action !== 'off') {
+				let tunnel: TunnelStatus | null = null;
+				try {
+					tunnel = deps.tunnel.getStatus();
+				} catch {
+					// A tunnel manager that cannot answer is not running a tunnel.
+				}
+				// Not awaited: the relay may retry for a while. The panel follows the
+				// result through live:stateChanged.
+				if (tunnel?.isRunning) void publishStableLink(store, relayOriginFromTunnelUrl(tunnel.url));
+			}
+			broadcastState();
+			return { success: true, stableLink: getStableLink() };
+		});
+	}
+
 	async function restorePersistent(): Promise<{ restored: boolean; error?: string }> {
 		if (!settingsStore.get<boolean>('persistentWebLink', false)) return { restored: false };
 		if (!settingsStore.get<boolean>(LIVE_MODE_WAS_ON_KEY, false)) return { restored: false };
@@ -796,6 +951,9 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		stopRemoteControl: () => remoteControlSwitch(stopRemoteControlBody),
 		getNamedTunnel,
 		setNamedTunnel,
+		getStableLink,
+		setStableLink,
+		markStableLinkOffline,
 	};
 }
 

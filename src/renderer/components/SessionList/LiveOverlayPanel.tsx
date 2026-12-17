@@ -12,6 +12,8 @@ import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isImeComposing } from '../../utils/ime';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import { NamedTunnelSection } from './NamedTunnelSection';
+import { StableLinkSection } from './StableLinkSection';
+import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
 
 /**
  * "On" in this panel is green rather than the theme accent: the URL, the dot
@@ -48,6 +50,8 @@ interface LiveOverlayPanelProps {
 	restartTunnel: () => Promise<void>;
 	namedTunnel: NamedTunnelSummary | null;
 	saveNamedTunnel: (input: { hostname: string; tunnel: string } | null) => Promise<string | null>;
+	stableLink: StableLinkSummary | null;
+	changeStableLink: (action: StableLinkAction) => Promise<string | null>;
 }
 
 export const LiveOverlayPanel = memo(function LiveOverlayPanel({
@@ -75,6 +79,8 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	restartTunnel,
 	namedTunnel,
 	saveNamedTunnel,
+	stableLink,
+	changeStableLink,
 }: LiveOverlayPanelProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [isPersistPending, setIsPersistPending] = useState(false);
@@ -114,6 +120,12 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 		await restartWebServer();
 		await restartTunnel();
 	}, [isLiveMode, restartWebServer, restartTunnel]);
+
+	// With the stable link on, the Remote URL and its QR code are the fixed
+	// runmaestro.ai link, not this run's trycloudflare.com address. A named
+	// tunnel already has a fixed address of its own.
+	const useStableLink = !!stableLink?.url && !namedTunnel;
+	const remoteUrl = useStableLink ? stableLink!.url : tunnelUrl;
 
 	const handlePersistToggle = useCallback(async () => {
 		setIsPersistPending(true);
@@ -287,6 +299,17 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						)}
 					</div>
 
+					{/* Stable Link: one fixed remote address through runmaestro.ai */}
+					{cloudflaredInstalled !== false && (!namedTunnel || stableLink) && (
+						<StableLinkSection
+							theme={theme}
+							stableLink={stableLink}
+							changeStableLink={changeStableLink}
+							activeColor={LIVE_ON_COLOR}
+							setCopyFlash={setCopyFlash}
+						/>
+					)}
+
 					{/* Persistent Web Link Toggle */}
 					<div className="flex items-center justify-between gap-2">
 						<div>
@@ -299,7 +322,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							>
 								{namedTunnel
 									? 'Same local and remote URL after restarts and updates.'
-									: 'Same local URL after restarts and updates. The remote URL still changes unless you use your own domain.'}
+									: stableLink
+										? 'Same local URL and stable link after restarts and updates.'
+										: 'Same local URL after restarts and updates. The remote URL still changes unless you turn on Stable Link or use your own domain.'}
 							</div>
 						</div>
 
@@ -419,9 +444,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							className={`flex-1 text-xs-plus font-mono truncate select-all ${
 								activeUrlTab === 'local' ? 'text-green-400' : 'text-blue-400'
 							}`}
-							title={activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl || ''}
+							title={activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || ''}
 						>
-							{(activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl || '').replace(
+							{(activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || '').replace(
 								/^https?:\/\//,
 								''
 							)}
@@ -429,11 +454,15 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						<button
 							type="button"
 							onClick={() => {
-								const url = activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl;
+								const url = activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl;
 								if (url) {
 									safeClipboardWrite(url);
 									setCopyFlash(
-										activeUrlTab === 'local' ? 'Local URL copied!' : 'Remote URL copied!'
+										activeUrlTab === 'local'
+											? 'Local URL copied!'
+											: useStableLink
+												? 'Stable link copied!'
+												: 'Remote URL copied!'
 									);
 								}
 							}}
@@ -445,7 +474,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						<button
 							type="button"
 							onClick={() => {
-								const url = activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl;
+								const url = activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl;
 								if (url) openUrl(url);
 							}}
 							className="p-1.5 rounded hover:bg-white/10 transition-colors shrink-0"
@@ -459,7 +488,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 					<div className="relative">
 						<div className="p-2 rounded" style={{ backgroundColor: 'white' }}>
 							<QRCodeSVG
-								value={activeUrlTab === 'local' ? webInterfaceUrl : tunnelUrl || webInterfaceUrl}
+								value={activeUrlTab === 'local' ? webInterfaceUrl : remoteUrl || webInterfaceUrl}
 								size={220}
 								bgColor="#FFFFFF"
 								fgColor="#000000"

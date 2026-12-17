@@ -384,6 +384,28 @@ describe('project resource translation', () => {
 		expect(metadata.score).toBeNull();
 		expect(() => canonicalJson(metadata)).not.toThrow();
 	});
+	// Pedsidian: one skill with an unquoted ": " in its description blocked the whole conversation.
+	it('reads frontmatter Claude Code accepts but YAML refuses, and only warns about that file', () => {
+		const artifact = translationArtifact(
+			'skill',
+			'/home/.claude/skills/review/SKILL.md',
+			'skills/review/SKILL.md',
+			Buffer.from(
+				'---\nname: review\ndescription: Use when: the user asks for a review\n---\nReview it.\n'
+			)
+		);
+		const result = projectResourceDefinition(artifact, 'codex');
+		expect(result.metadata).toEqual({
+			name: 'review',
+			description: 'Use when: the user asks for a review',
+		});
+		expect(result.body).toBe('Review it.\n');
+		const invalid = result.limitations.filter((l) => l.code === 'invalid-frontmatter');
+		expect(invalid).toEqual([
+			expect.objectContaining({ severity: 'warning', artifactId: artifact.id }),
+		]);
+		expect(result.limitations.some((l) => l.severity === 'block')).toBe(false);
+	});
 	it('writes TOML datetimes as text so the plan can be fingerprinted', () => {
 		const artifact = translationArtifact(
 			'subagent',

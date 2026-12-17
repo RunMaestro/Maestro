@@ -146,7 +146,7 @@ describe('linked station membership', () => {
 			const [reused] = rows();
 			expect(reused.liftedTo?.peer).toBe(original.peerId);
 			expect(await sendHostedTurn(reused, 'tab', 'hello', [])).toEqual({ status: 'started' });
-			expect(await interruptHostedTurn(reused, 'tab')).toEqual({});
+			expect(await interruptHostedTurn(reused, 'tab')).toEqual({ notStoppedTabIds: [] });
 			expect(act.mock.calls).toEqual([
 				[
 					{ remoteId: original.remoteId },
@@ -479,7 +479,7 @@ describe('linked station membership', () => {
 			expect(rows().map((row) => row.id)).toEqual([legacy.id]);
 			const [row] = rows();
 			expect(await sendHostedTurn(row, 'tab', 'hello', [])).toEqual({ status: 'started' });
-			expect(await interruptHostedTurn(row, 'tab')).toEqual({});
+			expect(await interruptHostedTurn(row, 'tab')).toEqual({ notStoppedTabIds: [] });
 			expect(act.mock.calls).toEqual([
 				[
 					{ remoteId: oldReport.remoteId },

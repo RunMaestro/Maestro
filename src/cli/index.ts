@@ -2848,6 +2848,10 @@ registerGroup(
 			},
 			(options) => liveCmd.liveTunnelConfig(options),
 		],
+		'stable-link [action]': [
+			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
+			(action, options) => liveCmd.liveStableLink(action, options),
+		],
 	},
 	{ json: true }
 );

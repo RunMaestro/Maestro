@@ -5,7 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	RECALL_FACET_BOUNDS,
+	RECALL_FACET_SHARE,
 	RECALL_PREVIEW_BOUNDS,
+	RECALL_PREVIEW_SHARE,
 	RECALL_RESULTS_MIN_WIDTH,
 	layoutRecallColumns,
 } from '../../../../renderer/components/Recall/recallColumns';
@@ -23,6 +25,28 @@ describe('layoutRecallColumns', () => {
 		expect(layout.previewWidth).toBe(600);
 	});
 
+	it('gives unstored columns their share of the modal: filters narrowest, preview widest', () => {
+		const bodyWidth = 1300;
+		const layout = layoutRecallColumns(bodyWidth, null, null);
+		expect(layout.facetWidth).toBe(Math.round(bodyWidth * RECALL_FACET_SHARE));
+		expect(layout.previewWidth).toBe(Math.round(bodyWidth * RECALL_PREVIEW_SHARE));
+		const resultsWidth = bodyWidth - layout.facetWidth - layout.previewWidth;
+		expect(layout.facetWidth).toBeLessThan(resultsWidth);
+		expect(resultsWidth).toBeLessThan(layout.previewWidth);
+	});
+
+	it('mixes a stored width with the share of an unstored column', () => {
+		const layout = layoutRecallColumns(1300, 300, null);
+		expect(layout.facetWidth).toBe(300);
+		expect(layout.previewWidth).toBe(Math.round(1300 * RECALL_PREVIEW_SHARE));
+	});
+
+	it('uses the fixed defaults for unstored columns before the first measure', () => {
+		const layout = layoutRecallColumns(0, null, null);
+		expect(layout.facetWidth).toBe(RECALL_FACET_BOUNDS.defaultWidth);
+		expect(layout.previewWidth).toBe(RECALL_PREVIEW_BOUNDS.defaultWidth);
+	});
+
 	it('shrinks the preview before the filters when the modal is narrow', () => {
 		const layout = layoutRecallColumns(1000, 300, 800);
 		expect(layout.facetWidth).toBe(300);
@@ -32,16 +56,20 @@ describe('layoutRecallColumns', () => {
 	it('keeps the results list at its minimum at any modal width the modal allows', () => {
 		// 720 is the modal's minimum width.
 		for (const bodyWidth of [720, 900, 1200, 2400]) {
-			const layout = layoutRecallColumns(
-				bodyWidth,
-				RECALL_FACET_BOUNDS.maxWidth,
-				RECALL_PREVIEW_BOUNDS.maxWidth
-			);
-			expect(bodyWidth - layout.facetWidth - layout.previewWidth).toBeGreaterThanOrEqual(
-				RECALL_RESULTS_MIN_WIDTH
-			);
-			expect(layout.facetWidth).toBeGreaterThanOrEqual(RECALL_FACET_BOUNDS.minWidth);
-			expect(layout.previewWidth).toBeGreaterThanOrEqual(RECALL_PREVIEW_BOUNDS.minWidth);
+			for (const layout of [
+				layoutRecallColumns(
+					bodyWidth,
+					RECALL_FACET_BOUNDS.maxWidth,
+					RECALL_PREVIEW_BOUNDS.maxWidth
+				),
+				layoutRecallColumns(bodyWidth, null, null),
+			]) {
+				expect(bodyWidth - layout.facetWidth - layout.previewWidth).toBeGreaterThanOrEqual(
+					RECALL_RESULTS_MIN_WIDTH
+				);
+				expect(layout.facetWidth).toBeGreaterThanOrEqual(RECALL_FACET_BOUNDS.minWidth);
+				expect(layout.previewWidth).toBeGreaterThanOrEqual(RECALL_PREVIEW_BOUNDS.minWidth);
+			}
 		}
 	});
 

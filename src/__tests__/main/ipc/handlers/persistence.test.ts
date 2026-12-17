@@ -6642,6 +6642,33 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		// Pedsidian: a raw save of the live agent mid-turn wrote a tab busy, every tracked save after
+		// it read the field as unchanged, and the finished tab stayed busy on disk for good.
+		it('never stores an AI tab mid-turn, and heals a busy tab an earlier save left', async () => {
+			const busyTab = { id: 'tab', state: 'busy', thinkingStartTime: 1_797_489_415_873 };
+			const stored = makeSession({ aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }] });
+			const baseline = makeSession({
+				aiTabs: [
+					{ id: 'tab', state: 'idle' },
+					{ id: 'idle-tab', state: 'idle' },
+				],
+			});
+			mockSessionsStore.get.mockReturnValue([stored]);
+			expect(
+				await invoke('sessions:setMany', [{ ...baseline, name: 'Renamed' }], [], [baseline])
+			).toBe(true);
+			const [saved] = lastSavedSessions();
+			expect(saved.name).toBe('Renamed');
+			expect(saved.aiTabs).toEqual([
+				{ id: 'tab', state: 'idle', thinkingStartTime: undefined },
+				{ id: 'idle-tab', state: 'idle' },
+			]);
+
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+			await invoke('sessions:setMany', [makeSession({ aiTabs: [busyTab] })], []);
+			expect(lastSavedSessions()[0].aiTabs[0]).toMatchObject({ state: 'idle' });
+		});
+
 		// `create-worktree` confirms the child it returns with a save whose baseline
 		// is that same record: "this window changed nothing". The reply waits on
 		// this contract, so it is pinned here at the handler.
@@ -7852,14 +7879,14 @@ describe('persistence IPC handlers', () => {
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
 			mockSessionsStore.get.mockReturnValue([]);
 			await invoke('sessions:setMany', [
-				makeSession({ aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }] }),
+				makeSession({ aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'saved' }] }] }),
 			]);
 			expect(peer.webContents.send).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
 				expect.objectContaining({
 					added: [
 						expect.objectContaining({
-							aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }],
+							aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'saved' }] }],
 						}),
 					],
 				})
@@ -7979,7 +8006,7 @@ describe('persistence IPC handlers', () => {
 			const existing = makeSession({
 				createdAt: 1,
 				id: 'existing-agent',
-				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
+				aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'before' }] }],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invoke('sessions:setMany', [
@@ -7988,6 +8015,7 @@ describe('persistence IPC handlers', () => {
 					aiTabs: [
 						{
 							id: 't1',
+							state: 'idle',
 							logs: [
 								{ id: 'l1', text: 'before' },
 								{ id: 'l2', text: 'streamed-only' },
@@ -8009,7 +8037,9 @@ describe('persistence IPC handlers', () => {
 				createdAt: 1,
 				id: 'sparse-agent',
 				name: 'Before',
-				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] }],
+				aiTabs: [
+					{ id: 't1', state: 'idle', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] },
+				],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invoke('sessions:setMany', [{ ...existing, name: 'After' }]);
@@ -8064,7 +8094,9 @@ describe('persistence IPC handlers', () => {
 			const existing = makeSession({
 				id: 'desktop-sparse',
 				name: 'Before',
-				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] }],
+				aiTabs: [
+					{ id: 't1', state: 'idle', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] },
+				],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invokeWith('sessions:setMany', { sender: sender.webContents }, [
@@ -8744,6 +8776,7 @@ describe('persistence IPC handlers', () => {
 					aiTabs: [
 						{
 							id: 'one',
+							state: 'idle',
 							logs: [{ id: 'log', text: 'old' }],
 							hasUnread: true,
 							inputValue: 'host draft',
@@ -8764,7 +8797,7 @@ describe('persistence IPC handlers', () => {
 									],
 									hasUnread: false,
 								},
-								{ id: 'host-new-tab', logs: [] },
+								{ id: 'host-new-tab', state: 'idle', logs: [] },
 							],
 							executionQueue: [],
 						},
@@ -8790,7 +8823,7 @@ describe('persistence IPC handlers', () => {
 						],
 						hasUnread: false,
 					},
-					{ id: 'host-new-tab', logs: [] },
+					{ id: 'host-new-tab', state: 'idle', logs: [] },
 				]);
 			}
 		);

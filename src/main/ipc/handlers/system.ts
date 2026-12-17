@@ -28,6 +28,7 @@ import { checkForUpdates, listRollbackTargets } from '../../update-checker';
 import { sendCheckin } from '../../checkin';
 import { setAllowPrerelease } from '../../auto-updater';
 import { getLiveModeController } from '../../web-server/live-mode';
+import type { StableLinkAction } from '../../../shared/stableLink';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
 import { MaestroSettings, SessionsData } from './persistence';
@@ -524,6 +525,19 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			return liveMode.setNamedTunnel(input);
 		}
 	);
+
+	// The stable link through runmaestro.ai, through the same controller
+	// `maestro-cli live stable-link` reaches. The read never returns the write key.
+	ipcMain.handle(
+		'tunnel:getStableLink',
+		async () => getLiveModeController()?.getStableLink() ?? null
+	);
+
+	ipcMain.handle('tunnel:setStableLink', async (_event, action: StableLinkAction) => {
+		const liveMode = getLiveModeController();
+		if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, stableLink: null };
+		return liveMode.setStableLink(action);
+	});
 
 	// ============ App Handlers ============
 

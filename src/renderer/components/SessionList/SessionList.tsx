@@ -890,6 +890,8 @@ function SessionListInner(props: SessionListProps) {
 		setActiveUrlTab,
 		namedTunnel,
 		saveNamedTunnel,
+		stableLink,
+		changeStableLink,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
@@ -2178,6 +2180,8 @@ function SessionListInner(props: SessionListProps) {
 												restartTunnel={restartTunnel}
 												namedTunnel={namedTunnel}
 												saveNamedTunnel={saveNamedTunnel}
+												stableLink={stableLink}
+												changeStableLink={changeStableLink}
 											/>
 										</Suspense>
 									)}
