@@ -57,14 +57,13 @@ import { SETTINGS_METADATA } from '../../shared/settingsMetadata';
 import { SETTINGS_DEFAULTS } from '../../main/stores/defaults';
 import {
 	DEFAULT_MODEL_MAP,
-	SESSION_PROVIDER_SLOT,
 	type ModelMap,
 	type ModelMapSlot,
 } from '../../shared/local-models/model-map';
 
 /** A Model Map whose Housekeeping slot is `housekeeping`, the Agent slot on the session provider. */
 function housekeepingOn(housekeeping: ModelMapSlot): ModelMap {
-	return { agent: SESSION_PROVIDER_SLOT, housekeeping };
+	return { ...DEFAULT_MODEL_MAP, housekeeping };
 }
 
 /** System Two tasks that follow a Model Map slot and keep a provider path of their own. */
@@ -363,8 +362,8 @@ describe('resolveLocalModelAssignment', () => {
 		);
 		expect(
 			inheritsProviderWithoutAgentPath(undefined, 'git-drafts', {
+				...DEFAULT_MODEL_MAP,
 				agent: local,
-				housekeeping: SESSION_PROVIDER_SLOT,
 			})
 		).toBeNull();
 		expect(
@@ -374,7 +373,7 @@ describe('resolveLocalModelAssignment', () => {
 
 	it('names the Agent slot when a model-only task on it is off', () => {
 		const map: ModelMap = {
-			agent: SESSION_PROVIDER_SLOT,
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 		};
 		const stored = { 'spoken-notices': AGENT_MODEL_ASSIGNMENT };
@@ -626,7 +625,7 @@ describe('Model Map inheritance', () => {
 	);
 
 	it('resolves each task through the slot it points at', () => {
-		const map: ModelMap = { agent: endpoint, housekeeping: local };
+		const map: ModelMap = { ...DEFAULT_MODEL_MAP, agent: endpoint, housekeeping: local };
 		const resolved = resolveLocalModelAssignments(
 			{ 'tab-naming': AGENT_MODEL_ASSIGNMENT, 'git-drafts': HOUSEKEEPING_MODEL_ASSIGNMENT },
 			map
@@ -645,6 +644,7 @@ describe('Model Map inheritance', () => {
 	it('includes inherited tasks in model and endpoint removal warnings', () => {
 		expect(
 			tasksUsingLocalModel({ 'tab-summary': { type: 'off' } }, local.modelId, {
+				...DEFAULT_MODEL_MAP,
 				agent: local,
 				housekeeping: local,
 			}).map((task) => task.id)
@@ -658,6 +658,7 @@ describe('Model Map inheritance', () => {
 		]);
 		expect(
 			tasksUsingEndpoint({ 'ai-command': local }, endpoint.endpointId, {
+				...DEFAULT_MODEL_MAP,
 				agent: endpoint,
 				housekeeping: endpoint,
 			}).map((task) => task.id)

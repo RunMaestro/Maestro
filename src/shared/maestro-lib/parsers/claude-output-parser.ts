@@ -12,6 +12,7 @@
  */
 
 import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
+import { createClaudeRefusalTracker, type ModelRefusal } from '../../modelRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
@@ -298,6 +299,8 @@ export class ClaudeOutputParser extends BaseOutputParser {
 	private lastMainModel: string | undefined;
 	/** Cyber refusals already reported: Claude repeats one message per content block. */
 	private readonly reportedCyberRefusals = new Set<string>();
+	/** Whether the running turn's last word is a refusal. */
+	private readonly refusalTracker = createClaudeRefusalTracker();
 
 	/**
 	 * Replies the model finished before a Stop hook blocked the turn. The
@@ -355,6 +358,10 @@ export class ClaudeOutputParser extends BaseOutputParser {
 			this.reportedCyberRefusals.add(refusal.messageId);
 		}
 		return describeClaudeCyberRefusal(refusal);
+	}
+
+	extractRefusal(raw: unknown): ModelRefusal | null {
+		return this.refusalTracker.observe(raw);
 	}
 
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {

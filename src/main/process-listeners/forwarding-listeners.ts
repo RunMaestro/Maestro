@@ -8,6 +8,7 @@ import type { ProcessListenerDependencies, ToolExecution } from './types';
 import type { CallUsage } from '../../shared/types';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { ModelRefusal } from '../../shared/modelRefusal';
 
 /** Coalesce thinking chunks for this long before flushing to the renderer. */
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
@@ -54,6 +55,11 @@ export function setupForwardingListeners(
 	// The model the provider reported the turn runs on
 	processManager.on('served-model', (sessionId: string, model: string) => {
 		safeSend('process:served-model', sessionId, model);
+	});
+
+	// The turn ended with the model refusing it
+	processManager.on('model-refusal', (sessionId: string, refusal: ModelRefusal) => {
+		safeSend('process:model-refusal', sessionId, refusal);
 	});
 
 	// Per-session thinking-chunk buffers. Streaming reasoning can arrive at

@@ -2089,6 +2089,8 @@ export interface ModelMapSlotDisplay {
 	source: string;
 	/** Labels of the tasks that inherit the slot. */
 	tasks: string[];
+	/** What uses a slot no task can inherit (the Refusal model). Replaces the task line. */
+	usedFor?: string;
 }
 
 /** `maestro-cli models map`: each slot, what it runs on, and the tasks that inherit it. */
@@ -2101,9 +2103,10 @@ export function formatModelMap(rows: ModelMapSlotDisplay[]): string {
 		);
 		const indent = ' '.repeat(roleWidth + 4);
 		lines.push(`${indent}${dim(row.label)}`);
-		lines.push(
-			`${indent}${dim(`used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`)}`
-		);
+		const usage = row.usedFor
+			? `used for: ${row.usedFor}`
+			: `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
+		lines.push(`${indent}${dim(usage)}`);
 	}
 	return lines.join('\n');
 }

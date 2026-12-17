@@ -1005,6 +1005,10 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Encoding answers to provider questions:** `encodeQuestionAnswer()`, `hasAnswer()`, `QuestionForAnswer`, `QuestionSelection` in `src/shared/questionAnswer.ts`
 
+#### Composer, queue, and transcript
+
+- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; driven by `scheduleRefusalSideStep()` in `src/renderer/stores/retryStore.ts`
+
 #### Providers, accounts, and auth
 
 - **Provider translation filesystems:** `TranslationFs` in `src/shared/maestro-lib/translation/fs-port.ts`; `localTranslationFs`, `localTranslationFsSync` in `translation/local-fs.ts`; `setMaestroLibSshTranslationFs()`, `resolveSshTranslationFs()` in `src/shared/maestro-lib/host.ts`

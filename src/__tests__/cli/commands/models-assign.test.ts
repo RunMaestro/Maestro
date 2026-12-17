@@ -5,13 +5,13 @@
  * picker (wrong kind refused, endpoint named by id prefix or name stored by
  * full id, the default removes the entry), and tasks lists every assignment
  * with readiness when the desktop answers and without it when it does not.
- * map shows and sets the two Model Map slots with the same checks as the card
+ * map shows and sets the Model Map slots with the same checks as the card
  * in Settings.
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({}));
+vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
 vi.mock('../../../cli/services/local-model-settings', () => ({
 	writeModelMap: vi.fn(),
 	readStoredModelMap: vi.fn(),
@@ -33,12 +33,13 @@ import {
 	writeLocalModelAssignments,
 	writeModelMap,
 } from '../../../cli/services/local-model-settings';
+import { readSettingValue } from '../../../cli/services/storage';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
 import { BGE_SMALL_EN_ID, QWEN3_1_7B_ID } from '../../../shared/local-models/model-catalog';
 import { LOCAL_MODEL_TASK_IDS } from '../../../shared/local-models/tasks';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';
-import { DEFAULT_MODEL_MAP, SESSION_PROVIDER_SLOT } from '../../../shared/local-models/model-map';
+import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
 import type { LocalModelTaskReadiness } from '../../../shared/local-models/task-readiness';
 
 const ollama: LocalModelEndpoint = {
@@ -68,6 +69,7 @@ describe('models assign / tasks commands', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.mocked(readStoredModelMap).mockReturnValue(DEFAULT_MODEL_MAP);
+		vi.mocked(readSettingValue).mockReturnValue(undefined);
 		vi.mocked(readLocalModelAssignments).mockReturnValue({});
 		vi.mocked(readLocalModelEndpoints).mockReturnValue([ollama]);
 		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -227,7 +229,7 @@ describe('models assign / tasks commands', () => {
 	describe('tasks', () => {
 		it('lists tasks resolved through the Model Map even when the desktop cannot be asked', async () => {
 			vi.mocked(readStoredModelMap).mockReturnValue({
-				agent: SESSION_PROVIDER_SLOT,
+				...DEFAULT_MODEL_MAP,
 				housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 			});
 			vi.mocked(readLocalModelAssignments).mockReturnValue({ 'tab-summary': { type: 'off' } });
@@ -289,7 +291,7 @@ describe('models assign / tasks commands', () => {
 	});
 
 	describe('map', () => {
-		it('shows both slots with what they run on and the tasks that follow them', () => {
+		it('shows every slot with what it runs on and the tasks that follow them', () => {
 			vi.mocked(readLocalModelAssignments).mockReturnValue({
 				'git-drafts': { type: 'housekeeping-model' },
 			});
@@ -314,13 +316,16 @@ describe('models assign / tasks commands', () => {
 			expect(output).toMatch(/MODEL MAP/);
 			expect(output).toMatch(/agent\s+provider/);
 			expect(output).toMatch(/used by: Summaries/);
+			expect(output).toMatch(/refusal\s+provider/);
+			expect(output).toMatch(/Not set/);
+			expect(output).toMatch(/used for: chat messages a model refused \(side-stepping is off\)/);
 		});
 
-		it('sets one slot and keeps the other', () => {
+		it('sets one slot and keeps the others', () => {
 			modelsMap('housekeeping', `local:${QWEN3_1_7B_ID}`, {});
 
 			expect(writeModelMap).toHaveBeenCalledWith({
-				agent: SESSION_PROVIDER_SLOT,
+				...DEFAULT_MODEL_MAP,
 				housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 			});
 			expect(String(logSpy.mock.calls[0][0])).toContain(
@@ -333,8 +338,8 @@ describe('models assign / tasks commands', () => {
 			modelsMap('agent', 'provider:opencode:ollama:qwen3:latest', { json: true });
 
 			expect(writeModelMap).toHaveBeenCalledWith({
+				...DEFAULT_MODEL_MAP,
 				agent: { type: 'provider', agentId: 'opencode', modelId: 'ollama:qwen3:latest' },
-				housekeeping: SESSION_PROVIDER_SLOT,
 			});
 			expect(JSON.parse(String(logSpy.mock.calls[0][0])).modelMap.agent.spec).toBe(
 				'provider:opencode:ollama:qwen3:latest'
@@ -345,9 +350,26 @@ describe('models assign / tasks commands', () => {
 			modelsMap('agent', 'endpoint:ollama:qwen3:latest', {});
 
 			expect(writeModelMap).toHaveBeenCalledWith({
+				...DEFAULT_MODEL_MAP,
 				agent: { type: 'endpoint', endpointId: ollama.id, model: 'qwen3:latest' },
-				housekeeping: SESSION_PROVIDER_SLOT,
 			});
+		});
+
+		it('sets the Refusal model, and points at the switch only while it is off', () => {
+			modelsMap('refusal', 'provider:codex', {});
+
+			expect(writeModelMap).toHaveBeenCalledWith({
+				...DEFAULT_MODEL_MAP,
+				refusal: { type: 'provider', agentId: 'codex' },
+			});
+			const printed = () => logSpy.mock.calls.map(([line]) => String(line)).join('\n');
+			expect(printed()).toContain('Refusal model -> provider:codex');
+			expect(printed()).toContain('settings set refusalSideStepEnabled true');
+
+			logSpy.mockClear();
+			vi.mocked(readSettingValue).mockReturnValue(true);
+			modelsMap('refusal', 'provider:codex', {});
+			expect(printed()).not.toContain('refusalSideStepEnabled');
 		});
 
 		it('refuses an unknown slot, a malformed source, an unknown agent and a non-text model', () => {

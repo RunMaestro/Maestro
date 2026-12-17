@@ -27,7 +27,7 @@ The five panels are listed under **Models** in the sidebar; click one to open it
 | **Library**    | The [models](#models) Maestro downloads, in sections, and the [engines](#engines) that run them.                                                                                                                       |
 | **Sources**    | The [endpoints](#endpoints) you have added, the [Maestro model server](#model-server), the local [VoiceStudio](#voicestudio) speech service, and the [Whisper models](#whisper-models) folder plugins transcribe with. |
 | **System One** | The tasks whose answer is a judgment: a decision, label, score, vector, or transcript. See [System One and System Two](#system-one-and-system-two).                                                                    |
-| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map): the Agent model and the Housekeeping model.                                                                                    |
+| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map) and the switch that [side-steps refusals](#side-step-refusals).                                                                 |
 | **Gateway**    | Per-agent gateway URLs, the token proxy mode for each agent, and what the token proxy carried and saved. See [Gateway](#gateway).                                                                                      |
 
 ### System One and System Two
@@ -278,18 +278,19 @@ maestro-cli models status <task-id>               # would it run; exits 0 only w
 
 ### Model Map
 
-The **Model Map** card at the top of **Models -> System Two** holds the two models the tasks can point at:
+The **Model Map** card at the top of **Models -> System Two** holds the models Maestro reaches for. The tasks can point at the first two:
 
 - **Agent model**: writes longer text that you read, such as context summaries and pull request descriptions. Pick a capable model; quality matters more than speed.
 - **Housekeeping model**: does small jobs in the background, such as naming tabs and turning a request into a shell command. Pick a fast, cheap model; speed matters more than quality.
+- **Refusal model**: answers a chat message your own model refused. No task can point at it, and it starts as **Not set**. See [Side-step refusals](#side-step-refusals).
 
 A task set to **Agent model** or **Housekeeping model** follows that slot, so changing a slot moves every task that uses it. Any task can also pick a model of its own instead. Under each slot, **Used by** lists the tasks that follow it.
 
 Each slot's picker offers:
 
-- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for both slots.
+- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for the Agent and Housekeeping models. The Refusal model shows **Not set** here instead.
 - A provider under **Providers**: every task on the slot runs on that provider. A **Model override** field takes a model name for it (leave it empty for the provider's default model).
-- An installed text model. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** or **Housekeeping models**, then **Other local models**.
+- An installed text model. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
 - A model on an enabled endpoint.
 
 Context grooming and transfer need tools, so they use the Housekeeping model only while it is a provider, and the session's provider otherwise. Summarize & Continue follows the slot that Summaries is on. If the provider a slot names is no longer installed, the card says so, and the tasks on that slot fail until you pick another one or return to **Session provider (same as the tab)**.
@@ -297,12 +298,39 @@ Context grooming and transfer need tools, so they use the Housekeeping model onl
 An install from before the Model Map keeps its old **Utility source** choice: it becomes the Housekeeping model. Summaries and Git drafts move to the Agent model, which starts as the session's provider; point them back with `maestro-cli models assign tab-summary housekeeping-model` if you want the old behavior.
 
 ```bash
-maestro-cli models map                                     # both slots, what they run on, and the tasks that follow them
+maestro-cli models map                                     # every slot, what it runs on, and the tasks that follow it
 maestro-cli models map housekeeping local:<model-id>       # an installed text model
 maestro-cli models map agent provider:claude-code:sonnet   # a provider, with a model override
 maestro-cli models map agent provider                      # back to the session's provider
+maestro-cli models map refusal provider:codex              # who answers when your model refuses
 maestro-cli models assign git-drafts agent-model           # point a task at a slot
 ```
+
+### Side-step refusals
+
+Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals automatically** on (**Models -> System Two**, above the tasks), Maestro handles it in the same tab:
+
+1. It waits for the refused turn to end.
+2. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
+3. It asks the **Refusal model** the same message. A small marker, **Asked ... instead**, shows which model wrote the reply.
+4. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
+
+The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on.
+
+```bash
+maestro-cli models map refusal provider:claude-code:<model>   # another model of the same provider
+maestro-cli settings set refusalSideStepEnabled true
+maestro-cli settings get refusalSideStepEnabled
+```
+
+What to know:
+
+- **It works with Claude Code agents.** Maestro acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads.
+- **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step. In the interactive (TUI) token mode it stays on, and Claude Code's own fallback answers first.
+- **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
+- **A message is asked again once.** If the Refusal model declines too, you see its refusal.
+- **Chat tabs only.** Auto Run tasks, group chats and agents hosted on another Maestro keep their usual behavior.
+- If the exchange cannot be removed, or other messages arrived during the turn, the refusal stays and a notice says why.
 
 ### The tasks
 
@@ -1596,7 +1624,7 @@ maestro-cli models server key                    # prints only the key
 maestro-cli models tasks                         # every task, its assignment, and readiness
 maestro-cli models assign <task-id> off
 maestro-cli models assign <task-id> agent-model|housekeeping-model   # follow a Model Map slot
-maestro-cli models map [agent|housekeeping <source>]   # show the Model Map, or set a slot (see "Model Map")
+maestro-cli models map [agent|housekeeping|refusal <source>]   # show the Model Map, or set a slot (see "Model Map")
 maestro-cli models assign <task-id> local:<model-id>
 maestro-cli models assign <task-id> endpoint:<endpoint>:<model>
 maestro-cli models assign cue-gate system-one    # ask the System One engine in force (a task with typed questions only)

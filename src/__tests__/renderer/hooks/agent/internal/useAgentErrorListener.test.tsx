@@ -11,9 +11,10 @@ import {
 	useRetryStore,
 	noteDispatch,
 	cancelRetry,
-	cancelContextCompaction,
+	cancelTurnRepair,
 	noteFailedTurnExited,
 	registerBatchResumer,
+	scheduleRefusalSideStep,
 	scheduleRetryForError,
 	retryNow,
 	getRetryEntry,
@@ -34,6 +35,8 @@ import {
 import { resetEffortRejections } from '../../../../../shared/effortRejection';
 import { resolveEffortLevel } from '../../../../../shared/modelTiers';
 import { useNotificationStore } from '../../../../../renderer/stores/notificationStore';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
+import { DEFAULT_MODEL_MAP } from '../../../../../shared/local-models/model-map';
 
 let handler: ((sessionId: string, error: any) => void) | undefined;
 let authExpiredHandler: ((payload: any) => void) | undefined;
@@ -968,8 +971,59 @@ describe('useAgentErrorListener', () => {
 		expect(useRetryStore.getState().retries['sess-1:tab-1']?.strategy).toBe('context-compaction');
 		expect(useRetryStore.getState().outages).toEqual({});
 
-		cancelContextCompaction('sess-1');
+		cancelTurnRepair('sess-1');
 		registerContextCompactionSpawner(null);
+	});
+
+	// A refused turn can also end as a failed result. The refusal arrives first, the message is
+	// about to be asked again, and an error frame on top of that would be the same news twice.
+	it('holds the error of a refused turn that is being side-stepped', () => {
+		const previous = useSettingsStore.getState();
+		useSettingsStore.setState({
+			refusalSideStepEnabled: true,
+			modelMap: {
+				...DEFAULT_MODEL_MAP,
+				refusal: { type: 'provider', agentId: 'codex' },
+			},
+		});
+		const tab = createMockAITab({
+			id: 'tab-1',
+			agentSessionId: 'claude-abc',
+			logs: [{ id: 'm1', timestamp: 1, source: 'user', text: 'hi', queuedItemId: 'item-1' }],
+		});
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'sess-1',
+					toolType: 'claude-code',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+				}),
+			],
+		} as any);
+		noteDispatch(
+			'sess-1',
+			{ id: 'item-1', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'hi' },
+			{} as any
+		);
+		expect(scheduleRefusalSideStep('sess-1', 'tab-1', { category: 'cyber' })).toBe(true);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed', message: 'refused' });
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.agentError).toBeUndefined();
+		expect(updated.aiTabs[0].agentError).toBeUndefined();
+		expect(updated.aiTabs[0].logs).toHaveLength(1);
+		expect(useRetryStore.getState().retries['sess-1:tab-1']?.refusal?.error?.message).toBe(
+			'refused'
+		);
+
+		cancelTurnRepair('sess-1');
+		useSettingsStore.setState({
+			refusalSideStepEnabled: previous.refusalSideStepEnabled,
+			modelMap: previous.modelMap,
+		});
 	});
 
 	// The compaction could not land, so the retry store hands the SAME error back

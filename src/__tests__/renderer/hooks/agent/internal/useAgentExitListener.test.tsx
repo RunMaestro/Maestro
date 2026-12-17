@@ -7,7 +7,7 @@ import {
 	useRetryStore,
 	noteDispatch,
 	scheduleRetryForError,
-	cancelContextCompaction,
+	cancelTurnRepair,
 } from '../../../../../renderer/stores/retryStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -1003,7 +1003,7 @@ describe('useAgentExitListener', () => {
 		expect(spawnSynopsis).not.toHaveBeenCalled();
 		expect(useRetryStore.getState().retries['sess-1:tab-1']?.status).toBe('in-flight');
 
-		cancelContextCompaction('sess-1');
+		cancelTurnRepair('sess-1');
 		registerContextCompactionSpawner(null);
 	});
 

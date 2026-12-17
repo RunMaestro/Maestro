@@ -690,7 +690,9 @@ const corePersistedSettings = createPersistedSettings({
 	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
-	/** Model Map: the Agent and Housekeeping models System Two tasks point at. */
+	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
+	refusalSideStepEnabled: false,
+	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
 	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
 		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,
 	}),

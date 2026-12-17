@@ -64,6 +64,24 @@ describe('served-model forwarding', () => {
 	});
 });
 
+describe('model-refusal forwarding', () => {
+	it('sends the refusal to the window as it is', () => {
+		const processManager = new EventEmitter();
+		const safeSend = vi.fn();
+		setupForwardingListeners(
+			processManager as never,
+			{
+				safeSend,
+				getWebServer: () => null,
+				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+			} as never
+		);
+		const refusal = { model: 'claude-opus-5-5', category: 'cyber' };
+		processManager.emit('model-refusal', 'agent-1-ai-tab-1', refusal);
+		expect(safeSend).toHaveBeenCalledWith('process:model-refusal', 'agent-1-ai-tab-1', refusal);
+	});
+});
+
 describe('stderr coalescing', () => {
 	let processManager: EventEmitter;
 	let safeSend: ReturnType<typeof vi.fn>;

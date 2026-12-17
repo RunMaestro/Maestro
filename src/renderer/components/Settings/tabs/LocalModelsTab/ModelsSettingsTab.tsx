@@ -16,9 +16,9 @@
  *   judgment (a decision, label, score, vector or transcript), with their
  *   assignments and fail policies, then what agents may ask and spend, and
  *   the decision ledger.
- * - System Two: the tasks whose output is text for someone to read or run,
- *   with their assignments, the Model Map, and the harness tier defaults
- *   (which model a low, medium or high task launches on).
+ * - System Two: the Model Map, the refusal side-step switch, the tasks whose
+ *   output is text for someone to read or run, with their assignments, and the
+ *   harness tier defaults (which model a low, medium or high task launches on).
  * - Gateway: the proxy each agent's own provider traffic goes through, and
  *   what the Maestro token proxy carried.
  *
@@ -61,6 +61,7 @@ import { LocalModelsServerSection } from './LocalModelsServerSection';
 import { VoiceStudioSourceSection } from './VoiceStudioSourceSection';
 import { HostMediaSourceSection } from './HostMediaSourceSection';
 import { MODELS_SETTINGS_PANEL_ICONS, ModelsOverview } from './ModelsOverview';
+import { RefusalSideStepSetting } from './RefusalSideStepSetting';
 import { SystemOneAgentsSection } from './SystemOneAgentsSection';
 import { SystemOneEngineSection } from './SystemOneEngineCard';
 import { SystemOneLedgerSection } from './SystemOneLedgerSection';
@@ -188,12 +189,15 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 						>
 							{MODELS_SETTINGS_PANEL_LABELS['system-two']}
 						</SettingsSectionHeading>
-						<LocalModelsAssignmentsSection
-							theme={theme}
-							system="two"
-							models={models}
-							endpoints={endpoints}
-						/>
+						<div className="space-y-3">
+							<RefusalSideStepSetting theme={theme} />
+							<LocalModelsAssignmentsSection
+								theme={theme}
+								system="two"
+								models={models}
+								endpoints={endpoints}
+							/>
+						</div>
 					</div>
 					<div data-setting-id="models-tier-defaults">
 						<SettingsSectionHeading

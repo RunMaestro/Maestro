@@ -29,7 +29,7 @@ import {
 import { secretScreenSystemOneRequest, type SecretScreenSystemOneInput } from '../secretScan';
 import { tabCleanupSystemOneRequest, type TabCleanupSystemOneInput } from '../tabCleanup';
 import type { LocalModelEndpoint } from './endpoints';
-import type { ModelMap, ModelMapRole } from './model-map';
+import type { ModelMap, ModelMapTaskRole } from './model-map';
 import { QWEN3_1_7B_ID, getLocalModel } from './model-catalog';
 import { modelRoutingSystemOneRequest, type ModelRoutingInput } from './model-routing-task';
 import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
@@ -134,7 +134,7 @@ export function isModelMapAssignment(
 }
 
 /** The Model Map slot an assignment inherits, or `null` when it names its own source. */
-export function modelMapRoleOf(assignment: LocalModelAssignment): ModelMapRole | null {
+export function modelMapRoleOf(assignment: LocalModelAssignment): ModelMapTaskRole | null {
 	if (assignment.type === 'agent-model') return 'agent';
 	if (assignment.type === 'housekeeping-model') return 'housekeeping';
 	return null;
@@ -733,7 +733,7 @@ export function inheritsProviderWithoutAgentPath(
 	assignments: LocalModelAssignments | undefined,
 	taskId: LocalModelTaskId,
 	modelMap: ModelMap
-): ModelMapRole | null {
+): ModelMapTaskRole | null {
 	if (LOCAL_MODEL_TASKS[taskId].hasAgentPath) return null;
 	const role = modelMapRoleOf(resolveLocalModelAssignment(assignments, taskId));
 	return role !== null && modelMap[role].type === 'provider' ? role : null;

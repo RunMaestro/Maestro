@@ -37,6 +37,7 @@ import { useAgentDataListener } from './internal/useAgentDataListener';
 import { useAgentUserInputListener } from './internal/useAgentUserInputListener';
 import { useAgentErrorListener } from './internal/useAgentErrorListener';
 import { useAgentExitListener } from './internal/useAgentExitListener';
+import { useModelRefusalListener } from './internal/useModelRefusalListener';
 import { registerContextCompactionSpawner } from '../../services/contextCompaction';
 
 import { getPrompt } from '../../services/promptCache';
@@ -57,7 +58,7 @@ export function getAutorunSynopsisPrompt(): string {
  *
  * Handles: onData, onExit, onSessionId, onSlashCommands, onServedModel, onStderr,
  * onCommandExit, onUsage, onAgentError, onThinkingChunk, onSshRemote,
- * onToolExecution, onSteeringVerdict.
+ * onToolExecution, onSteeringVerdict, onModelRefusal.
  *
  * Call once in App.tsx. Empty dependency array - runs on mount, cleans up on unmount.
  */
@@ -122,6 +123,7 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 	// Chat steering: settles a steer the queue already let go of, re-queueing it
 	// when claude never took it.
 	useSteeringVerdictListener();
+	useModelRefusalListener();
 
 	// Coordinator-level cleanup: clear the shared ref Map on unmount so any
 	// orphan tool entries are released for GC.

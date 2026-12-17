@@ -11,6 +11,8 @@ import { subscribeIpc } from './ipc-helpers';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
 import type {
 	AgentSessionOrigin,
+	DeleteMessagePairOptions,
+	DeleteMessagePairResult,
 	PaginatedSessionsResult,
 	SessionReadOptions,
 } from '../agents/session-storage';
@@ -256,8 +258,10 @@ export function createAgentSessionsApi() {
 			userMessageUuid: string,
 			fallbackContent?: string,
 			sshRemoteId?: string,
-			ownerAgentId?: string
-		) =>
+			ownerAgentId?: string,
+			/** Read only with `ownerAgentId`. */
+			options?: DeleteMessagePairOptions
+		): Promise<DeleteMessagePairResult> =>
 			ipcRenderer.invoke(
 				'agentSessions:deleteMessagePair',
 				agentId,
@@ -266,7 +270,7 @@ export function createAgentSessionsApi() {
 				userMessageUuid,
 				fallbackContent,
 				sshRemoteId,
-				...(ownerAgentId === undefined ? [] : [ownerAgentId])
+				...(ownerAgentId === undefined ? [] : options ? [ownerAgentId, options] : [ownerAgentId])
 			),
 
 		hasStorage: (agentId: string) => ipcRenderer.invoke('agentSessions:hasStorage', agentId),

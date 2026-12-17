@@ -110,7 +110,7 @@ describe('resolveAiCommandProvenance', () => {
 
 	it('names the model of the inherited slot and keeps explicit Off authoritative', () => {
 		const modelMap = {
-			agent: { type: 'provider' },
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 		} as const;
 		expect(resolveAiCommandProvenance(turn, {}, [], modelMap)).toEqual({ model: QWEN_NAME });
@@ -125,7 +125,7 @@ describe('resolveAiCommandProvenance', () => {
 
 	it('names a mapped provider model without claiming the tab effort applies', () => {
 		const withHousekeeping = (modelId?: string) => ({
-			agent: { type: 'provider' } as const,
+			...DEFAULT_MODEL_MAP,
 			housekeeping: {
 				type: 'provider',
 				agentId: 'codex',

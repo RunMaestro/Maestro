@@ -773,6 +773,16 @@ export class StdoutHandler {
 			this.emitSessionIdIfNeeded(sessionId, managedProcess, extractCopilotSessionId(parsed));
 		}
 
+		// The model refused the turn. Ahead of the error detection below: Claude can
+		// also end a refused turn as a failed result, and the renderer has to know it
+		// is a refusal before it hears the error. Not after a Stop, like the errors.
+		if (parsed !== null) {
+			const refusal = outputParser?.extractRefusal?.(parsed);
+			if (refusal && !managedProcess.interrupted) {
+				this.emitter.emit('model-refusal', sessionId, refusal);
+			}
+		}
+
 		// ── Held in-turn error notice ──
 		// Not after a Stop: a result the CLI flushes on its way out would otherwise
 		// raise the held notice for a turn the user abandoned. Exit drops it.

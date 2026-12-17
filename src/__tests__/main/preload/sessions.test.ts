@@ -330,6 +330,16 @@ describe('Sessions Preload API', () => {
 					'agent-1'
 				);
 			});
+
+			it('passes how to look the message up after the owning agent', async () => {
+				mockInvoke.mockResolvedValue({ success: true });
+
+				await api.deleteMessagePair('claude-code', '/p', 's', 'uuid', 'text', undefined, 'a1', {
+					newest: true,
+				});
+
+				expect(mockInvoke.mock.calls[0].slice(-2)).toEqual(['a1', { newest: true }]);
+			});
 		});
 
 		describe('hasStorage', () => {

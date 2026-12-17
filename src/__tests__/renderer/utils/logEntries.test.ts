@@ -28,6 +28,12 @@ function entry(overrides: Partial<LogEntry> = {}): LogEntry {
 }
 
 describe('isSelfContainedCard', () => {
+	it('is true for the marker of a side-stepped refusal, so the reply never joins it', () => {
+		expect(
+			isSelfContainedCard(entry({ source: 'system', refusalSideStep: { toModel: 'Codex' } }))
+		).toBe(true);
+	});
+
 	it('is false for plain streamed output', () => {
 		expect(isSelfContainedCard(entry({ source: 'stdout' }))).toBe(false);
 		expect(isSelfContainedCard(entry({ source: 'stderr' }))).toBe(false);

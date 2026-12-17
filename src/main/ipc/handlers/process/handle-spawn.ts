@@ -151,6 +151,10 @@ import {
 } from '../../../../shared/maestro-lib/launch/launch-plan';
 import { turnRunOnTarget } from '../../../../shared/autorunTurnSettings';
 import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
+import {
+	CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV,
+	wouldSideStepRefusal,
+} from '../../../../shared/refusalSideStep';
 import { logRunOnLaunch, prepareLaunchRunOn } from '../../../local-models/run-on';
 import {
 	resolvePromptDelivery,
@@ -1030,6 +1034,29 @@ async function handleProcessSpawnImpl(
 			...(effectiveCustomEnvVars || {}),
 			MAESTRO_CLI_JS: resolveMaestroCliScriptPath(),
 			MAESTRO_AGENT_ID: baseSessionId,
+		};
+	}
+
+	// A refusal Maestro will side-step has to reach Maestro: Claude Code would
+	// otherwise answer on a fallback model of its own choosing, and keep it for the
+	// rest of the session. Only `claude --print` ends the turn on a refusal with
+	// this set; the TUI stops and asks, which nothing here could answer. The user's
+	// own value wins. Same injection point as above, for the SSH path too.
+	if (
+		isClaudeCode &&
+		launchTabId &&
+		!config.pianolaDispatchId &&
+		claudeResolvedMode !== 'interactive' &&
+		effectiveCustomEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV] === undefined &&
+		wouldSideStepRefusal((key) => settingsStore.get(key), {
+			provider: config.toolType,
+			model: config.sessionCustomModel,
+			runOn: launchRunOn,
+		})
+	) {
+		effectiveCustomEnvVars = {
+			...(effectiveCustomEnvVars || {}),
+			[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]: '1',
 		};
 	}
 

@@ -1930,11 +1930,20 @@ describe('settingsStore', () => {
 			});
 		});
 
+		it('keeps refusal side-stepping off until it is switched on', async () => {
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({});
+			await loadAllSettings();
+			expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(false);
+			useSettingsStore.getState().setRefusalSideStepEnabled(true);
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('refusalSideStepEnabled', true);
+		});
+
 		describe('localModelAssignments', () => {
 			it('hydrates the Model Map and keeps per-task choices separate', async () => {
 				const modelMap = {
 					agent: { type: 'provider', agentId: 'codex', modelId: 'gpt-5' },
 					housekeeping: { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3' },
+					refusal: { type: 'provider', agentId: 'codex' },
 				} as const;
 				vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 					modelMap,
@@ -1952,7 +1961,7 @@ describe('settingsStore', () => {
 					housekeeping: { type: 'local', modelId: 'local-model' },
 				});
 				expect(window.maestro.settings.set).toHaveBeenCalledWith('modelMap', {
-					agent: { type: 'provider', agentId: 'codex', modelId: 'gpt-5' },
+					...modelMap,
 					housekeeping: { type: 'local', modelId: 'local-model' },
 				});
 			});
@@ -1965,7 +1974,7 @@ describe('settingsStore', () => {
 				});
 				await loadAllSettings();
 				expect(useSettingsStore.getState().modelMap).toEqual({
-					agent: { type: 'provider' },
+					...DEFAULT_MODEL_MAP,
 					housekeeping: { type: 'provider', agentId: 'agent-1', modelId: 'haiku' },
 				});
 

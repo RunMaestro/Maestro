@@ -385,6 +385,19 @@ describe('Process Core Preload API', () => {
 		});
 	});
 
+	describe('onModelRefusal', () => {
+		it('hands over the refusal and removes the listener', () => {
+			const callback = vi.fn();
+			const off = api.onModelRefusal(callback);
+			const [channel, handler] = mockOn.mock.calls[0];
+			expect(channel).toBe('process:model-refusal');
+			handler({}, 'agent-ai-tab-a', { category: 'cyber' });
+			expect(callback).toHaveBeenCalledWith('agent-ai-tab-a', { category: 'cyber' });
+			off();
+			expect(mockRemoveListener).toHaveBeenCalledWith('process:model-refusal', handler);
+		});
+	});
+
 	describe('write', () => {
 		it('should invoke process:write with sessionId and data', async () => {
 			mockInvoke.mockResolvedValue(true);

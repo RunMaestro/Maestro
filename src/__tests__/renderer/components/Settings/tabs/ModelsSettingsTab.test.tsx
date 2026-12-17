@@ -38,6 +38,8 @@ import {
 	MODELS_SETTINGS_PANELS,
 	MODELS_SETTINGS_PANEL_LABELS,
 } from '../../../../../shared/local-models/settings-location';
+import { DEFAULT_MODEL_MAP } from '../../../../../shared/local-models/model-map';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { tasksForSystem } from '../../../../../shared/local-models/tasks';
 import {
 	PARAKEET_TDT_V2_ID,
@@ -380,6 +382,29 @@ describe('ModelsSettingsTab', () => {
 		expect(modelMap).toHaveTextContent('Model Map');
 		expect(screen.getByTestId('model-map-agent')).toBeInTheDocument();
 		expect(screen.getByTestId('model-map-housekeeping')).toBeInTheDocument();
+		expect(screen.getByTestId('model-map-refusal')).toBeInTheDocument();
+	});
+
+	it('puts the refusal switch between the Model Map and the tasks, and warns while no model is set', () => {
+		useSettingsStore.setState({ refusalSideStepEnabled: false, modelMap: DEFAULT_MODEL_MAP });
+		render(<Harness />);
+		openPanel('System Two');
+
+		const setting = document.querySelector('[data-setting-id="local-models-refusal-side-step"]')!;
+		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]')!;
+		const firstTask = screen.getByTestId(`local-models-task-${tasksForSystem('two')[0].id}`);
+		expect(
+			modelMap.compareDocumentPosition(setting) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(
+			setting.compareDocumentPosition(firstTask) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(setting).not.toHaveTextContent(/Nothing happens until/);
+
+		fireEvent.click(screen.getByRole('switch', { name: 'Side-step refusals automatically' }));
+
+		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(true);
+		expect(setting).toHaveTextContent(/Nothing happens until you pick a Refusal model/);
 	});
 
 	it('shows the tier defaults table on System Two, and on no other inner tab', () => {

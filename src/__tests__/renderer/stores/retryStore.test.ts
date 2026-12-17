@@ -33,7 +33,7 @@ import {
 	resetPersistedSnapshotsForTests,
 	useRetryStore,
 	noteFailedTurnExited,
-	cancelContextCompaction,
+	cancelTurnRepair,
 	cancelRecoveryForTab,
 	isAwaitingContextCompaction,
 	registerAgentErrorSurfacer,
@@ -2542,7 +2542,7 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 		setupGrok('g4', 't1');
 		failGrokOnContextLimit('g4', 't1');
 
-		cancelContextCompaction('g4');
+		cancelTurnRepair('g4');
 		cancelRecoveryForTab('g4', 't1');
 		stopRetriesForAgent('g4');
 		noteFailedTurnExited('g4', 't1');

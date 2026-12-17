@@ -70,7 +70,7 @@ import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { isServerEngineInstalled } from './server/engine-store';
 import { isServerModel } from './server/presets';
 import { readInheritsProviderWithoutAgentPath, readLocalModelAssignments } from './sources';
-import { MODEL_MAP_ROLE_LABELS, type ModelMapRole } from '../../shared/local-models/model-map';
+import { MODEL_MAP_ROLE_LABELS, type ModelMapTaskRole } from '../../shared/local-models/model-map';
 import { getSystemOneReport } from './system-one/service';
 
 const NEED_LABELS: Record<LocalModelTaskDefinition['needs'], string> = {
@@ -115,12 +115,12 @@ export interface ResolveTaskReadinessOptions {
 	 * provider, and has no path for one. Defaults to the settings, unless
 	 * `assignments` is injected (a test), where it defaults to never.
 	 */
-	readInheritsProvider?: (taskId: LocalModelTaskId) => ModelMapRole | null;
+	readInheritsProvider?: (taskId: LocalModelTaskId) => ModelMapTaskRole | null;
 }
 
 function inheritsProviderReader(
 	options: ResolveTaskReadinessOptions
-): ((taskId: LocalModelTaskId) => ModelMapRole | null) | undefined {
+): ((taskId: LocalModelTaskId) => ModelMapTaskRole | null) | undefined {
 	return (
 		options.readInheritsProvider ??
 		(options.assignments ? undefined : readInheritsProviderWithoutAgentPath)

@@ -1,5 +1,5 @@
 /**
- * Tests for shared/local-models/model-map - the Agent and Housekeeping slots,
+ * Tests for shared/local-models/model-map - the Agent, Housekeeping and Refusal slots,
  * the reader that migrates the old Utility source into the Housekeeping slot,
  * the provider a slot or task spawns, the one-string slot spelling, and the
  * labels a surface shows.
@@ -12,8 +12,10 @@ import {
 	MODEL_MAP_REFERENCE_TASK,
 	MODEL_MAP_ROLE_LABELS,
 	MODEL_MAP_ROLES,
+	MODEL_MAP_TASK_ROLES,
 	SESSION_PROVIDER_SLOT,
 	formatModelMapSlotSpec,
+	isModelMapSlotSet,
 	isRecommendedForModelMapRole,
 	modelMapSlotLabel,
 	modelMapSlotProblem,
@@ -53,12 +55,15 @@ function reader(settings: Record<string, unknown>): (key: string) => unknown {
 }
 
 describe('Model Map roles', () => {
-	it('names two slots, matching the Library text groups, each with its assignment', () => {
-		expect(MODEL_MAP_ROLES).toEqual(['agent', 'housekeeping']);
+	it('names two task slots, matching the Library text groups, and the Refusal slot no task inherits', () => {
+		expect(MODEL_MAP_TASK_ROLES).toEqual(['agent', 'housekeeping']);
+		expect(MODEL_MAP_ROLES).toEqual(['agent', 'housekeeping', 'refusal']);
 		expect(MODEL_MAP_ROLE_LABELS).toEqual({
 			agent: 'Agent model',
 			housekeeping: 'Housekeeping model',
+			refusal: 'Refusal model',
 		});
+		expect(Object.keys(MODEL_MAP_ASSIGNMENTS)).toEqual(['agent', 'housekeeping']);
 		expect(MODEL_MAP_ASSIGNMENTS.agent).toBe(AGENT_MODEL_ASSIGNMENT);
 		expect(MODEL_MAP_ASSIGNMENTS.housekeeping).toBe(HOUSEKEEPING_MODEL_ASSIGNMENT);
 	});
@@ -70,11 +75,17 @@ describe('Model Map roles', () => {
 		expect(task.allowsModelMap).toBe(true);
 	});
 
-	it('defaults both slots to the session provider', () => {
+	it('defaults every slot to the session provider, which means "not set" for the Refusal model', () => {
 		expect(DEFAULT_MODEL_MAP).toEqual({
 			agent: SESSION_PROVIDER_SLOT,
 			housekeeping: SESSION_PROVIDER_SLOT,
+			refusal: SESSION_PROVIDER_SLOT,
 		});
+		expect(isModelMapSlotSet('agent', SESSION_PROVIDER_SLOT)).toBe(true);
+		expect(isModelMapSlotSet('refusal', SESSION_PROVIDER_SLOT)).toBe(false);
+		for (const slot of [LOCAL, ENDPOINT, { type: 'provider', agentId: 'codex' } as const]) {
+			expect(isModelMapSlotSet('refusal', slot)).toBe(true);
+		}
 		expect(SESSION_PROVIDER_SLOT).toEqual({ type: 'provider' });
 	});
 });
@@ -133,8 +144,12 @@ describe('parseModelMap', () => {
 	it('reads a missing or bad slot as the session provider', () => {
 		expect(parseModelMap({})).toEqual(DEFAULT_MODEL_MAP);
 		expect(parseModelMap({ agent: LOCAL, housekeeping: { type: 'off' } })).toEqual({
+			...DEFAULT_MODEL_MAP,
 			agent: LOCAL,
-			housekeeping: SESSION_PROVIDER_SLOT,
+		});
+		expect(parseModelMap({ refusal: ENDPOINT })).toEqual({
+			...DEFAULT_MODEL_MAP,
+			refusal: ENDPOINT,
 		});
 	});
 });
@@ -149,10 +164,10 @@ describe('readModelMap (migration from the Utility source)', () => {
 					utilityAgentId: 'codex',
 				})
 			)
-		).toEqual({ agent: ENDPOINT, housekeeping: LOCAL });
+		).toEqual({ ...DEFAULT_MODEL_MAP, agent: ENDPOINT, housekeeping: LOCAL });
 	});
 
-	it('reads an install with no old setup as both slots on the session provider', () => {
+	it('reads an install with no old setup as every slot on the session provider', () => {
 		expect(readModelMap(reader({}))).toEqual(DEFAULT_MODEL_MAP);
 		expect(readModelMap(reader({ modelMap: null }))).toEqual(DEFAULT_MODEL_MAP);
 	});
@@ -167,12 +182,12 @@ describe('readModelMap (migration from the Utility source)', () => {
 				})
 			)
 		).toEqual({
-			agent: SESSION_PROVIDER_SLOT,
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-5-mini' },
 		});
 		// No utilitySource at all was the provider path too.
 		expect(readModelMap(reader({ utilityAgentId: 'codex', utilityModelId: null }))).toEqual({
-			agent: SESSION_PROVIDER_SLOT,
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'provider', agentId: 'codex' },
 		});
 	});
@@ -183,16 +198,16 @@ describe('readModelMap (migration from the Utility source)', () => {
 				readModelMap(
 					reader({ utilitySource: source, utilityAgentId: 'codex', utilityModelId: 'm' })
 				)
-			).toEqual({ agent: SESSION_PROVIDER_SLOT, housekeeping: source });
+			).toEqual({ ...DEFAULT_MODEL_MAP, housekeeping: source });
 		}
 	});
 });
 
 describe('withModelMapSlot', () => {
-	it('replaces one slot and keeps the other, without mutating the input', () => {
+	it('replaces one slot and keeps the others, without mutating the input', () => {
 		const before = DEFAULT_MODEL_MAP;
 		const after = withModelMapSlot(before, 'agent', LOCAL);
-		expect(after).toEqual({ agent: LOCAL, housekeeping: SESSION_PROVIDER_SLOT });
+		expect(after).toEqual({ ...DEFAULT_MODEL_MAP, agent: LOCAL });
 		expect(before).toEqual(DEFAULT_MODEL_MAP);
 	});
 });
@@ -379,6 +394,11 @@ describe('modelMapSlotLabel', () => {
 		expect(modelMapSlotLabel(ENDPOINT, ENDPOINTS)).toBe('qwen3:latest on Ollama');
 	});
 
+	it('calls an unpicked Refusal model "Not set", and a picked one by its name', () => {
+		expect(modelMapSlotLabel(SESSION_PROVIDER_SLOT, ENDPOINTS, 'refusal')).toBe('Not set');
+		expect(modelMapSlotLabel(ENDPOINT, ENDPOINTS, 'refusal')).toBe('qwen3:latest on Ollama');
+	});
+
 	it('names an endpoint that was removed by its model, and the built-in model server by name', () => {
 		expect(modelMapSlotLabel(ENDPOINT, [])).toBe('qwen3:latest');
 		expect(
@@ -398,6 +418,8 @@ describe('isRecommendedForModelMapRole', () => {
 		);
 		expect(isRecommendedForModelMapRole(QWEN3_1_7B_ID, 'agent')).toBe(roles.includes('agent'));
 		expect(isRecommendedForModelMapRole('nope', 'agent')).toBe(false);
+		// It answers in an agent's harness, so it takes the Agent-ready models.
+		expect(isRecommendedForModelMapRole(QWEN3_1_7B_ID, 'refusal')).toBe(roles.includes('agent'));
 	});
 });
 
@@ -411,6 +433,7 @@ describe('tasksInheritingModelMapRole', () => {
 			'history-digests',
 		]);
 		expect(tasksInheritingModelMapRole(undefined, 'agent')).toEqual(['tab-summary', 'git-drafts']);
+		expect(tasksInheritingModelMapRole(undefined, 'refusal')).toEqual([]);
 	});
 
 	it('moves a task between slots and drops one that names its own source', () => {

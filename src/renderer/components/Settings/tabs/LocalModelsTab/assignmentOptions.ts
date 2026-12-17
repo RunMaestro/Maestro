@@ -62,7 +62,8 @@ import {
 	MODEL_MAP_ASSIGNMENTS,
 	MODEL_MAP_REFERENCE_TASK,
 	MODEL_MAP_ROLE_LABELS,
-	MODEL_MAP_ROLES,
+	MODEL_MAP_TASK_ROLES,
+	modelMapLibraryGroup,
 	modelMapSlotLabel,
 	parseModelMapSlotSpec,
 	type ModelMap,
@@ -193,7 +194,7 @@ export function buildAssignmentOptionGroups(
 
 	const head: AssignmentOption[] = [{ value: 'off', label: 'Off' }];
 	if (task.allowsModelMap) {
-		for (const role of MODEL_MAP_ROLES) {
+		for (const role of MODEL_MAP_TASK_ROLES) {
 			head.push({
 				value: formatLocalModelAssignmentSpec(MODEL_MAP_ASSIGNMENTS[role]),
 				label: modelMapOptionLabel(role, sources.modelMap, sources.endpoints),
@@ -265,7 +266,7 @@ export function buildAssignmentOptionGroups(
  * The model choices a Model Map slot offers, after its provider choices: the
  * installed text models and endpoint models a text task's picker offers, with
  * the local models the Library recommends for this slot (Agent-ready for the
- * Agent model, Housekeeping for the Housekeeping model) grouped first. A slot's
+ * Agent and Refusal models, Housekeeping for the Housekeeping model) grouped first. A slot's
  * current local model or endpoint is always present, labeled with why it is
  * not offered, for the same reason a task picker keeps its current choice.
  */
@@ -296,7 +297,10 @@ export function buildModelMapSlotOptionGroups(
 			const recommended = group.options.filter(isRecommended);
 			const others = group.options.filter((option) => !isRecommended(option));
 			if (recommended.length > 0) {
-				groups.push({ label: `${LOCAL_MODEL_ROLE_LABELS[role]} models`, options: recommended });
+				groups.push({
+					label: `${LOCAL_MODEL_ROLE_LABELS[modelMapLibraryGroup(role)]} models`,
+					options: recommended,
+				});
 			}
 			if (others.length > 0) {
 				groups.push({

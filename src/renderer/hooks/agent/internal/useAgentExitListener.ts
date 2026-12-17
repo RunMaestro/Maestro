@@ -853,10 +853,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				releaseMentionHandoff(actualSessionId, tabIdFromSession, { failed: code !== 0 });
 			}
 
-			// A turn refused on the context limit is recovered by compacting its
-			// session and resending, and that waits for exactly this: the failed
-			// process is gone and the tab is settled. After the state update above
-			// on purpose - the compaction marks the tab busy again, and the update
+			// A turn refused on the context limit or by the model itself is recovered
+			// by editing its session and resending, and that waits for exactly this:
+			// the failed process is gone and the tab is settled. After the state update
+			// above on purpose - the repair marks the tab busy again, and the update
 			// would have idled it.
 			if (isFromAi && tabIdFromSession) {
 				noteFailedTurnExited(actualSessionId, tabIdFromSession);

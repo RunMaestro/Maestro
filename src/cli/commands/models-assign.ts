@@ -1,6 +1,5 @@
 // `maestro-cli models assign <task-id> <spec>`, `models tasks` and `models map`
-// - which source each Local Models task runs on, and the two Model Map slots a
-// task can inherit.
+// - which source each Local Models task runs on, and the Model Map slots.
 //
 // `assign` edits the `localModelAssignments` setting in the settings file, as
 // the endpoint verbs do, so it works with Maestro closed and the settings
@@ -23,6 +22,7 @@ import {
 	writeLocalModelAssignments,
 	writeModelMap,
 } from '../services/local-model-settings';
+import { readSettingValue } from '../services/storage';
 import { ExitCode } from '../exit-codes';
 import {
 	formatLocalModelTasks,
@@ -50,6 +50,7 @@ import {
 	formatModelMapSlotSpec,
 	MODEL_MAP_ROLE_LABELS,
 	MODEL_MAP_ROLES,
+	isModelMapTaskRole,
 	modelMapSlotLabel,
 	modelMapSlotProblem,
 	parseModelMapSlotSpec,
@@ -58,6 +59,7 @@ import {
 	type ModelMapRole,
 	type ModelMapSlot,
 } from '../../shared/local-models/model-map';
+import { REFUSAL_SIDE_STEP_SETTING_KEY } from '../../shared/refusalSideStep';
 import { isValidAgentId } from '../../shared/agentIds';
 import type { LocalModelTaskReadiness } from '../../shared/local-models/task-readiness';
 import { failCommand } from '../services/session-command';
@@ -277,14 +279,20 @@ export function modelsMap(
 
 	const assignments = readLocalModelAssignments();
 	const endpoints = readLocalModelEndpoints();
+	const sideStepsRefusals = readSettingValue(REFUSAL_SIDE_STEP_SETTING_KEY) === true;
 	const rows: ModelMapSlotDisplay[] = (role ? [role] : MODEL_MAP_ROLES).map((slotRole) => ({
 		role: slotRole,
 		label: MODEL_MAP_ROLE_LABELS[slotRole],
 		spec: formatModelMapSlotSpec(map[slotRole]),
-		source: modelMapSlotLabel(map[slotRole], endpoints),
+		source: modelMapSlotLabel(map[slotRole], endpoints, slotRole),
 		tasks: tasksInheritingModelMapRole(assignments, slotRole).map(
 			(taskId) => LOCAL_MODEL_TASKS[taskId].label
 		),
+		...(isModelMapTaskRole(slotRole)
+			? {}
+			: {
+					usedFor: `chat messages a model refused (side-stepping is ${sideStepsRefusals ? 'on' : 'off'})`,
+				}),
 	}));
 
 	if (options.json) {
@@ -300,7 +308,13 @@ export function modelsMap(
 	}
 	if (role !== undefined && spec !== undefined) {
 		console.log(formatSuccess(`${MODEL_MAP_ROLE_LABELS[role]} -> ${rows[0].spec}`));
-		console.log(`  Check the tasks that use it: maestro-cli models status`);
+		if (isModelMapTaskRole(role)) {
+			console.log(`  Check the tasks that use it: maestro-cli models status`);
+		} else if (!sideStepsRefusals) {
+			console.log(
+				`  Side-stepping is off. Turn it on: maestro-cli settings set ${REFUSAL_SIDE_STEP_SETTING_KEY} true`
+			);
+		}
 		return;
 	}
 	console.log(formatModelMap(rows));

@@ -457,7 +457,7 @@ Which source each Local Models task runs on. Implemented in `src/cli/commands/mo
 
 ```bash
 maestro-cli models assign <task-id> <off|agent-model|housekeeping-model|system-one|local:<model-id>|endpoint:<endpoint>:<model>> [--json]
-maestro-cli models map [agent|housekeeping <provider[:<agent-id>[:<model>]]|local:<model-id>|endpoint:<endpoint>:<model>>] [--json]
+maestro-cli models map [agent|housekeeping|refusal <provider[:<agent-id>[:<model>]]|local:<model-id>|endpoint:<endpoint>:<model>>] [--json]
 maestro-cli models tasks [--json]
 ```
 

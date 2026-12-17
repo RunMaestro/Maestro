@@ -6,6 +6,7 @@ import type { CallUsage, UsageStats } from '../../../shared/types';
 import type { ParsedQuestion } from '../../permission-relay/types';
 import type { SteeringResultFrame, SteeringUnavailableReason } from '../../../shared/chatSteering';
 import type { CodexTransport } from '../../../shared/codexTransport';
+import type { ModelRefusal } from '../../../shared/modelRefusal';
 import type {
 	HarnessInteractionRequest,
 	HarnessInteractionResolveResult,
@@ -463,6 +464,13 @@ export function createProcessCoreApi() {
 			ipcRenderer.on('process:served-model', handler);
 			return () => ipcRenderer.removeListener('process:served-model', handler);
 		},
+
+		/**
+		 * Subscribe to turns that ended with the model refusing them. Arrives before
+		 * the turn's agent error (when it has one) and its exit.
+		 */
+		onModelRefusal: (callback: (sessionId: string, refusal: ModelRefusal) => void): (() => void) =>
+			subscribeIpc('process:model-refusal', callback),
 
 		/**
 		 * Subscribe to the transcript-observed outcome of a steer (absorbed, queued,

@@ -39,6 +39,7 @@ import { AgentDelegationCard } from '../../AgentDelegationCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
+import { RefusalSideStepCard } from '../../RefusalSideStepCard';
 import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
@@ -118,7 +119,7 @@ function LogTimestamp({ timestamp }: { timestamp: number }): React.ReactElement 
 
 /**
  * Shared row shell for non-bubble transcript cards (shell commands, snooze
- * returns, delegations, dispatch callbacks, context compactions, retry status)
+ * returns, delegations, dispatch callbacks, context compactions, side-stepped refusals, retry status)
  * so every card aligns with the message gutter and carries the same
  * `data-log-*` attributes and content-visibility hint.
  */
@@ -625,7 +626,7 @@ const LogItemInner = memo(
 		}
 
 		// Context changes share the compact hand-off row, outside response grouping.
-		if (log.contextCompaction || log.contextTranslation) {
+		if (log.contextCompaction || log.contextTranslation || log.refusalSideStep) {
 			return (
 				<LogCardRow
 					rowRef={logItemRef}
@@ -636,6 +637,8 @@ const LogItemInner = memo(
 				>
 					{log.contextTranslation ? (
 						<ContextTranslationCard translation={log.contextTranslation} theme={theme} />
+					) : log.refusalSideStep ? (
+						<RefusalSideStepCard log={log} theme={theme} />
 					) : (
 						<ContextCompactionCard log={log} theme={theme} />
 					)}

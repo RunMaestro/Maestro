@@ -16,7 +16,7 @@ import {
 import {
 	readModelMap,
 	type ModelMap,
-	type ModelMapRole,
+	type ModelMapTaskRole,
 } from '../../shared/local-models/model-map';
 import { getSettingsStore } from '../stores/getters';
 import type { SettingsStoreInterface } from '../stores/types';
@@ -80,7 +80,7 @@ export function readLocalModelAssignments(): LocalModelAssignments | undefined {
  */
 export function readInheritsProviderWithoutAgentPath(
 	taskId: LocalModelTaskId
-): ModelMapRole | null {
+): ModelMapTaskRole | null {
 	return inheritsProviderWithoutAgentPath(
 		getSettingsStore().get('localModelAssignments', {}) as LocalModelAssignments | undefined,
 		taskId,

@@ -724,6 +724,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli models map',
 		'maestro-cli models map housekeeping local:<model-id>',
 		'maestro-cli models map agent provider:claude-code:sonnet',
+		'maestro-cli models map refusal provider:codex',
 	],
 	'models run': [
 		'maestro-cli models run <task-id> --input "Name this tab: fix the login redirect"',

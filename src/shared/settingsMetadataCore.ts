@@ -26,13 +26,22 @@ function getDefaultShell(): string {
 }
 
 export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
+	// --- Refusal side-step ---
+	// See src/shared/refusalSideStep.ts.
+	refusalSideStepEnabled: {
+		description:
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. Works with Claude Code agents. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+		type: 'boolean',
+		default: false,
+		category: 'advanced',
+	},
 	// --- Model Map ---
 	// The Agent and Housekeeping models System Two tasks point at. Null reads
 	// the old utilitySource / utilityAgentId / utilityModelId into the
 	// Housekeeping slot, so an existing setup keeps working unchanged.
 	modelMap: {
 		description:
-			"The Model Map: { agent, housekeeping }, the two models System Two tasks inherit through the agent-model and housekeeping-model assignments. Each slot is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set one slot with `maestro-cli models map`.",
+			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; the third answers a chat message the model refused, when refusalSideStepEnabled is on. Each slot is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider, or leaves refusal unset; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set one slot with `maestro-cli models map`.",
 		type: 'object',
 		default: null,
 		category: 'advanced',

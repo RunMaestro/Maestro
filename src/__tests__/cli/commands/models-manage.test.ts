@@ -455,7 +455,7 @@ describe('models list|install|pause|cancel|remove|verify commands', () => {
 	describe('remove', () => {
 		it('includes tasks that follow a Model Map slot in the in-use guard', async () => {
 			vi.mocked(readStoredModelMap).mockReturnValue({
-				agent: DEFAULT_MODEL_MAP.agent,
+				...DEFAULT_MODEL_MAP,
 				housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 			});
 			await expect(modelsRemove(QWEN3_1_7B_ID, {})).rejects.toThrow('__exit__');

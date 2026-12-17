@@ -26,7 +26,7 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import { killAgentAiProcesses } from './process';
 import { hostedTargetOf } from './hostedTurns';
 import { interruptTurn } from './turnInterrupt';
-import { cancelContextCompaction, stopRetriesForAgent } from '../stores/retryStore';
+import { cancelTurnRepair, stopRetriesForAgent } from '../stores/retryStore';
 import { captureException } from '../utils/sentry';
 import { gitService } from './git';
 import { generateId } from '../utils/ids';
@@ -766,7 +766,7 @@ export async function archiveConversation(
 	// Cancel retries and pause queued items synchronously BEFORE awaiting process
 	// cleanup so neither an Agent Resilience timer nor interruptTurn's settle pass
 	// can start another turn on a thread being archived.
-	cancelContextCompaction(sessionId);
+	cancelTurnRepair(sessionId);
 	stopRetriesForAgent(sessionId);
 	updateSessionWith(sessionId, (s) =>
 		s.executionQueue?.some((item) => !item.paused)
@@ -932,7 +932,7 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || !isConversationSession(session)) return false;
 
-	cancelContextCompaction(sessionId);
+	cancelTurnRepair(sessionId);
 	stopRetriesForAgent(sessionId);
 
 	try {

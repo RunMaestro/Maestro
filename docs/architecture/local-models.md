@@ -880,8 +880,10 @@ catalog no longer knows is KEPT, so the router can name it as unavailable instea
 quietly changing source. Save-time checks (catalog membership, matching kind) are
 `localModelAssignmentProblem()`.
 
-**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds the two slots,
-`agent` and `housekeeping`. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
+**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds three slots.
+Tasks inherit `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is read only by the
+refusal side-step (`src/shared/refusalSideStep.ts`); there a provider slot with no `agentId` means
+"not set" (`isModelMapSlotSet()`), because the session's provider is the one that refused. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
 follows the session's provider), a catalog text model, or an endpoint model. `readModelMap(read)`
 takes a settings getter so main, renderer, and CLI read it alike; without a stored map it builds the
 Housekeeping slot from the old `utilitySource` / `utilityAgentId` / `utilityModelId` keys, so an

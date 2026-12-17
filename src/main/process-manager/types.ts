@@ -8,6 +8,7 @@ import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { ModelRefusal } from '../../shared/modelRefusal';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
@@ -409,6 +410,8 @@ export interface ProcessManagerEvents {
 	'slash-commands': (sessionId: string, commands: unknown[]) => void;
 	/** The model the provider reported the turn runs on (`ParsedEvent.servedModel`). */
 	'served-model': (sessionId: string, model: string) => void;
+	/** The turn ended with the model refusing it. Ahead of the turn's `agent-error` and `exit`. */
+	'model-refusal': (sessionId: string, refusal: ModelRefusal) => void;
 	'query-complete': (sessionId: string, data: QueryCompleteData) => void;
 }
 

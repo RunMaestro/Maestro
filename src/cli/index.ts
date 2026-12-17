@@ -5027,7 +5027,7 @@ models
 models
 	.command('map [slot] [source]')
 	.description(
-		'Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+		'Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsMap);

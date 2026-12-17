@@ -6,6 +6,7 @@ import {
 	MODEL_MAP_ROLE_DESCRIPTIONS,
 	MODEL_MAP_ROLE_LABELS,
 	MODEL_MAP_ROLES,
+	isModelMapTaskRole,
 	modelMapSlotProblem,
 	parseModelMapSlotSpec,
 	SESSION_PROVIDER_SLOT,
@@ -74,21 +75,35 @@ function useDetectedProviders(): DetectedProviders {
 
 /**
  * The Model Map: the Agent model and the Housekeeping model, the two models a
- * System Two task can point at instead of naming one of its own. Each slot is
- * a provider agent, an installed text model, or an endpoint model. The same map
+ * System Two task can point at instead of naming one of its own, and the Refusal
+ * model, which answers what a tab's own model refused. Each slot is a provider
+ * agent, an installed text model, or an endpoint model. The same map
  * `maestro-cli models map` reads and writes.
  */
 export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsProps) {
 	const modelMap = useSettingsStore((s) => s.modelMap);
 	const setModelMap = useSettingsStore((s) => s.setModelMap);
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
+	const sideStepsRefusals = useSettingsStore((s) => s.refusalSideStepEnabled);
 	const providers = useDetectedProviders();
+
+	function usage(role: ModelMapRole): string {
+		if (!isModelMapTaskRole(role)) {
+			return sideStepsRefusals
+				? 'Used when a model refuses a chat message.'
+				: 'Not used while "Side-step refusals automatically" is off.';
+		}
+		const tasks = tasksInheritingModelMapRole(assignments, role);
+		return tasks.length > 0
+			? `Used by: ${tasks.map((taskId) => LOCAL_MODEL_TASKS[taskId].label).join(', ')}`
+			: 'No task uses it yet.';
+	}
 
 	return (
 		<div data-setting-id="local-models-model-map">
 			<SettingsSectionHeading
 				icon={Waypoints}
-				description="The two models the tasks below can point at. A task set to Agent model or Housekeeping model follows the choice here; any task can also pick a model of its own."
+				description="The models Maestro reaches for. A task below set to Agent model or Housekeeping model follows the choice here, or picks a model of its own. The Refusal model answers what your own model refused."
 			>
 				Model Map
 			</SettingsSectionHeading>
@@ -103,9 +118,7 @@ export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsP
 						providers={providers}
 						models={models}
 						endpoints={endpoints}
-						usedBy={tasksInheritingModelMapRole(assignments, role).map(
-							(taskId) => LOCAL_MODEL_TASKS[taskId].label
-						)}
+						usage={usage(role)}
 					/>
 				))}
 				<p className="text-xs opacity-70">
@@ -125,7 +138,8 @@ interface ModelMapSlotFieldProps {
 	providers: DetectedProviders;
 	models: LocalModelsState;
 	endpoints: LocalModelEndpointsState;
-	usedBy: string[];
+	/** The line under the slot: what runs on it. */
+	usage: string;
 }
 
 function ModelMapSlotField({
@@ -136,7 +150,7 @@ function ModelMapSlotField({
 	providers,
 	models,
 	endpoints,
-	usedBy,
+	usage,
 }: ModelMapSlotFieldProps) {
 	const [problem, setProblem] = useState<string | null>(null);
 	const groups = useMemo(
@@ -178,6 +192,7 @@ function ModelMapSlotField({
 
 	const selectId = `model-map-${role}-select`;
 	const label = MODEL_MAP_ROLE_LABELS[role];
+	const isTaskSlot = isModelMapTaskRole(role);
 	return (
 		<div className="space-y-1" data-testid={`model-map-${role}`}>
 			<label className="text-sm block" style={{ color: theme.colors.textMain }} htmlFor={selectId}>
@@ -192,7 +207,7 @@ function ModelMapSlotField({
 				style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 			>
 				<option value={formatModelMapSlotSpec(SESSION_PROVIDER_SLOT)}>
-					Session provider (same as the tab)
+					{isTaskSlot ? 'Session provider (same as the tab)' : 'Not set'}
 				</option>
 				<optgroup label="Providers">
 					{providers.agents.map((agent) => (
@@ -210,7 +225,10 @@ function ModelMapSlotField({
 			</select>
 			{missingAgentId && (
 				<div className="text-xs" style={{ color: theme.colors.warning }}>
-					This agent is no longer available. Tasks on the {label} will fail until you pick another.
+					This agent is no longer available.{' '}
+					{isTaskSlot
+						? `Tasks on the ${label} will fail until you pick another.`
+						: 'A refused message cannot be asked again until you pick another.'}
 				</div>
 			)}
 			{!missingAgentId && unverifiedAgentId && (
@@ -241,7 +259,7 @@ function ModelMapSlotField({
 				/>
 			)}
 			<p className="text-xs opacity-70" data-testid={`model-map-${role}-used-by`}>
-				{usedBy.length > 0 ? `Used by: ${usedBy.join(', ')}` : 'No task uses it yet.'}
+				{usage}
 			</p>
 		</div>
 	);

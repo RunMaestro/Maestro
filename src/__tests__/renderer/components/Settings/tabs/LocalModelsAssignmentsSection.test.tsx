@@ -173,11 +173,11 @@ describe('LocalModelsAssignmentsSection', () => {
 			target: { value: `local:${QWEN3_1_7B_ID}` },
 		});
 		expect(useSettingsStore.getState().modelMap).toEqual({
-			agent: { type: 'provider' },
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 		});
 		expect(window.maestro.settings.set).toHaveBeenCalledWith('modelMap', {
-			agent: { type: 'provider' },
+			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
 		});
 		// Tasks keep following the slot; their picker names what it runs on.
@@ -231,6 +231,27 @@ describe('LocalModelsAssignmentsSection', () => {
 		expect(screen.getByLabelText('Summaries')).toHaveValue('agent-model');
 	});
 
+	it('offers the Refusal model as its own slot, unset by default and never a task source', async () => {
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+			{ id: 'codex', name: 'Codex', available: true },
+		] as never);
+		useSettingsStore.setState({ refusalSideStepEnabled: false });
+		render(<Section />);
+		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Codex'));
+		expect(optionLabels('Refusal model')[0]).toBe('Not set');
+		expect(optionLabels('Refusal model')).not.toContain('Session provider (same as the tab)');
+		expect(optionLabels('Tab naming').some((label) => label.startsWith('Refusal'))).toBe(false);
+		expect(screen.getByTestId('model-map-refusal-used-by')).toHaveTextContent(/Not used while/);
+
+		fireEvent.change(screen.getByLabelText('Refusal model'), {
+			target: { value: 'provider:codex' },
+		});
+		expect(useSettingsStore.getState().modelMap).toEqual({
+			...DEFAULT_MODEL_MAP,
+			refusal: { type: 'provider', agentId: 'codex' },
+		});
+	});
+
 	it('moves a task to the other slot when it is pointed there', () => {
 		useSettingsStore.setState({
 			localModelAssignments: { 'git-drafts': { type: 'housekeeping-model' } },
@@ -255,7 +276,7 @@ describe('LocalModelsAssignmentsSection', () => {
 	it('keeps a missing slot model selected and rechecks inherited task readiness on changes', async () => {
 		useSettingsStore.setState({
 			modelMap: {
-				agent: { type: 'provider' },
+				...DEFAULT_MODEL_MAP,
 				housekeeping: { type: 'local', modelId: 'removed-model' },
 			},
 		});
@@ -501,6 +522,7 @@ describe('buildAssignmentOptionGroups', () => {
 			{
 				...sources,
 				modelMap: {
+					...DEFAULT_MODEL_MAP,
 					agent: { type: 'endpoint', endpointId: 'ep-ollama', model: 'qwen3:latest' },
 					housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-4o-mini' },
 				},
@@ -730,6 +752,12 @@ describe('buildModelMapSlotOptionGroups', () => {
 			['Other local models', [qwenName]],
 			['Ollama', ['qwen3:latest']],
 		]);
+	});
+
+	it('recommends the Agent-ready models for the Refusal model too', () => {
+		expect(buildModelMapSlotOptionGroups('refusal', { type: 'provider' }, sources)).toEqual(
+			buildModelMapSlotOptionGroups('agent', { type: 'provider' }, sources)
+		);
 	});
 
 	it('leaves out Other local models when every installed model is recommended', () => {

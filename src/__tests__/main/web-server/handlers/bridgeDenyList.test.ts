@@ -152,6 +152,10 @@ describe('remote method inventory', () => {
 			expect(isRemoteEventAllowed('logger:levelChanged')).toBe(true);
 		});
 
+		it('lets a web client that owns the agent hear a refused turn', () => {
+			expect(isRemoteEventAllowed('process:model-refusal')).toBe(true);
+		});
+
 		it('returns the exact same reference from sanitizeRemoteConfiguration when no secret keys exist (CoW)', () => {
 			const clean = { id: 's1', nested: { name: 'Tab', items: [{ id: 1, count: 2 }] } };
 			const out = sanitizeRemoteConfiguration(clean);

@@ -17,7 +17,7 @@ import {
 	noteDispatch,
 	noteFailedTurnExited,
 	clearRetryIfSettled,
-	cancelContextCompaction,
+	cancelTurnRepair,
 	cancelRecoveryForTab,
 	hasPendingRetry,
 	isAwaitingContextCompaction,
@@ -287,7 +287,7 @@ describe('automatic context compaction', () => {
 		noteFailedTurnExited(SESSION, TAB);
 
 		// Someone stopped a turn on a different tab of this agent.
-		cancelContextCompaction(SESSION, 'some-other-tab');
+		cancelTurnRepair(SESSION, 'some-other-tab');
 		expect(hasPendingRetry(SESSION, TAB)).toBe(true);
 
 		// And the same call, as Quick Chat's Stop makes it for this tab.
@@ -302,7 +302,7 @@ describe('automatic context compaction', () => {
 		failOnContextLimit();
 		noteFailedTurnExited(SESSION, TAB);
 
-		cancelContextCompaction(SESSION);
+		cancelTurnRepair(SESSION);
 
 		expect(pill()).toEqual({ status: 'canceled' });
 		expect(session().executionQueue).toEqual([]);

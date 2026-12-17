@@ -7263,7 +7263,7 @@ maestro-cli models assign cue-gate off
 
 ## `maestro-cli models map [slot] [source]`
 
-Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
+Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -7273,6 +7273,7 @@ Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider
 maestro-cli models map
 maestro-cli models map housekeeping local:<model-id>
 maestro-cli models map agent provider:claude-code:sonnet
+maestro-cli models map refusal provider:codex
 ```
 
 ## `maestro-cli models tasks`

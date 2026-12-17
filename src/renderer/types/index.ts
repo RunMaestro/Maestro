@@ -525,6 +525,19 @@ export interface LogEntry {
 		/** Why the compaction did not land. */
 		error?: string;
 	};
+	// Marks where a model refused the message above and Maestro asked the Refusal
+	// model instead. The refused exchange is gone, so this pill is the record of
+	// it. Written by services/refusalSideStep.ts, driven by retryStore. See
+	// components/RefusalSideStepCard.tsx.
+	refusalSideStep?: {
+		/** The model that refused, when it is known. */
+		fromModel?: string;
+		/** What the message was asked again on, in words. */
+		toModel: string;
+		/** The provider's refusal category and explanation, when it sent them. */
+		category?: string;
+		explanation?: string;
+	};
 }
 
 // Queued item for the session-level execution queue
@@ -790,6 +803,11 @@ export interface QueuedItem {
 	// with - the configuration it was queued with, not whatever is selected by
 	// the time the queue drains. Undefined only on items queued by older builds.
 	turnSettings?: QueuedTurnSettings;
+	// This item is a refused message being asked again on the Model Map's Refusal
+	// model (services/refusalSideStep.ts). `turnSettings` then names that model and
+	// stays as it is through any retry, and a second refusal is shown, not
+	// side-stepped again.
+	refusalReask?: boolean;
 	// The place in a consult chain the turn this item starts takes, set when
 	// another agent's `maestro-cli dispatch` put the item here. It rides the item
 	// to the spawn, however long the item waits and whichever tab it drains in,

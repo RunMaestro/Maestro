@@ -190,7 +190,11 @@ export interface MaestroSettings {
 	// Throughput Gauge (Encore Feature): scope, metric, layout, style, and rate
 	// window. See src/shared/throughputGauge.ts.
 	throughputGaugeSettings: ThroughputGaugeSettings;
-	// Model Map: the Agent and Housekeeping models System Two tasks point at.
+	// A chat message the model refused is deleted and asked again on the Model Map's
+	// Refusal model. See src/shared/refusalSideStep.ts.
+	refusalSideStepEnabled: boolean;
+	// Model Map: the Agent and Housekeeping models System Two tasks point at, and
+	// the Refusal model.
 	// Null until first saved; `readModelMap()` then builds it from the old
 	// `utilitySource` / `utilityAgentId` / `utilityModelId` keys, which nothing
 	// writes any more.
