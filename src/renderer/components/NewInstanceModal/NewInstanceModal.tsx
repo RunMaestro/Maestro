@@ -15,6 +15,13 @@ import type {
 	AgentSshRemoteConfig,
 	AgentDiscoveryRequest,
 } from '../../../shared/types';
+import type {
+	MirroredPeer,
+	MirroredPeerAddress,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import type { AgentCreateInput, ProviderInfo } from '../../../shared/maestro-lib/client/types';
+import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import { isPairedStationRemoteId } from '../../../shared/executionTarget';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import {
 	pathPickerRemoteId,
@@ -73,11 +80,13 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions, selectModalData, useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
+import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { addHostedAgent } from '../../services/hostedAgents';
 import type { HostedAgentListing } from '../../../shared/federationCommands';
 import { useAddableHostedAgents, useReachPeerOnPick } from '../../hooks/federation/useAgentLift';
 import { withSshRemoteChoice } from '../shared/SshRemoteSelector';
 import { HostAgentPicker } from './HostAgentPicker';
+import { StationAgentForm, TargetMachineSelect } from './StationAgentForm';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
@@ -114,6 +123,27 @@ const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
 	isDirectory: false,
 	error: UNRESOLVED_REMOTE_MESSAGE,
 };
+
+interface StationCreateFederationBridge {
+	createAgent?: (
+		peerId: MirroredPeerAddress,
+		input: AgentCreateInput
+	) => Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }>;
+	listProviders?: (
+		peerId: MirroredPeerAddress
+	) => Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }>;
+	listModels?: (
+		peerId: MirroredPeerAddress,
+		providerId: string,
+		refresh?: boolean
+	) => Promise<{ ok: true; models: string[] } | { ok: false; error: string }>;
+}
+
+function getStationFederationBridge(): StationCreateFederationBridge | undefined {
+	if (typeof window === 'undefined') return undefined;
+	return window.maestro?.federation as StationCreateFederationBridge | undefined;
+}
+
 /**
  * NewInstanceModal - the New Agent form.
  *
@@ -127,6 +157,9 @@ const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
  * (`presetGroupId`). A group's defaults are copy-at-create: they are read once,
  * as the modal opens, and the banner above the tabs says where the values came
  * from.
+ *
+ * Target Machine moves the whole creation to a connected Federation station: the host makes and
+ * owns the agent, so `StationAgentForm` replaces the tabs, and nothing local is detected or checked.
  */
 export function NewInstanceModal({
 	isOpen,
@@ -138,6 +171,7 @@ export function NewInstanceModal({
 	presetGroupId,
 	presetWorkingDir,
 	presetSshRemoteId,
+	targetStationRemoteId: targetStationRemoteIdProp,
 }: NewInstanceModalProps) {
 	const [agents, setAgents] = useState<AgentConfig[]>([]);
 	const [detectedSshRemoteId, setDetectedSshRemoteId] = useState<string | null>();
@@ -265,7 +299,44 @@ export function NewInstanceModal({
 	// the host answers, as it would have had the host been reachable at the pick.
 	const awaitingHostListRef = useRef<string | null>(null);
 
+	// Federation Station target state: '' means "This Computer".
+	const modalTargetStationRemoteId = useModalStore(
+		(s) =>
+			(s.modals.get('newInstance')?.data as { targetStationRemoteId?: string | null } | undefined)
+				?.targetStationRemoteId ?? null
+	);
+	const mirrorPeers = usePeerMirrorStore((s) => s.peers);
+	const mirrorOrder = usePeerMirrorStore((s) => s.order);
+	const connectedStations = useMemo(
+		() =>
+			mirrorOrder
+				.map((id) => mirrorPeers[id])
+				.filter((peer): peer is MirroredPeer => !!peer && peer.connection === 'connected'),
+		[mirrorOrder, mirrorPeers]
+	);
+	const [selectedStationRemoteId, setSelectedStationRemoteId] = useState<string>('');
+	const [stationProviders, setStationProviders] = useState<ProviderInfo[]>([]);
+	const [stationProvidersLoading, setStationProvidersLoading] = useState(false);
+	const [stationProvidersError, setStationProvidersError] = useState<string | null>(null);
+	const [stationModels, setStationModels] = useState<Record<string, string[]>>({});
+	const [stationLoadingModels, setStationLoadingModels] = useState<Record<string, boolean>>({});
+	const [stationModel, setStationModel] = useState('');
+	const [stationCreating, setStationCreating] = useState(false);
+	const [stationCreateError, setStationCreateError] = useState<string | null>(null);
+
+	const isStationTarget = !sourceSession && selectedStationRemoteId.length > 0;
+	const targetStation = useMemo(
+		() =>
+			isStationTarget
+				? (connectedStations.find((peer) => peer.remoteId === selectedStationRemoteId) ?? null)
+				: null,
+		[isStationTarget, connectedStations, selectedStationRemoteId]
+	);
+
 	const nameInputRef = useRef<HTMLInputElement>(null);
+	const targetStationRef = useRef<string>('');
+	const stationProvidersSeqRef = useRef(0);
+	const stationModelsSeqRef = useRef(0);
 	// The SSH remote a group seed just switched on. The re-detection that follows
 	// is the seed's own doing, and is the one pass that keeps the form.
 	const seedSshRemoteIdRef = useRef<string | null>(null);
@@ -374,8 +445,8 @@ export function NewInstanceModal({
 	// machine (with `~` expanded here, as the agent's spawn cwd is). Edit Agent checks a local
 	// path the same way, so the status row under the field reads the same in every mode.
 	const remotePathValidation = useRemotePathValidation({
-		isSshEnabled: !!isSshEnabled,
-		validateLocal: !isSshRemoteUnresolved,
+		isSshEnabled: !isStationTarget && !!isSshEnabled,
+		validateLocal: !isStationTarget && !isSshRemoteUnresolved,
 		path: isSshEnabled ? workingDir : expandTilde(workingDir.trim()),
 		sshRemoteId: (agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'])
 			?.remoteId,
@@ -406,6 +477,8 @@ export function NewInstanceModal({
 			redetect?: boolean;
 		} = {}
 	) => {
+		// The agent is being created on a station: nothing on this computer is loaded for it.
+		if (targetStationRef.current) return;
 		const redetect = options.redetect === true;
 		if (!redetect) {
 			initialSeedDone.current = false;
@@ -435,6 +508,8 @@ export function NewInstanceModal({
 			: (sshRemoteId ??
 				(sourceSshConfig?.enabled ? (sourceSshConfig.remoteId ?? undefined) : undefined));
 		const sequence = ++agentLoadSequence.current;
+		const isCurrentLocalLoad = () =>
+			sequence === agentLoadSequence.current && !targetStationRef.current;
 		if (!redetect) {
 			initialSeedPending.current = true;
 			setReadyDraftSource(undefined);
@@ -461,7 +536,7 @@ export function NewInstanceModal({
 		const seedProvider = source?.toolType;
 		try {
 			const detectedAgents = await window.maestro.agents.detect(selectedSshRemoteId);
-			if (sequence !== agentLoadSequence.current) return;
+			if (!isCurrentLocalLoad()) return;
 
 			// Check if all agents have connection errors (indicates SSH connection failure)
 			if (selectedSshRemoteId) {
@@ -515,7 +590,7 @@ export function NewInstanceModal({
 
 			for (const agent of detectedAgents) {
 				const config = await window.maestro.agents.getConfig(agent.id);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				configs[agent.id] = { ...config };
 
 				// Extract per-agent settings from the loaded config
@@ -780,7 +855,7 @@ export function NewInstanceModal({
 		} catch (error) {
 			logger.error('Failed to load agents:', undefined, error);
 		} finally {
-			if (sequence === agentLoadSequence.current) {
+			if (isCurrentLocalLoad()) {
 				initialSeedPending.current = false;
 				setLoading(false);
 			}
@@ -805,6 +880,8 @@ export function NewInstanceModal({
 				logger.error('Failed to load SSH remote configs for a group seed:', undefined, error);
 			}
 		}
+		// The user moved to a station while the remotes were read.
+		if (targetStationRef.current) return;
 		const resolved = resolveGroupDefaultsSeed(defaults, {
 			sshRemoteIds,
 			endpoints: useSettingsStore.getState().localModelEndpoints ?? [],
@@ -858,7 +935,7 @@ export function NewInstanceModal({
 		// during the 500ms debounce window.
 		setGitRepoStatus('unknown');
 		setInitRepoError(null);
-		if (!trimmed) {
+		if (!trimmed || isStationTarget) {
 			return;
 		}
 
@@ -880,7 +957,14 @@ export function NewInstanceModal({
 			cancelled = true;
 			clearTimeout(timeoutId);
 		};
-	}, [workingDir, isSshEnabled, remotePathValidation.valid, effectiveSshRemoteId, expandTilde]);
+	}, [
+		workingDir,
+		isStationTarget,
+		isSshEnabled,
+		remotePathValidation.valid,
+		effectiveSshRemoteId,
+		expandTilde,
+	]);
 
 	const handleInitRepo = React.useCallback(async () => {
 		const trimmed = workingDir.trim();
@@ -903,11 +987,14 @@ export function NewInstanceModal({
 	const handleRefreshAgent = React.useCallback(
 		async (agentId: string) => {
 			const sequence = ++agentLoadSequence.current;
+			const isCurrentLocalLoad = () =>
+				sequence === agentLoadSequence.current && !targetStationRef.current;
+			if (!isCurrentLocalLoad()) return;
 			setRefreshingAgent(agentId);
 			setDebugInfo(null);
 			try {
 				const result = await window.maestro.agents.refresh(agentId, effectiveSshRemoteId);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				setAgents(result.agents);
 				setDetectedSshRemoteId(effectiveSshRemoteId ?? null);
 				if (result.debugInfo && !result.debugInfo.available) {
@@ -916,7 +1003,7 @@ export function NewInstanceModal({
 			} catch (error) {
 				logger.error('Failed to refresh agent:', undefined, error);
 			} finally {
-				if (sequence === agentLoadSequence.current) setRefreshingAgent(null);
+				if (isCurrentLocalLoad()) setRefreshingAgent(null);
 			}
 		},
 		[effectiveSshRemoteId]
@@ -1512,6 +1599,224 @@ export function NewInstanceModal({
 		setActiveTab,
 	]);
 
+	const resetDraftOnTargetChange = React.useCallback(() => {
+		setWorkingDir('');
+		setDirectoryWarningAcknowledged(false);
+		setAdditionalDirectories([]);
+		setSelectedAgent('');
+		setExpandedAgent(null);
+		setAgentConfigs({});
+		setAvailableModels({});
+		setLoadingModels({});
+		setCustomAgentPaths({});
+		setCustomAgentArgs({});
+		setCustomAgentEnvVars({});
+		setEnableMaestroPByAgent({});
+		setMaestroPModeByAgent({});
+		setMaestroPPathByAgent({});
+		setRetryAvailabilityByAgent({});
+		setRetryTokenByAgent({});
+		setAgentSshRemoteConfigs({});
+		setSshConnectionError(null);
+		setGitRepoStatus('unknown');
+		setInitRepoError(null);
+		setRefreshingAgent(null);
+		setStationProviders([]);
+		setStationProvidersLoading(false);
+		setStationProvidersError(null);
+		setStationModels({});
+		setStationLoadingModels({});
+		setStationModel('');
+		setStationCreateError(null);
+		// What only the local form holds: a group's seed, peers, the gateway, the model source, and
+		// the host agent list.
+		setGroupSeed(null);
+		setPeerAgents([]);
+		setPeerDescription('');
+		setPeerGrantMap({});
+		setGatewayUrlByAgent({});
+		setGatewayUrlError(undefined);
+		setRunOn({ type: 'provider' });
+		setRunOnError(undefined);
+		setCreateAttempted(false);
+		setHostSource('new');
+		setHostAgentRef(null);
+		hostPresetPendingRef.current = false;
+		awaitingHostListRef.current = null;
+		seedSshRemoteIdRef.current = null;
+		modelsTabLoadedRef.current.clear();
+	}, []);
+
+	const loadStationProviders = React.useCallback(async (remoteId: string) => {
+		const seq = ++stationProvidersSeqRef.current;
+		const isCurrent = () =>
+			seq === stationProvidersSeqRef.current && targetStationRef.current === remoteId;
+		const api = getStationFederationBridge();
+		if (!api?.listProviders) {
+			if (!isCurrent()) return;
+			setStationProviders([]);
+			setStationProvidersError('Station provider discovery is unavailable.');
+			setStationProvidersLoading(false);
+			return;
+		}
+		if (!isCurrent()) return;
+		setStationProvidersLoading(true);
+		setStationProvidersError(null);
+		try {
+			const res = await api.listProviders({ remoteId });
+			if (!isCurrent()) return;
+			if (res.ok) {
+				const list = res.providers.filter((provider) => provider.id !== 'terminal');
+				setStationProviders(list);
+				const firstAvailable =
+					list.find((provider) => provider.available && SUPPORTED_AGENTS.includes(provider.id)) ??
+					list.find((provider) => provider.available);
+				setSelectedAgent(firstAvailable?.id ?? '');
+			} else {
+				setStationProviders([]);
+				setStationProvidersError(res.error || 'Could not load providers from station.');
+			}
+		} catch (error) {
+			if (!isCurrent()) return;
+			setStationProviders([]);
+			setStationProvidersError(
+				error instanceof Error ? error.message : 'Could not load providers from station.'
+			);
+		} finally {
+			if (isCurrent()) {
+				setStationProvidersLoading(false);
+			}
+		}
+	}, []);
+
+	const loadStationModels = React.useCallback(
+		async (remoteId: string, providerId: string, refresh = false) => {
+			const seq = ++stationModelsSeqRef.current;
+			const isCurrent = () =>
+				seq === stationModelsSeqRef.current && targetStationRef.current === remoteId;
+			const api = getStationFederationBridge();
+			if (!api?.listModels || !providerId) return;
+			if (!refresh && stationModels[providerId]?.length) {
+				if (isCurrent()) setStationLoadingModels({});
+				return;
+			}
+			if (!isCurrent()) return;
+			setStationLoadingModels({ [providerId]: true });
+			try {
+				const res = await api.listModels({ remoteId }, providerId, refresh);
+				if (!isCurrent()) return;
+				if (res.ok) {
+					setStationModels((prev) => ({ ...prev, [providerId]: res.models }));
+				}
+			} catch (error) {
+				if (!isCurrent()) return;
+				logger.warn(
+					`Failed to load models on station ${remoteId} for ${providerId}:`,
+					undefined,
+					error
+				);
+			} finally {
+				if (isCurrent()) {
+					setStationLoadingModels((prev) => ({ ...prev, [providerId]: false }));
+				}
+			}
+		},
+		[stationModels]
+	);
+
+	const handleTargetMachineChange = React.useCallback(
+		(nextRemoteId: string) => {
+			if (nextRemoteId === selectedStationRemoteId) return;
+			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = nextRemoteId;
+			resetDraftOnTargetChange();
+			setSelectedStationRemoteId(nextRemoteId);
+			if (!nextRemoteId) {
+				void loadAgents(undefined, undefined);
+			} else {
+				initialSeedPending.current = false;
+				setLoading(false);
+			}
+		},
+		[selectedStationRemoteId, resetDraftOnTargetChange]
+	);
+
+	const isStationFormValid = useMemo(() => {
+		if (!isOpen || !isStationTarget || !targetStation) return false;
+		if (stationProvidersLoading || stationCreating) return false;
+		const provider = stationProviders.find((candidate) => candidate.id === selectedAgent);
+		return Boolean(
+			selectedAgent && provider?.available && workingDir.trim() && instanceName.trim()
+		);
+	}, [
+		isOpen,
+		isStationTarget,
+		targetStation,
+		stationProvidersLoading,
+		stationCreating,
+		stationProviders,
+		selectedAgent,
+		workingDir,
+		instanceName,
+	]);
+
+	const handleCreateOnStation = React.useCallback(async () => {
+		if (!isStationFormValid || !selectedStationRemoteId) return;
+		const api = getStationFederationBridge();
+		if (!api?.createAgent) {
+			const message = 'Creating agents on a station is unavailable.';
+			setStationCreateError(message);
+			notifyToast({ color: 'red', title: 'Could not create agent', message });
+			return;
+		}
+		const targetId = selectedStationRemoteId;
+		setStationCreating(true);
+		setStationCreateError(null);
+		try {
+			const input: AgentCreateInput = {
+				name: instanceName.trim(),
+				provider: selectedAgent,
+				cwd: workingDir.trim(),
+				...(stationModel.trim() ? { model: stationModel.trim() } : {}),
+				...(nudgeMessage.trim() ? { nudgeMessage: nudgeMessage.trim() } : {}),
+				...(newSessionMessage.trim() ? { newSessionMessage: newSessionMessage.trim() } : {}),
+			};
+			const res = await api.createAgent({ remoteId: targetId }, input);
+			if (targetStationRef.current !== targetId) return;
+			if (res.ok) {
+				resetDraftOnTargetChange();
+				setInstanceName('');
+				setNudgeMessage('');
+				setNewSessionMessage('');
+				onClose();
+			} else {
+				const message = res.error || 'Could not create agent on station.';
+				setStationCreateError(message);
+				notifyToast({ color: 'red', title: 'Could not create agent', message });
+			}
+		} catch (error) {
+			if (targetStationRef.current !== targetId) return;
+			const message = error instanceof Error ? error.message : 'Could not create agent on station.';
+			setStationCreateError(message);
+			notifyToast({ color: 'red', title: 'Could not create agent', message });
+		} finally {
+			setStationCreating(false);
+		}
+	}, [
+		isStationFormValid,
+		selectedStationRemoteId,
+		instanceName,
+		selectedAgent,
+		workingDir,
+		stationModel,
+		nudgeMessage,
+		newSessionMessage,
+		resetDraftOnTargetChange,
+		onClose,
+	]);
+
 	// Sort agents: supported first, then coming soon at the bottom. Each bucket is
 	// alphabetical by the name the row renders, matching the wizard's tile strip
 	// and the Group Chat moderator dropdown.
@@ -1607,6 +1912,26 @@ export function NewInstanceModal({
 	// user has typed (issue #827).
 	useEffect(() => {
 		if (isOpen) {
+			const initialStationRemoteId = !sourceSession
+				? (targetStationRemoteIdProp ?? modalTargetStationRemoteId ?? '')
+				: '';
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = initialStationRemoteId;
+			setSelectedStationRemoteId(initialStationRemoteId);
+			if (initialStationRemoteId) {
+				agentLoadSequence.current++;
+				resetDraftOnTargetChange();
+				setSelectedGroupId('');
+				setActiveTab('general');
+				initialSeedPending.current = false;
+				setLoading(false);
+				return () => {
+					agentLoadSequence.current++;
+					stationProvidersSeqRef.current++;
+					stationModelsSeqRef.current++;
+				};
+			}
 			// A group's defaults seed the form when the agent is created in that
 			// group and is not a duplicate (a duplicate is its source's copy). Read
 			// from the store here, once: the defaults are copy-at-create, so a later
@@ -1657,9 +1982,14 @@ export function NewInstanceModal({
 			}
 		} else {
 			setReadyDraftSource(undefined);
+			targetStationRef.current = '';
+			setSelectedStationRemoteId('');
+			setStationCreateError(null);
 		}
 		return () => {
 			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
 		};
 	}, [
 		isOpen,
@@ -1668,9 +1998,25 @@ export function NewInstanceModal({
 		presetWorkingDir,
 		presetSource,
 		presetSshRemoteId,
+		targetStationRemoteIdProp,
+		modalTargetStationRemoteId,
 		handleWorkingDirChange,
+		resetDraftOnTargetChange,
 		setActiveTab,
 	]);
+
+	// Fetch remote providers whenever a connected Station is targeted.
+	useEffect(() => {
+		if (!isOpen || !isStationTarget || !selectedStationRemoteId) return;
+		void loadStationProviders(selectedStationRemoteId);
+	}, [isOpen, isStationTarget, selectedStationRemoteId, loadStationProviders]);
+
+	// Fetch models for the chosen provider on the targeted Station.
+	useEffect(() => {
+		if (!isOpen || !isStationTarget || !selectedStationRemoteId || !selectedAgent) return;
+		setStationModel('');
+		void loadStationModels(selectedStationRemoteId, selectedAgent, false);
+	}, [isOpen, isStationTarget, selectedStationRemoteId, selectedAgent]);
 
 	// Load SSH remote configurations independently of agent detection
 	// This ensures SSH remotes are available even if agent detection fails
@@ -1740,7 +2086,9 @@ export function NewInstanceModal({
 		}
 		return byRemote;
 	}, [addableHostAgents]);
-	const hostListings = (currentSshRemoteId && addableByRemote.get(currentSshRemoteId)) || [];
+	// The host in view: the targeted station, or the remote "Runs on" names.
+	const hostRemoteId = isStationTarget ? selectedStationRemoteId : currentSshRemoteId;
+	const hostListings = (hostRemoteId && addableByRemote.get(hostRemoteId)) || [];
 	// A duplicate is a new agent by definition, so it never offers the host's.
 	const offersHostAgents = !sourceSession && hostListings.length > 0;
 	// A host the mirror lost (a boot-time attach can fail) is reached again when picked here.
@@ -1772,8 +2120,22 @@ export function NewInstanceModal({
 		if (!hostPresetPendingRef.current) return;
 		hostPresetPendingRef.current = false;
 		const first = addableHostAgents[0];
-		if (first) chooseRunsOn(first.remoteId);
-	}, [isOpen, loading, readyDraftSource, addableHostAgents, chooseRunsOn]);
+		if (!first) return;
+		// A paired station is no SSH remote: it is targeted, never written to the SSH config.
+		if (isPairedStationRemoteId(first.remoteId)) {
+			handleTargetMachineChange(first.remoteId);
+			setHostSource('host');
+		} else {
+			chooseRunsOn(first.remoteId);
+		}
+	}, [
+		isOpen,
+		loading,
+		readyDraftSource,
+		addableHostAgents,
+		chooseRunsOn,
+		handleTargetMachineChange,
+	]);
 
 	const addHostAgent = useCallback(
 		async (ref: string) => {
@@ -1810,7 +2172,9 @@ export function NewInstanceModal({
 			// The folder picker sits above this modal and owns the keyboard while it is open.
 			if (usePathPickerStore.getState().request) return;
 			// Handle Cmd+O for folder picker
+			// (local and SSH only: it cannot browse a station's disk)
 			if ((e.key === 'o' || e.key === 'O') && (e.metaKey || e.ctrlKey)) {
+				if (isStationTarget) return;
 				e.preventDefault();
 				void handleSelectFolder();
 				return;
@@ -1821,6 +2185,8 @@ export function NewInstanceModal({
 				e.preventDefault();
 				if (pullingFromHost) {
 					if (hostAgentRef) void addHostAgent(hostAgentRef);
+				} else if (isStationTarget) {
+					if (isStationFormValid) void handleCreateOnStation();
 				} else {
 					attemptCreate();
 				}
@@ -1836,8 +2202,8 @@ export function NewInstanceModal({
 	// Re-detect agents when SSH remote selection changes
 	// This allows users to see which agents are available on remote vs local
 	useEffect(() => {
-		// Skip if modal not open
-		if (!isOpen) {
+		// Skip if modal not open or creating directly on a Federation Station
+		if (!isOpen || isStationTarget) {
 			initialLoadDoneRef.current = false;
 			lastSshRemoteIdRef.current = undefined;
 			return;
@@ -1870,9 +2236,36 @@ export function NewInstanceModal({
 
 		// Re-run agent detection with the new SSH remote ID
 		loadAgents(undefined, currentSshRemoteId ?? undefined, { keepForm, redetect: true });
-	}, [isOpen, currentSshRemoteId, loading]);
+	}, [isOpen, isStationTarget, currentSshRemoteId, loading]);
 
 	if (!isOpen) return null;
+
+	const backToHostLink = offersHostAgents && (
+		<div className="px-6 pt-4">
+			<button
+				type="button"
+				onClick={() => setHostSource('host')}
+				className="text-xs hover:underline"
+				style={{ color: theme.colors.accent }}
+				data-testid="new-agent-back-to-host"
+			>
+				← Or add one of {hostListings[0].peerName}'s {hostListings.length} agents
+			</button>
+		</div>
+	);
+
+	const targetMachineSelector = !sourceSession &&
+		(isStationTarget || (connectedStations.length > 0 && !pullingFromHost)) && (
+			<div className="px-6 pt-4">
+				<TargetMachineSelect
+					theme={theme}
+					stations={connectedStations}
+					value={selectedStationRemoteId}
+					onChange={handleTargetMachineChange}
+					disabled={stationCreating}
+				/>
+			</div>
+		);
 
 	// Where the row goes in the Left Bar, for a new agent and for one added from
 	// a host alike. Shown only when at least one group exists.
@@ -1907,6 +2300,7 @@ export function NewInstanceModal({
 		<Modal
 			theme={theme}
 			title={pullingFromHost ? 'Add Agent' : 'Create New Agent'}
+			subtitle={isStationTarget && targetStation ? `on ${targetStation.name}` : undefined}
 			priority={MODAL_PRIORITIES.NEW_INSTANCE}
 			onClose={onClose}
 			resizable
@@ -1916,29 +2310,32 @@ export function NewInstanceModal({
 			contentClassName="flex flex-col flex-1 min-h-0"
 			initialFocusRef={pullingFromHost ? undefined : nameInputRef}
 			headerActions={
-				<RunsOnChip
-					theme={theme}
-					sshRemoteHost={sshRemoteName}
-					idPrefix="new-agent"
-					choice={{
-						value: currentSshRemoteId,
-						onChange: chooseRunsOn,
-						remotes: sshRemotes
-							.filter((remote) => remote.enabled)
-							.map((remote) => {
-								const addable = addableByRemote.get(remote.id)?.length ?? 0;
-								return {
-									id: remote.id,
-									name: remote.name,
-									rightContent: addable ? (
-										<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-											{addable} to add
-										</span>
-									) : undefined,
-								};
-							}),
-					}}
-				/>
+				// Target Machine already names the machine of a station's agent.
+				isStationTarget ? undefined : (
+					<RunsOnChip
+						theme={theme}
+						sshRemoteHost={sshRemoteName}
+						idPrefix="new-agent"
+						choice={{
+							value: currentSshRemoteId,
+							onChange: chooseRunsOn,
+							remotes: sshRemotes
+								.filter((remote) => remote.enabled)
+								.map((remote) => {
+									const addable = addableByRemote.get(remote.id)?.length ?? 0;
+									return {
+										id: remote.id,
+										name: remote.name,
+										rightContent: addable ? (
+											<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+												{addable} to add
+											</span>
+										) : undefined,
+									};
+								}),
+						}}
+					/>
+				)
 			}
 			footer={
 				pullingFromHost ? (
@@ -1948,6 +2345,18 @@ export function NewInstanceModal({
 						onConfirm={() => hostAgentRef && void addHostAgent(hostAgentRef)}
 						confirmLabel={addingHostAgent ? 'Adding...' : 'Add Agent'}
 						confirmDisabled={!hostAgentRef || addingHostAgent}
+					/>
+				) : isStationTarget ? (
+					<ModalFooter
+						theme={theme}
+						onCancel={onClose}
+						onConfirm={() => void handleCreateOnStation()}
+						confirmLabel={
+							stationCreating
+								? `Creating agent on ${targetStation?.name ?? 'Station'}...`
+								: 'Create Agent'
+						}
+						confirmDisabled={!isStationFormValid}
 					/>
 				) : (
 					<ModalFooter
@@ -1960,6 +2369,7 @@ export function NewInstanceModal({
 				)
 			}
 		>
+			{targetMachineSelector}
 			{reachingHost && !offersHostAgents && (
 				<div
 					className="px-6 pt-4 flex items-center gap-2 text-xs"
@@ -1974,7 +2384,7 @@ export function NewInstanceModal({
 				<div className="flex-1 min-h-0 overflow-y-auto p-6">
 					<HostAgentPicker
 						// A fresh filter and selection for each host.
-						key={currentSshRemoteId}
+						key={hostRemoteId}
 						theme={theme}
 						listings={hostListings}
 						hostName={hostListings[0].peerName}
@@ -1985,21 +2395,43 @@ export function NewInstanceModal({
 						groupPicker={groupPicker}
 					/>
 				</div>
+			) : isStationTarget ? (
+				<>
+					{backToHostLink}
+					<div className="flex-1 min-h-0 overflow-y-auto p-6">
+						<StationAgentForm
+							theme={theme}
+							station={targetStation}
+							name={instanceName}
+							onNameChange={setInstanceName}
+							nameInputRef={nameInputRef}
+							providers={stationProviders}
+							providersLoading={stationProvidersLoading}
+							providersError={stationProvidersError}
+							onRefreshProviders={() => void loadStationProviders(selectedStationRemoteId)}
+							selectedProvider={selectedAgent}
+							onProviderSelect={setSelectedAgent}
+							models={stationModels[selectedAgent] ?? []}
+							modelsLoading={!!stationLoadingModels[selectedAgent]}
+							onRefreshModels={() =>
+								void loadStationModels(selectedStationRemoteId, selectedAgent, true)
+							}
+							model={stationModel}
+							onModelChange={setStationModel}
+							workingDir={workingDir}
+							onWorkingDirChange={handleWorkingDirChange}
+							newSessionMessage={newSessionMessage}
+							onNewSessionMessageChange={setNewSessionMessage}
+							nudgeMessage={nudgeMessage}
+							onNudgeMessageChange={setNudgeMessage}
+							creating={stationCreating}
+							createError={stationCreateError}
+						/>
+					</div>
+				</>
 			) : (
 				<>
-					{offersHostAgents && (
-						<div className="px-6 pt-4">
-							<button
-								type="button"
-								onClick={() => setHostSource('host')}
-								className="text-xs hover:underline"
-								style={{ color: theme.colors.accent }}
-								data-testid="new-agent-back-to-host"
-							>
-								← Or add one of {hostListings[0].peerName}'s {hostListings.length} agents
-							</button>
-						</div>
-					)}
+					{backToHostLink}
 					{seededFromGroup && groupSeed && (
 						<GroupSeedBanner
 							theme={theme}

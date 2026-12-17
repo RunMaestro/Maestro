@@ -24,8 +24,8 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import { createMockAITab, createMockSession, resetAllStores } from '../../../helpers';
 import type { LogEntry } from '../../../../renderer/types';
 import {
-	RECALL_FACET_BOUNDS,
-	RECALL_PREVIEW_BOUNDS,
+	RECALL_FACET_SHARE,
+	RECALL_PREVIEW_SHARE,
 	RECALL_PREVIEW_WIDTH_KEY,
 } from '../../../../renderer/components/Recall/recallColumns';
 
@@ -197,18 +197,20 @@ describe('RecallModal', () => {
 	});
 
 	it('restores a remembered column width, and a double-click on its edge resets it', () => {
-		// The shared setup reports every element 1000px wide, so the preview has
-		// 1000 - results minimum (280) - filters (224) = 496px of room. A width
-		// under that is restored as stored; a wider one is capped (recallColumns).
-		localStorage.setItem(RECALL_PREVIEW_WIDTH_KEY, '480');
+		// The shared setup reports every element 1000px wide. The unstored filters
+		// take their share (200px), leaving the preview 1000 - results minimum
+		// (280) - 200 = 520px of room. A width under that is restored as stored;
+		// a wider one is capped (recallColumns).
+		localStorage.setItem(RECALL_PREVIEW_WIDTH_KEY, '400');
 		renderModal();
 		const preview = screen.getByTestId('recall-preview');
-		expect(preview.style.width).toBe('480px');
+		expect(preview.style.width).toBe('400px');
 		expect(screen.getByTestId('recall-facets').style.width).toBe(
-			`${RECALL_FACET_BOUNDS.defaultWidth}px`
+			`${Math.round(1000 * RECALL_FACET_SHARE)}px`
 		);
 		fireEvent.doubleClick(screen.getByTestId('recall-preview-resize'));
-		expect(preview.style.width).toBe(`${RECALL_PREVIEW_BOUNDS.defaultWidth}px`);
+		// Reset goes back to the preview's share of the modal, not a fixed width.
+		expect(preview.style.width).toBe(`${Math.round(1000 * RECALL_PREVIEW_SHARE)}px`);
 		expect(localStorage.getItem(RECALL_PREVIEW_WIDTH_KEY)).toBeNull();
 	});
 

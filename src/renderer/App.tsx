@@ -13,6 +13,7 @@ import React, {
 import { useFocusAfterRender, useFocusOnClose } from './hooks/utils/useFocusAfterRender';
 import { isWebDesktop } from './utils/runtimeContext';
 import { useDrawerSwipes } from './hooks/ui/useDrawerSwipes';
+import { useSidePanelFit } from './hooks/ui/useSidePanelFit';
 import { useEventListener } from './hooks/utils/useEventListener';
 import { assembleSlashCommandCompletions } from './slashCommands';
 import { AppModals } from './components/AppModals';
@@ -816,6 +817,10 @@ function MaestroConsoleInner() {
 		prevRightPanelOpenRef.current = rightPanelOpen;
 	}, [isNarrowViewport, leftSidebarOpen, rightPanelOpen]);
 
+	// Above the drawer breakpoints the panels are columns, and on a small
+	// tablet both do not always fit beside the main panel (see useSidePanelFit).
+	useSidePanelFit(isNarrowViewport);
+
 	// Narrow viewports: picking an agent from the left drawer is a request to
 	// LOOK at that agent, so the drawer gets out of the way - on a phone it
 	// covers the whole screen, and a drawer that stayed put read as the tap
@@ -1431,7 +1436,6 @@ function MaestroConsoleInner() {
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleOpenLeaderboardRegistrationFromAbout,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
 		handleShowAgentErrorModal,
@@ -3534,7 +3538,7 @@ function MaestroConsoleInner() {
 						autoRunStats={autoRunStats}
 						usageStats={usageStats}
 						handsOnTimeMs={totalActiveTimeMs}
-						onOpenLeaderboardRegistration={handleOpenLeaderboardRegistrationFromAbout}
+						onOpenLeaderboardRegistration={modalOpener('leaderboard')}
 						onSwitchToSession={setActiveSessionId}
 						isLeaderboardRegistered={isLeaderboardRegistered}
 						onCloseUpdateCheckModal={modalCloser('updateCheck')}

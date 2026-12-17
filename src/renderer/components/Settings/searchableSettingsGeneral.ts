@@ -179,7 +179,7 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'General',
 		label: 'Send Button Menu',
 		description:
-			'Clicking Send while the agent is working opens a menu to Queue, Force Send, Steer, or Queue Held. Turn it off to make a click send at once.',
+			'Clicking Send while the agent is working opens a menu to Queue, Force Send, Steer, or Queue Held. Turn it off to make a click send at once. On a touch screen a tap always sends; long-press Send for the menu.',
 		keywords: [
 			'send button',
 			'send button menu',

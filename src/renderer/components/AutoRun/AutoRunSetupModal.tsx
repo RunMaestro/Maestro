@@ -4,7 +4,16 @@ import { Folder, FileText, Play, CheckSquare } from 'lucide-react';
 import type { Theme } from '../../types';
 import { Modal, ModalFooter, FormInput } from '../ui';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { fileOpRemoteId, pickDirectory, UnresolvedRemoteError } from '../../services/pathPicker';
+import {
+	fileOpRemoteId,
+	PairedStationRemoteError,
+	pickDirectory,
+	UnresolvedRemoteError,
+} from '../../services/pathPicker';
+import {
+	isPairedStationRemoteId,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
 
@@ -31,6 +40,7 @@ export function AutoRunSetupModal({
 	sessionName,
 	sshRemoteId,
 }: AutoRunSetupModalProps) {
+	const isPairedStation = isPairedStationRemoteId(sshRemoteId);
 	const [selectedFolder, setSelectedFolder] = useState(currentFolder || '');
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [folderValidation, setFolderValidation] = useState<{
@@ -66,6 +76,16 @@ export function AutoRunSetupModal({
 
 	// Validate folder and count markdown documents (debounced)
 	useEffect(() => {
+		if (isPairedStation) {
+			setFolderValidation({
+				checking: false,
+				valid: false,
+				docCount: 0,
+				error: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			});
+			return;
+		}
+
 		if (!selectedFolder.trim()) {
 			setFolderValidation({ checking: false, valid: false, docCount: 0 });
 			return;
@@ -116,15 +136,19 @@ export function AutoRunSetupModal({
 					checking: false,
 					valid: false,
 					docCount: 0,
-					error: err instanceof UnresolvedRemoteError ? err.message : 'Failed to access folder',
+					error:
+						err instanceof UnresolvedRemoteError || err instanceof PairedStationRemoteError
+							? err.message
+							: 'Failed to access folder',
 				});
 			}
 		}, 300);
 
 		return () => clearTimeout(timeoutId);
-	}, [selectedFolder, homeDir, sshRemoteId]);
+	}, [selectedFolder, homeDir, sshRemoteId, isPairedStation]);
 
 	const handleSelectFolder = async () => {
+		if (isPairedStation) return;
 		const folder = await pickDirectory({
 			sshRemoteId,
 			title: 'Select Auto Run Folder',
@@ -140,9 +164,9 @@ export function AutoRunSetupModal({
 	};
 
 	const handleContinue = () => {
-		// An agent whose SSH remote is not resolved has no machine to read the folder from, so
-		// the folder is not committed (Continue and Enter alike); the check row says why.
-		if (sshRemoteId === null) return;
+		// An agent whose SSH remote is not resolved or targets a paired Zero-SSH station has no
+		// local/SSH machine to read the folder from, so the folder is not committed.
+		if (sshRemoteId === null || isPairedStation) return;
 		if (selectedFolder) {
 			// Expand tilde before passing to callback
 			const expandedPath = expandTilde(selectedFolder.trim());
@@ -187,7 +211,7 @@ export function AutoRunSetupModal({
 						onCancel={onClose}
 						onConfirm={handleContinue}
 						confirmLabel="Continue"
-						confirmDisabled={!selectedFolder || sshRemoteId === null}
+						confirmDisabled={!selectedFolder || sshRemoteId === null || isPairedStation}
 						confirmButtonRef={continueButtonRef}
 					/>
 				}
@@ -262,12 +286,14 @@ export function AutoRunSetupModal({
 						placeholder={
 							sessionName ? `Select Auto Run folder for ${sessionName}` : 'Select Auto Run folder'
 						}
+						disabled={isPairedStation}
 						monospace
 						heightClass="p-2"
 						addon={
 							<button
 								onClick={handleSelectFolder}
-								className="p-2 rounded border transition-colors hover:bg-white/5"
+								disabled={isPairedStation}
+								className={`p-2 rounded border transition-colors ${isPairedStation ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white/5'}`}
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 								title={`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`}
 							>
@@ -275,9 +301,13 @@ export function AutoRunSetupModal({
 							</button>
 						}
 					/>
-					{selectedFolder && (
+					{(selectedFolder || isPairedStation) && (
 						<div className="mt-2 text-xs">
-							{folderValidation.checking ? (
+							{isPairedStation ? (
+								<span style={{ color: theme.colors.error }}>
+									{PAIRED_STATION_LOCAL_OP_UNAVAILABLE}
+								</span>
+							) : folderValidation.checking ? (
 								<span style={{ color: theme.colors.textDim }}>Checking folder...</span>
 							) : folderValidation.valid ? (
 								<span style={{ color: theme.colors.success }}>

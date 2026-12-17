@@ -213,6 +213,51 @@ describe('peerMirrorStore', () => {
 			reducePeerMirrorPush(before, push('buildbox', { type: 'agent.removed', agentId: 'a1' }));
 			expect(JSON.stringify(before.peers)).toBe(frozen);
 		});
+
+		it('preserves transport, transportKind, and temporary metadata on peer.state pushes', () => {
+			const store = usePeerMirrorStore.getState();
+			store.applyPush(
+				push('studio', {
+					type: 'peer.state',
+					peer: {
+						peerId: 'studio',
+						remoteId: 'paired:studio',
+						name: 'Studio Mac',
+						connection: 'connected',
+						transport: 'paired',
+						transportKind: 'cloudflare',
+						temporary: true,
+					},
+				})
+			);
+			expect(usePeerMirrorStore.getState().peers.studio).toMatchObject({
+				remoteId: 'paired:studio',
+				transport: 'paired',
+				transportKind: 'cloudflare',
+				temporary: true,
+			});
+
+			usePeerMirrorStore.getState().applyPush(
+				push('studio', {
+					type: 'peer.state',
+					peer: {
+						peerId: 'studio',
+						remoteId: 'paired:studio',
+						name: 'Studio Mac',
+						connection: 'pairing-revoked',
+						transport: 'paired',
+						transportKind: 'tailscale',
+						temporary: false,
+					},
+				})
+			);
+			expect(usePeerMirrorStore.getState().peers.studio).toMatchObject({
+				connection: 'pairing-revoked',
+				transport: 'paired',
+				transportKind: 'tailscale',
+				temporary: false,
+			});
+		});
 	});
 
 	describe('History versions', () => {

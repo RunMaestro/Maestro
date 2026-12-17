@@ -30,10 +30,6 @@ vi.mock('electron', async () => {
 		await import('../../helpers/mockElectron');
 	return createMockElectron({
 		BrowserWindow: createEventBrowserWindowClass(created),
-		systemPreferences: {
-			subscribeWorkspaceNotification: vi.fn(() => 1),
-			unsubscribeWorkspaceNotification: vi.fn(),
-		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -49,7 +45,6 @@ vi.mock('../../../shared/platformDetection', () => ({
 	isLinux: () => false,
 }));
 
-import { systemPreferences } from 'electron';
 import { createFloatingWidgetWindow } from '../../../main/floating-widgets/floating-widget-window';
 
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -158,39 +153,39 @@ describe('floating widget window lifecycle', () => {
 
 		widget.show();
 		paint(win);
+		// Full-screen visibility is on for the show alone, so the widget lands in a
+		// full-screen app's space it is shown over but follows the user into none.
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		const showOrder = win.showInactive.mock.invocationCallOrder[0];
+		const atShow = calls.filter((_, i) => invocationCallOrder[i] < showOrder).pop();
+		expect(atShow?.[1]).toEqual({ visibleOnFullScreen: true, skipTransformProcessType: true });
 		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
-			visibleOnFullScreen: true,
+			visibleOnFullScreen: false,
 			skipTransformProcessType: true,
 		});
 	});
 
-	it('the voice HUD leaves a full-screen space on the next space change, and re-enters only when shown again', () => {
+	it('the voice HUD enters a full-screen space only for the show itself, each time it is summoned', () => {
 		const { deps } = makeDeps();
 		const widget = createFloatingWidgetWindow(VOICE, deps);
 		widget.show();
 		const win = lastWindow();
 		paint(win);
-		expect(win.showInactive).toHaveBeenCalledTimes(1);
-		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
-			visibleOnFullScreen: true,
-			skipTransformProcessType: true,
-		});
-
-		// The user moves to another space: the HUD stays on ordinary desktops only.
-		const onSpaceChanged = vi.mocked(systemPreferences.subscribeWorkspaceNotification).mock
-			.calls[0][1] as () => void;
-		onSpaceChanged();
-		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
-			visibleOnFullScreen: false,
-			skipTransformProcessType: true,
-		});
 
 		// Hidden, then summoned again (a new voice session): it joins the current space.
 		widget.hide();
 		widget.show();
 		expect(win.showInactive).toHaveBeenCalledTimes(2);
+
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		for (const showOrder of win.showInactive.mock.invocationCallOrder) {
+			const before = calls.filter((_, i) => invocationCallOrder[i] < showOrder).at(-1);
+			const after = calls.find((_, i) => invocationCallOrder[i] > showOrder);
+			expect(before?.[1]).toEqual({ visibleOnFullScreen: true, skipTransformProcessType: true });
+			expect(after?.[1]).toEqual({ visibleOnFullScreen: false, skipTransformProcessType: true });
+		}
 		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
-			visibleOnFullScreen: true,
+			visibleOnFullScreen: false,
 			skipTransformProcessType: true,
 		});
 		expect(win.focus).not.toHaveBeenCalled();

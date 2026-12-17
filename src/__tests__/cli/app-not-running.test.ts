@@ -78,6 +78,7 @@ import { MAESTRO_NOT_RUNNING_MESSAGE } from '../../cli/services/maestro-not-runn
 import { focusAgent, switchMode } from '../../cli/commands/agent-control';
 import { interrupt } from '../../cli/commands/interrupt';
 import { leaderboardStanding } from '../../cli/commands/leaderboard';
+import { achievementCard } from '../../cli/commands/achievement-card';
 import {
 	autoRunFolder,
 	autoRunStatus,
@@ -309,6 +310,10 @@ const rows: Row[] = [
 		name: 'leaderboard-standing',
 		run: (json) => leaderboardStanding(j(json)),
 		jsonOnStderr: true,
+	},
+	{
+		name: 'achievement-card',
+		run: (json) => achievementCard({ json, output: path.join(dataDir, 'card.png') }),
 	},
 	{ name: 'cadenza close', run: (json) => cadenzaClose('view-1', j(json)) },
 	// inline output

@@ -49,6 +49,14 @@ const INTENTIONALLY_OMITTED: Record<string, string> = {
 		'test seam; absent, the handler initializes the live desktop CuePolicyService via ensureDesktopCuePolicyService()',
 	'registerCuePolicyHandlers.getSusFactorAdapter':
 		'test seam; absent, the handler uses the live getCueSusFactorAdapter()',
+	'registerFederationHandlers.deviceCredentials':
+		'test seam; absent, the handler uses the shared getFederationDeviceCredentials() singleton',
+	'registerFederationHandlers.pairedStationsStore':
+		'test seam; absent, the handler uses the live getPairedStationsStore() singleton',
+	'registerFederationHandlers.pairingSession':
+		'test seam; absent, the handler creates a live FederationPairingSession on demand',
+	'registerFederationHandlers.stationsStore':
+		'test seam; absent, the handler uses the live getFederationStationsStore() singleton',
 	'registerPersistenceHandlers.cancelQueueItem':
 		'test seam; absent, the handler cancels through cancelPianolaQueueItem() on the live store',
 	'registerPianolaHandlers.confirmScopeConfiguration':

@@ -38,6 +38,7 @@ import {
 	type SessionUpdater,
 } from '../../stores/sessionStore';
 import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 import { CLEARED_FILE_TREE_STATE } from '../../utils/fileTreeRoot';
 import {
@@ -94,6 +95,7 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.fileTreeTruncated === b.fileTreeTruncated &&
 		a.fileTreeLoadedCap === b.fileTreeLoadedCap &&
 		a.fileTreeMaestroTruncatedCap === b.fileTreeMaestroTruncatedCap &&
+		a.liftedTo === b.liftedTo &&
 		a.sshRemoteId === b.sshRemoteId &&
 		a.sessionSshRemoteConfig?.remoteId === b.sessionSshRemoteConfig?.remoteId &&
 		a.sessionSshRemoteConfig?.enabled === b.sessionSshRemoteConfig?.enabled
@@ -117,6 +119,8 @@ interface SshContextOptions {
  * we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
  */
 function getSshContext(session: Session, options?: SshContextOptions): SshContext | undefined {
+	if (isPairedStationSession(session)) return undefined;
+
 	// First check if there's a spawned sshRemoteId (set by agent spawn)
 	let sshRemoteId: string | undefined = session.sshRemoteId;
 
@@ -130,7 +134,7 @@ function getSshContext(session: Session, options?: SshContextOptions): SshContex
 		sshRemoteId = session.sessionSshRemoteConfig.remoteId;
 	}
 
-	if (!sshRemoteId) return undefined;
+	if (!sshRemoteId || isPairedStationRemoteId(sshRemoteId)) return undefined;
 
 	const context: SshContext = {
 		sshRemoteId,
@@ -332,6 +336,7 @@ export function useFileTreeManagement(
 	const [initialRecoveryGeneration, setInitialRecoveryGeneration] = useState(0);
 	/** Stats and progressive rows do not complete a failed full-tree load. */
 	const needsInitialLoad = useCallback((session: Session) => {
+		if (isPairedStationSession(session)) return false;
 		return (
 			!session.fileTreeLoading &&
 			!inFlightRefreshes.current.has(session.id) &&
@@ -726,6 +731,33 @@ export function useFileTreeManagement(
 			const session = sessionsRef.current.find((s) => s.id === sessionId);
 			if (!session) return undefined;
 
+			// Paired Zero-SSH station agents never read or probe hub-local files.
+			if (isPairedStationSession(session)) {
+				patchSession(sessionId, (s) =>
+					(!s.fileTree || s.fileTree.length === 0) &&
+					!s.fileTreeLoading &&
+					s.fileTreeError === undefined &&
+					s.fileTreeStats === undefined &&
+					s.isGitRepo === false
+						? s
+						: {
+								...s,
+								fileTree: EMPTY_FILE_TREE,
+								fileTreeError: undefined,
+								fileTreeRetryAt: undefined,
+								fileTreeLoading: false,
+								fileTreeLoadingProgress: undefined,
+								fileTreeLoadStopped: undefined,
+								fileTreeTruncated: undefined,
+								fileTreeLoadedCap: undefined,
+								fileTreeMaestroTruncatedCap: undefined,
+								fileTreeStats: undefined,
+								isGitRepo: false,
+							}
+				);
+				return undefined;
+			}
+
 			// Extract SSH context for remote file operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
 
@@ -890,6 +922,38 @@ export function useFileTreeManagement(
 			const session = sessionsRef.current.find((s) => s.id === sessionId);
 			if (!session) return;
 
+			// Paired Zero-SSH station agents never read hub-local files or git repos.
+			if (isPairedStationSession(session)) {
+				patchSession(sessionId, (s) =>
+					(!s.fileTree || s.fileTree.length === 0) &&
+					!s.fileTreeLoading &&
+					s.fileTreeError === undefined &&
+					s.fileTreeStats === undefined &&
+					s.isGitRepo === false &&
+					s.gitBranches === undefined &&
+					s.gitTags === undefined
+						? s
+						: {
+								...s,
+								fileTree: EMPTY_FILE_TREE,
+								fileTreeError: undefined,
+								fileTreeRetryAt: undefined,
+								fileTreeLoading: false,
+								fileTreeLoadingProgress: undefined,
+								fileTreeLoadStopped: undefined,
+								fileTreeTruncated: undefined,
+								fileTreeLoadedCap: undefined,
+								fileTreeMaestroTruncatedCap: undefined,
+								fileTreeStats: undefined,
+								isGitRepo: false,
+								gitBranches: undefined,
+								gitTags: undefined,
+								gitRefsCacheTime: undefined,
+							}
+				);
+				return;
+			}
+
 			// The tree follows the Files panel root; git operations use the
 			// appropriate directory based on terminal mode.
 			const treeRoot = resolveFileTreeRoot(session);
@@ -991,6 +1055,7 @@ export function useFileTreeManagement(
 		},
 		[
 			sessionsRef,
+			patchSession,
 			patchSessionWithEviction,
 			applyStatsIfChanged,
 			rightPanelRef,
@@ -1031,7 +1096,11 @@ export function useFileTreeManagement(
 	useEffect(() => {
 		const session = activeSession;
 		if (!session) return;
-		if (!webFileTreeNeeded || stoppedInitialLoad.current === session.id) {
+		if (
+			isPairedStationSession(session) ||
+			!webFileTreeNeeded ||
+			stoppedInitialLoad.current === session.id
+		) {
 			signalInitialFileTreeReady();
 			return;
 		}
@@ -1274,7 +1343,7 @@ export function useFileTreeManagement(
 	const lastExpandedRef = useRef<{ sessionId: string; expanded: string[] } | null>(null);
 	useEffect(() => {
 		const session = activeSession;
-		if (!session) return;
+		if (!session || isPairedStationSession(session)) return;
 		const expanded = session.fileExplorerExpanded ?? [];
 		const previous = lastExpandedRef.current;
 		lastExpandedRef.current = { sessionId: session.id, expanded };
@@ -1329,7 +1398,7 @@ export function useFileTreeManagement(
 
 		if (!activeSessionId) return;
 		const session = activeSession;
-		if (!session || !session.fileTreeStats) return; // only re-scan already-loaded sessions
+		if (!session || isPairedStationSession(session) || !session.fileTreeStats) return; // only re-scan already-loaded sessions
 
 		refreshFileTree(activeSessionId);
 	}, [activeSessionId, activeSession, localOptions, refreshFileTree]);
@@ -1344,7 +1413,7 @@ export function useFileTreeManagement(
 	const statsMigrationKeyRef = useRef<string | null>(null);
 	useEffect(() => {
 		const session = activeSession;
-		if (!session) return;
+		if (!session || isPairedStationSession(session)) return;
 
 		// Only migrate if: has file tree, no stats, no error, not loading
 		const needsStatsMigration =
@@ -1392,6 +1461,9 @@ export function useFileTreeManagement(
 	 */
 	const deferredFileTreeFilter = useDeferredValue(fileTreeFilter);
 	const filteredFileTree = useMemo(() => {
+		if (isPairedStationSession(activeSession)) {
+			return EMPTY_FILE_TREE;
+		}
 		if (!activeSession || !deferredFileTreeFilter || !activeSession.fileTree) {
 			return activeSession?.fileTree || EMPTY_FILE_TREE;
 		}

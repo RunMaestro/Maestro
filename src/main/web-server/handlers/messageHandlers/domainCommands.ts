@@ -10,6 +10,7 @@
 import { parseAccountCommandRequest } from '../../../../shared/agentAccountCommands';
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
+import { parseAchievementCardCommandRequest } from '../../../../shared/achievementCardCommands';
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
@@ -147,6 +148,15 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received auto_run_programme_command: action=${request.action}, session=${request.sessionId}`,
+	}),
+
+	achievement_card_command: createDomainCommandHandler({
+		resultType: 'achievement_card_command_result',
+		parse: parseAchievementCardCommandRequest,
+		callbackKey: 'achievementCardCommand',
+		notConfiguredError: 'The achievement card is not configured',
+		errorLabel: 'Achievement card',
+		logLine: (request) => `[Web] Received achievement_card_command: action=${request.action}`,
 	}),
 
 	diff_review_command: createDomainCommandHandler({

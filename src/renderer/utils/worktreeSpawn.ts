@@ -22,6 +22,7 @@ import {
 	sessionOwnedByParent,
 } from './worktreeDedup';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
+import { isPairedStationSession, PAIRED_STATION_LOCAL_OP_UNAVAILABLE } from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
 import { startGroupOnboarding } from '../services/groupLifecycle';
 
@@ -57,6 +58,16 @@ export async function spawnWorktreeAgentAndDispatch(
 	parentSession: Session,
 	config: BatchRunConfig
 ): Promise<string | null> {
+	if (isPairedStationSession(parentSession)) {
+		notifyToast({
+			color: 'orange',
+			title: 'Unavailable for paired station',
+			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			project: parentSession.name,
+			sessionId: parentSession.id,
+		});
+		return null;
+	}
 	const sshRemoteId = getSshRemoteId(parentSession);
 	const target = config.worktreeTarget!;
 	let worktreePath: string;

@@ -36,7 +36,7 @@ import path from 'path';
 import { getSessionStorage } from '../../agents';
 import type { AgentSessionInfo } from '../../agents';
 import { getProviderAccountDirs } from '../../agents/provider-account-dirs';
-import { getSessionsStore } from '../../stores/getters';
+import { getSessionsStore, getSettingsStore } from '../../stores/getters';
 import { isInitialized as storesInitialized } from '../../stores/instances';
 import { getHistoryManager } from '../../history-manager';
 import { getStatsDB } from '../singleton';
@@ -314,11 +314,23 @@ function uncountedOf(cache: GlobalStatsCache): LifetimeUncounted {
 /** Firstuse in force right now (memory, else the small file). */
 let firstUsedNow: number | undefined;
 
+/**
+ * The user's cost for history before Maestro tracked it, read fresh each time
+ * so a `maestro-cli settings set` lands on the next read. Zero when unset, not a
+ * number, or the stores are not up yet.
+ */
+function lifetimeCostAdjustmentUsd(): number {
+	if (!storesInitialized()) return 0;
+	const value = getSettingsStore().get('lifetimeCostAdjustmentUsd');
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function summarize(cache: GlobalStatsCache, isComplete: boolean): GlobalAgentStats {
 	return summarizeLifetimeUsage(cache, {
 		isComplete,
 		firstUsedMs: firstUsedNow,
 		uncounted: uncountedOf(cache),
+		costAdjustmentUsd: lifetimeCostAdjustmentUsd(),
 	});
 }
 

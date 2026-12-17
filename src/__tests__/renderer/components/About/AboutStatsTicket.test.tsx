@@ -63,12 +63,24 @@ describe('AboutStatsTicket', () => {
 		expect(cost.className).toContain('animate-pulse');
 	});
 
+	it('shortens a cost of $100K or more and keeps the exact figure in the tooltip', () => {
+		renderTicket(stats({ totalCostUsd: 335_612.4 }));
+
+		const cost = screen.getByTestId('about-total-cost');
+		expect(cost).toHaveTextContent('$335.6K');
+		expect(cost).toHaveAttribute('title', '$335,612.40');
+	});
+
 	it('labels a partial cost as a floor', () => {
 		renderTicket(stats({ costCoverage: 'partial' }));
 
 		const cost = screen.getByTestId('about-total-cost');
 		expect(cost).toHaveAttribute('data-cost-coverage', 'partial');
 		expect(cost).toHaveTextContent('(partial)');
+		expect(cost).toHaveAttribute(
+			'title',
+			'At least $658.72: some sessions reported a partial or no cost'
+		);
 		expect(cost.className).not.toContain('animate-pulse');
 	});
 

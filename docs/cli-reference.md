@@ -291,6 +291,10 @@ Stage repository-relative paths
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli git stage <agent> src/index.ts docs/readme.md
+```
+
 ## `maestro-cli git unstage <agent> <paths...>`
 
 Unstage repository-relative paths
@@ -298,6 +302,10 @@ Unstage repository-relative paths
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli git unstage <agent> src/index.ts
+```
 
 ## `maestro-cli git revert <agent> <paths...>`
 
@@ -308,6 +316,10 @@ Discard selected changes and delete selected new files (requires --yes)
 | `--json` | Output as JSON (for scripting)                    | -       |
 | `--yes`  | Confirm discarding changes and deleting new files | -       |
 
+```bash
+maestro-cli git revert <agent> src/scratch.ts --yes
+```
+
 ## `maestro-cli git commit <agent>`
 
 Stage and commit all pending changes, including new files
@@ -317,6 +329,10 @@ Stage and commit all pending changes, including new files
 | `-m, --message <message>` | Commit message                 | -       |
 | `--json`                  | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli git commit <agent> -m "Fix the login test"
+```
+
 ## `maestro-cli git status <agent>`
 
 Read staged, working-tree, and untracked file status
@@ -324,6 +340,10 @@ Read staged, working-tree, and untracked file status
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli git status <agent> --json
+```
 
 ## `maestro-cli agent-run`
 
@@ -529,6 +549,11 @@ List the provider CLIs Maestro detects (e.g. claude-code, codex), as New Agent l
 | `--ssh-remote <id-or-name>` | Detect on this SSH remote (ID or name) instead of this machine                                                                                                        | -       |
 | `--json`                    | Output as JSON (for scripting)                                                                                                                                        | -       |
 
+```bash
+maestro-cli list providers --json
+maestro-cli list providers codex --recheck
+```
+
 ## `maestro-cli list terminals`
 
 List open terminal tabs in the desktop app (all agents unless --agent is given)
@@ -552,8 +577,8 @@ Show agent details: settings, the environment it is spawned with, peers, history
 
 | Option           | Description                                               | Default |
 | ---------------- | --------------------------------------------------------- | ------- |
-| `--json`         | Output as JSON (for scripting)                            | -       |
 | `--show-secrets` | Print secret environment values in full instead of masked | -       |
+| `--json`         | Output as JSON (for scripting)                            | -       |
 
 ```bash
 maestro-cli show agent <agent-id> --json
@@ -598,19 +623,19 @@ maestro-cli playbook <playbook-id> --wait --json
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                            | Description                                                                                          | Default |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock                                                | -       |
-| `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                   | -       |
-| `--no-history`                    | Do not write history entries                                                                         | -       |
-| `--json`                          | Output as JSON lines (for scripting)                                                                 | -       |
-| `--verbose`                       | Show full prompt sent to agent on each iteration                                                     | -       |
-| `--visible`                       | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly                          | -       |
-| `--wait`                          | With --visible, wait for the agent to become available if busy                                       | -       |
-| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                            | -       |
-| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                        | -       |
-| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: <source id>:<model>, or "provider" | -       |
-| `--model-source-context <tokens>` | Context size for the model named by --model-source                                                   | -       |
+| Option                            | Description                                                                                                | Default |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock                                                      | -       |
+| `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                         | -       |
+| `--no-history`                    | Do not write history entries                                                                               | -       |
+| `--json`                          | Output as JSON lines (for scripting)                                                                       | -       |
+| `--verbose`                       | Show full prompt sent to agent on each iteration                                                           | -       |
+| `--visible`                       | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly                                | -       |
+| `--wait`                          | With --visible, wait for the agent to become available if busy                                             | -       |
+| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                  | -       |
+| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                              | -       |
+| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: &lt;source id>:&lt;model>, or "provider" | -       |
+| `--model-source-context <tokens>` | Context size for the model named by --model-source                                                         | -       |
 
 ```bash
 maestro-cli goal-run <agent-id> "Make the build pass" --exit-criteria "npm test exits 0" --max-iterations 5
@@ -664,18 +689,19 @@ maestro-cli clean playbooks --dry-run
 
 Send a message to an agent and get a JSON response
 
-| Option                             | Description                                                                                                                                                                                                                  | Default |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-s, --session <id>`               | Resume a PROVIDER session id (the sessionId a previous send returned, or one from `list sessions`), not a Maestro tab id. Runs headless beside the desktop; to deliver into a live tab use `dispatch --tab <tab-id> --queue` | -       |
-| `-r, --read-only`                  | Run in read-only/plan mode (agent cannot modify files)                                                                                                                                                                       | -       |
-| `-t, --tab`                        | Open/focus the session tab in Maestro desktop                                                                                                                                                                                | -       |
-| `--model <model>`                  | Run this one turn on a model other than the agent's own. "auto" asks the model router for the tier and effort this message needs (see: s1 route)                                                                             | -       |
-| `--require-plugin-tools`           | Fail if a desktop-backed run with plugin tools is unavailable                                                                                                                                                                | -       |
-| `--require-tool-receipt <tool-id>` | Require a host-observed delivery receipt from this plugin tool ID                                                                                                                                                            | -       |
-| `--no-system-prompt`               | Skip the Maestro system prompt (agent identity, git branch, history path, conductor profile). Default is to include it for parity with the desktop app.                                                                      | -       |
-| `--no-history`                     | Do not write a History entry for this turn (written by default, desktop app running or not)                                                                                                                                  | -       |
-| `--no-synopsis`                    | Skip the synopsis turn; the History entry carries the response instead                                                                                                                                                       | -       |
-| `--json`                           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                  | -       |
+| Option                             | Description                                                                                                                                                                                                                     | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-s, --session <id>`               | Resume a PROVIDER session id (the sessionId a previous send returned, or one from `list sessions`), not a Maestro tab id. Runs headless beside the desktop; to deliver into a live tab use `dispatch --tab <tab-id> --queue`    | -       |
+| `-r, --read-only`                  | Run in read-only/plan mode (agent cannot modify files)                                                                                                                                                                          | -       |
+| `-t, --tab`                        | Open/focus the session tab in Maestro desktop                                                                                                                                                                                   | -       |
+| `--model <model>`                  | Run this one turn on a model other than the agent's own. "auto" asks the model router for the tier and effort this message needs (see: s1 route). On a peer:agent it is your own choice for this turn ("auto" is refused there) | -       |
+| `--require-plugin-tools`           | Fail if a desktop-backed run with plugin tools is unavailable                                                                                                                                                                   | -       |
+| `--require-tool-receipt <tool-id>` | Require a host-observed delivery receipt from this plugin tool ID                                                                                                                                                               | -       |
+| `--no-system-prompt`               | Skip the Maestro system prompt (agent identity, git branch, history path, conductor profile). Default is to include it for parity with the desktop app.                                                                         | -       |
+| `--no-history`                     | Do not write a History entry for this turn (written by default, desktop app running or not)                                                                                                                                     | -       |
+| `--no-synopsis`                    | Skip the synopsis turn; the History entry carries the response instead                                                                                                                                                          | -       |
+| `--json`                           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                     | -       |
+| `--effort <level>`                 | peer:agent only: the effort for this one turn, your own choice                                                                                                                                                                  | -       |
 
 ```bash
 maestro-cli send <agent-id> "Summarize the open TODOs" --json
@@ -704,8 +730,8 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)                                                                                                                                                                                                                                                                | -       |
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                                                 | -       |
 | `--callback-timeout <seconds>`    | Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch                                                                                                                                                                                                                                 | -       |
-| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
 | `--json`                          | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                                                                                                                                                                                    | -       |
+| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
 
 ```bash
 maestro-cli dispatch <agent-id> "Run the tests"
@@ -812,6 +838,10 @@ Rewrite a queued message in place, like the Edit button on its queued card. It k
 | `--model <model>`   | Model the message runs with                      | -       |
 | `--effort <effort>` | Effort the message runs with                     | -       |
 
+```bash
+maestro-cli queue edit <item-id> --agent <agent-id> --text "Run the tests too"
+```
+
 ## `maestro-cli queue move <item-id>`
 
 Move a queued item to another place, like dragging its queued card. --to counts from 0 (the first item that waits); with --tab it counts only that tab's items, as the tab's queue list draws them.
@@ -822,6 +852,10 @@ Move a queued item to another place, like dragging its queued card. --to counts 
 | `--to <position>`  | Where the item goes, 0 being the first (required) | -       |
 | `--tab <tab-id>`   | Count positions among this tab's items only       | -       |
 
+```bash
+maestro-cli queue move <item-id> --agent <agent-id> --to 0
+```
+
 ## `maestro-cli queue send-now <item-id>`
 
 Run a queued item now instead of in its turn, like the Force Send button on its queued card. It never runs over a turn on its own tab; beside another tab's turn it runs in parallel only when Forced Parallel Execution is on.
@@ -829,6 +863,10 @@ Run a queued item now instead of in its turn, like the Force Send button on its 
 | Option             | Description                                      | Default |
 | ------------------ | ------------------------------------------------ | ------- |
 | `-a, --agent <id>` | Agent whose queue the item belongs to (required) | -       |
+
+```bash
+maestro-cli queue send-now <item-id> --agent <agent-id>
+```
 
 ## `maestro-cli queue steer <item-id>`
 
@@ -841,71 +879,6 @@ Steer a queued message into the turn already running on its tab, like the Steer 
 
 ```bash
 maestro-cli queue steer <item-id> --agent <agent-id>
-```
-
-## `maestro-cli nav`
-
-Move around the interface like the keyboard: unread, agents, tabs, and the unread filters
-
-## `maestro-cli nav where`
-
-Read the agent and tab in front, and which unread filters are on
-
-| Option   | Description                               | Default |
-| -------- | ----------------------------------------- | ------- |
-| `--json` | Output as JSON (moved, location, filters) | -       |
-
-```bash
-maestro-cli nav where --json
-```
-
-## `maestro-cli nav unread [direction]`
-
-Go to the next (or previous) unread tab, like Next Unread Tab
-
-| Option   | Description                            | Default |
-| -------- | -------------------------------------- | ------- |
-| `--json` | Output where the window landed as JSON | -       |
-
-```bash
-maestro-cli nav unread
-maestro-cli nav unread previous
-```
-
-## `maestro-cli nav agent [direction]`
-
-Go to the next (or previous) agent, like Cmd+]
-
-| Option   | Description                            | Default |
-| -------- | -------------------------------------- | ------- |
-| `--json` | Output where the window landed as JSON | -       |
-
-```bash
-maestro-cli nav agent next
-```
-
-## `maestro-cli nav tab [direction]`
-
-Go to the next (or previous) tab, like Cmd+Shift+]
-
-| Option   | Description                            | Default |
-| -------- | -------------------------------------- | ------- |
-| `--json` | Output where the window landed as JSON | -       |
-
-```bash
-maestro-cli nav tab previous
-```
-
-## `maestro-cli nav unread-filter <scope> <mode>`
-
-Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle
-
-| Option   | Description                            | Default |
-| -------- | -------------------------------------- | ------- |
-| `--json` | Output where the window landed as JSON | -       |
-
-```bash
-maestro-cli nav unread-filter both on
 ```
 
 ## `maestro-cli window`
@@ -963,6 +936,10 @@ List the provider accounts an agent can run as, with who is signed in
 | `-a, --agent <id>` | Agent to list accounts for | -       |
 | `--json`           | Output as JSON             | -       |
 
+```bash
+maestro-cli account list --agent <agent-id>
+```
+
 ## `maestro-cli account switch`
 
 Run an agent as another provider account (no login; open conversations carry over)
@@ -972,6 +949,10 @@ Run an agent as another provider account (no login; open conversations carry ove
 | `-a, --agent <id>`  | Agent to switch                                     | -       |
 | `--to <accountKey>` | Account directory to switch to (see `account list`) | -       |
 | `--json`            | Output as JSON                                      | -       |
+
+```bash
+maestro-cli account switch --agent <agent-id> --to <account-key>
+```
 
 ## `maestro-cli shell`
 
@@ -989,6 +970,10 @@ Print a chat shell command's output (default: the newest in the tab, whoever ran
 | `--timeout <seconds>` | With --wait: give up and exit 1 after this long (default 120); the command keeps running | -       |
 | `--json`              | Output as JSON: status, exit code, duration, and output                                  | -       |
 
+```bash
+maestro-cli shell read <agent-id> <run-id> --wait --tail 50
+```
+
 ## `maestro-cli shell stop <agent-id> [run-id]`
 
 Stop a running chat shell command, as the card's Stop button does
@@ -997,6 +982,10 @@ Stop a running chat shell command, as the card's Stop button does
 | ---------------- | ----------------------------------------------------- | ------- |
 | `-t, --tab <id>` | AI tab to act on (default: the agent's active AI tab) | -       |
 | `--json`         | Output as JSON                                        | -       |
+
+```bash
+maestro-cli shell stop <agent-id> <run-id>
+```
 
 ## `maestro-cli snooze`
 
@@ -1195,6 +1184,10 @@ Bring the curtains across every window
 | -------- | -------------------------------- | ------- |
 | `--json` | Output the curtain state as JSON | -       |
 
+```bash
+maestro-cli curtains close
+```
+
 ## `maestro-cli curtains open`
 
 Raise the curtains in every window
@@ -1203,6 +1196,10 @@ Raise the curtains in every window
 | -------- | -------------------------------- | ------- |
 | `--json` | Output the curtain state as JSON | -       |
 
+```bash
+maestro-cli curtains open
+```
+
 ## `maestro-cli curtains status`
 
 Read whether the curtains are closed
@@ -1210,6 +1207,75 @@ Read whether the curtains are closed
 | Option   | Description                        | Default |
 | -------- | ---------------------------------- | ------- |
 | `--json` | Output as JSON (closed, changedAt) | -       |
+
+```bash
+maestro-cli curtains status --json
+```
+
+## `maestro-cli nav`
+
+Move around the interface like the keyboard: unread, agents, tabs, and the unread filters
+
+## `maestro-cli nav where`
+
+Read the agent and tab in front, and which unread filters are on
+
+| Option   | Description                               | Default |
+| -------- | ----------------------------------------- | ------- |
+| `--json` | Output as JSON (moved, location, filters) | -       |
+
+```bash
+maestro-cli nav where --json
+```
+
+## `maestro-cli nav unread [direction]`
+
+Go to the next (or previous) unread tab, like Next Unread Tab
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav unread
+maestro-cli nav unread previous
+```
+
+## `maestro-cli nav agent [direction]`
+
+Go to the next (or previous) agent, like Cmd+]
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav agent next
+```
+
+## `maestro-cli nav tab [direction]`
+
+Go to the next (or previous) tab, like Cmd+Shift+]
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav tab previous
+```
+
+## `maestro-cli nav unread-filter <scope> <mode>`
+
+Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav unread-filter both on
+```
 
 ## `maestro-cli session`
 
@@ -1310,6 +1376,10 @@ List every unsent draft, agent by agent
 | `-a, --agent <id>` | Only list drafts in this agent | -       |
 | `--json`           | Output as JSON                 | -       |
 
+```bash
+maestro-cli drafts list --json
+```
+
 ## `maestro-cli drafts edit <tab-id> <text>`
 
 Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
@@ -1318,6 +1388,10 @@ Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
 | ------------------ | ------------------------------- | ------- |
 | `-a, --agent <id>` | Agent that owns the tab         | -       |
 | `--json`           | Output the edited draft as JSON | -       |
+
+```bash
+maestro-cli drafts edit <tab-id> "Rerun the failing test" --agent <agent-id>
+```
 
 ## `maestro-cli drafts send [tab-ids...]`
 
@@ -1329,6 +1403,11 @@ Send drafts to their own tabs, queued behind any work the agent has
 | `-a, --agent <id>` | Only act on drafts in this agent          | -       |
 | `--json`           | Output as JSON                            | -       |
 
+```bash
+maestro-cli drafts send <tab-id>
+maestro-cli drafts send --all --agent <agent-id>
+```
+
 ## `maestro-cli drafts delete [tab-ids...]`
 
 Discard drafts: their text, staged images and Design Mode picks
@@ -1338,6 +1417,11 @@ Discard drafts: their text, staged images and Design Mode picks
 | `--all`            | Delete every draft (of --agent, when given) | -       |
 | `-a, --agent <id>` | Only act on drafts in this agent            | -       |
 | `--json`           | Output as JSON                              | -       |
+
+```bash
+maestro-cli drafts delete <tab-id>
+maestro-cli drafts delete --all
+```
 
 ## `maestro-cli group-chat`
 
@@ -1440,6 +1524,23 @@ Stop a group chat's moderator and participants
 maestro-cli group-chat stop <chat>
 ```
 
+## `maestro-cli group-chat workflow <chat>`
+
+Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner
+
+| Option      | Description                                                      | Default |
+| ----------- | ---------------------------------------------------------------- | ------- |
+| `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
+| `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
+| `--dismiss` | Dismiss a finished (complete or failed) run's banner in the chat | -       |
+| `--json`    | Output as JSON (for scripting)                                   | -       |
+
+```bash
+maestro-cli group-chat workflow <chat> --json
+maestro-cli group-chat workflow <chat> --approve
+maestro-cli group-chat workflow <chat> --cancel
+```
+
 ## `maestro-cli group-chat add <chat> <agent>`
 
 Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID
@@ -1451,17 +1552,6 @@ Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linke
 ```bash
 maestro-cli group-chat add <chat> <agent-id>
 ```
-
-## `maestro-cli group-chat workflow <chat>`
-
-Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it, --dismiss hides a finished run's banner
-
-| Option      | Description                                                      | Default |
-| ----------- | ---------------------------------------------------------------- | ------- |
-| `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
-| `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
-| `--dismiss` | Dismiss a finished (complete or failed) run's banner in the chat | -       |
-| `--json`    | Output as JSON (for scripting)                                   | -       |
 
 ## `maestro-cli group-chat archive <chat>`
 
@@ -1485,6 +1575,10 @@ Mark a group chat unread (the red dot on its Left Bar row)
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli group-chat unread <chat>
+```
+
 ## `maestro-cli group-chat read <chat>`
 
 Clear a group chat's unread dot
@@ -1492,6 +1586,10 @@ Clear a group chat's unread dot
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli group-chat read <chat> --json
+```
 
 ## `maestro-cli open-file <file-path>`
 
@@ -1521,6 +1619,10 @@ Open a Codex visualize fragment in the system browser as a standalone page (Code
 | `-o, --output <file>` | Write the page here instead of the default temp file (~ expanded)                                                                           | -       |
 | `--no-open`           | Only write the page; do not open a browser                                                                                                  | -       |
 | `--json`              | Output as JSON (for scripting)                                                                                                              | -       |
+
+```bash
+maestro-cli open-visualization <path> --agent <agent-id>
+```
 
 ## `maestro-cli open-graph [paths...]`
 
@@ -1559,9 +1661,9 @@ Open a Maestro modal or dashboard (use --list to see every surface)
 | --------------------- | ---------------------------------------------------------------------- | ------- |
 | `-t, --tab <tab>`     | Deep-link to a tab within the surface                                  | -       |
 | `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                       | -       |
-| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                     | -       |
 | `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings) | -       |
 | `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent)                   | -       |
+| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                     | -       |
 | `--list`              | List every openable surface, its tabs, and its shortcut                | -       |
 | `--json`              | Output as JSON (for scripting)                                         | -       |
 
@@ -1637,6 +1739,10 @@ Add an element or a region of a browser tab to the agent's message, as Design Mo
 | `--queue`              | Queue it as its own message instead of a chip                                        | -       |
 | `--json`               | Output as JSON (for scripting)                                                       | -       |
 
+```bash
+maestro-cli browser-pick browser:1 --selector "main h1" --note "Make this larger"
+```
+
 ## `maestro-cli browser-picks`
 
 List the Design Mode chips waiting in an agent's composer, edit one's note, or remove one
@@ -1650,6 +1756,12 @@ List the Design Mode chips waiting in an agent's composer, edit one's note, or r
 | `--remove <pickId>` | Remove this chip (id from the list, or from browser-pick)                                 | -       |
 | `--json`            | Output as JSON (for scripting)                                                            | -       |
 
+```bash
+maestro-cli browser-picks --agent <agent-id> --json
+maestro-cli browser-picks --agent <agent-id> --edit <pick-id> --note "Make this larger"
+maestro-cli browser-picks --agent <agent-id> --remove <pick-id>
+```
+
 ## `maestro-cli browser-viewport <tab> [preset]`
 
 Set or read the width a browser tab shows its page at (preset: fit, desktop, laptop, tablet, phone; omit to read). tab: id from open-browser, or browser:N
@@ -1658,6 +1770,11 @@ Set or read the width a browser tab shows its page at (preset: fit, desktop, lap
 | ------------------ | -------------------------------------------- | ------- |
 | `-a, --agent <id>` | Agent that owns the tab (defaults to active) | -       |
 | `--json`           | Output as JSON (for scripting)               | -       |
+
+```bash
+maestro-cli browser-viewport browser:1 phone --agent <agent-id>
+maestro-cli browser-viewport browser:1 --json
+```
 
 ## `maestro-cli open-terminal`
 
@@ -1761,35 +1878,36 @@ maestro-cli refresh-auto-run --agent <agent-id>
 
 Configure and optionally launch an auto-run with documents
 
-| Option                            | Description                                                                                                                                                | Default |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`                | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                                                             | -       |
-| `-p, --prompt <text>`             | Custom prompt for the auto-run                                                                                                                             | -       |
-| `--loop`                          | Enable looping                                                                                                                                             | -       |
-| `--max-loops <n>`                 | Maximum loop count (implies --loop)                                                                                                                        | -       |
-| `--save-as <name>`                | Save as a playbook with this name (don't launch)                                                                                                           | -       |
-| `--launch`                        | Start the auto-run immediately (default: just configure)                                                                                                   | -       |
-| `--reset-on-completion`           | Enable reset-on-completion for all documents                                                                                                               | -       |
-| `--worktree`                      | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                                                      | -       |
-| `--branch <name>`                 | Branch name for the worktree (created if it does not exist)                                                                                                | -       |
-| `--base-branch <name>`            | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD.                                    | -       |
-| `--worktree-path <path>`          | Filesystem path for the worktree (must be a sibling of the repo)                                                                                           | -       |
-| `--create-pr`                     | Open a GitHub PR when the auto-run completes successfully                                                                                                  | -       |
-| `--pr-target-branch <branch>`     | Target branch for the PR (defaults to the repo default branch)                                                                                             | -       |
-| `--per-document`                  | One agent turn per document instead of one per task                                                                                                        | -       |
-| `--no-auto-resume`                | Stay paused after an agent error                                                                                                                           | -       |
-| `--auto-resume-after <minutes>`   | Minutes between auto-resume attempts                                                                                                                       | -       |
-| `--max-auto-resumes <n>`          | Auto-resume attempt ceiling                                                                                                                                | -       |
-| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                                                                  | -       |
-| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                                                                              | -       |
-| `--ignore-model-hints`            | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)                                                | -       |
-| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: <source id>:<model> (a Local Models source), or "provider" for the provider's own models | -       |
-| `--model-source-context <tokens>` | Context size for the model named by --model-source (default: what the source reports, or the agent's own when it is the same source and model)             | -       |
-| `--json`                          | Output as JSON (for scripting)                                                                                                                             | -       |
+| Option                            | Description                                                                                                                                                      | Default |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`                | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                                                                   | -       |
+| `-p, --prompt <text>`             | Custom prompt for the auto-run                                                                                                                                   | -       |
+| `--loop`                          | Enable looping                                                                                                                                                   | -       |
+| `--max-loops <n>`                 | Maximum loop count (implies --loop)                                                                                                                              | -       |
+| `--save-as <name>`                | Save as a playbook with this name (don't launch)                                                                                                                 | -       |
+| `--launch`                        | Start the auto-run immediately (default: just configure)                                                                                                         | -       |
+| `--reset-on-completion`           | Enable reset-on-completion for all documents                                                                                                                     | -       |
+| `--worktree`                      | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                                                            | -       |
+| `--branch <name>`                 | Branch name for the worktree (created if it does not exist)                                                                                                      | -       |
+| `--base-branch <name>`            | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD.                                          | -       |
+| `--worktree-path <path>`          | Filesystem path for the worktree (must be a sibling of the repo)                                                                                                 | -       |
+| `--create-pr`                     | Open a GitHub PR when the auto-run completes successfully                                                                                                        | -       |
+| `--pr-target-branch <branch>`     | Target branch for the PR (defaults to the repo default branch)                                                                                                   | -       |
+| `--per-document`                  | One agent turn per document instead of one per task                                                                                                              | -       |
+| `--no-auto-resume`                | Stay paused after an agent error                                                                                                                                 | -       |
+| `--auto-resume-after <minutes>`   | Minutes between auto-resume attempts                                                                                                                             | -       |
+| `--max-auto-resumes <n>`          | Auto-resume attempt ceiling                                                                                                                                      | -       |
+| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                                                                        | -       |
+| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                                                                                    | -       |
+| `--ignore-model-hints`            | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)                                                      | -       |
+| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: &lt;source id>:&lt;model> (a Local Models source), or "provider" for the provider's own models | -       |
+| `--model-source-context <tokens>` | Context size for the model named by --model-source (default: what the source reports, or the agent's own when it is the same source and model)                   | -       |
+| `--json`                          | Output as JSON (for scripting)                                                                                                                                   | -       |
 
 ```bash
 maestro-cli auto-run ./phase-01.md ./phase-02.md --agent <agent-id> --launch
 maestro-cli auto-run ./phase-01.md --agent <agent-id> --save-as "Release prep"
+maestro-cli auto-run ./phase-01.md --agent <agent-id> --launch --model-source <source-id>:<model>
 ```
 
 ## `maestro-cli stop-auto-run`
@@ -1897,6 +2015,11 @@ Show a finished Auto Run as a theatre programme (the newest run when no id is gi
 | `-o, --output <png>` | Also draw the programme image and write it to this PNG path (needs Maestro running) | -       |
 | `--json`             | Output the programme as JSON                                                        | -       |
 
+```bash
+maestro-cli autorun programme --agent <agent-id> --json
+maestro-cli autorun programme <run-id> --output ~/Desktop/programme.png
+```
+
 ## `maestro-cli steer-auto-run`
 
 Course-correct a running Auto Run without stopping it
@@ -1942,11 +2065,13 @@ Take back a note no task has read yet (accepts a unique id prefix)
 | `--focus`          | Accepted and ignored: cancelling a note raises no notice | -       |
 | `--json`           | Output the cancelled note as JSON                        | -       |
 
-## `maestro-cli steer-auto-run dismiss <delivery-id>`
-
 ```bash
 maestro-cli steer-auto-run cancel <note-id> --agent <agent-id>
 ```
+
+## `maestro-cli steer-auto-run dismiss <delivery-id>`
+
+Clear a delivered note and its task reply from the record (accepts a unique id prefix)
 
 | Option             | Description                                              | Default |
 | ------------------ | -------------------------------------------------------- | ------- |
@@ -1955,7 +2080,9 @@ maestro-cli steer-auto-run cancel <note-id> --agent <agent-id>
 | `--focus`          | Accepted and ignored: dismissing a note raises no notice | -       |
 | `--json`           | Output the dismissed delivery as JSON                    | -       |
 
-Clear a delivered note and its task reply from the record (accepts a unique id prefix)
+```bash
+maestro-cli steer-auto-run dismiss <delivery-id> --agent <agent-id>
+```
 
 ## `maestro-cli diff-review`
 
@@ -1972,6 +2099,10 @@ Show the pending comments, flagging any whose lines changed since
 | `--focus`          | Accepted and ignored: listing comments changes nothing on screen | -       |
 | `--json`           | Output as JSON                                                   | -       |
 
+```bash
+maestro-cli diff-review list --agent <agent-id> --json
+```
+
 ## `maestro-cli diff-review add <path> <lines> <comment>`
 
 Pin a comment to path:lines of the current diff (lines: 12 or 12-14)
@@ -1984,6 +2115,10 @@ Pin a comment to path:lines of the current diff (lines: 12 or 12-14)
 | `--focus`          | Accepted and ignored: adding a comment raises no notice     | -       |
 | `--json`           | Output the new comment as JSON                              | -       |
 
+```bash
+maestro-cli diff-review add src/app.ts 12-18 "Handle the empty case" --agent <agent-id>
+```
+
 ## `maestro-cli diff-review edit <comment-id> <comment>`
 
 Reword a pending comment, keeping its id and lines (accepts a unique id prefix)
@@ -1994,6 +2129,10 @@ Reword a pending comment, keeping its id and lines (accepts a unique id prefix)
 | `--background`     | Accepted and ignored: editing a comment raises no notice | -       |
 | `--focus`          | Accepted and ignored: editing a comment raises no notice | -       |
 | `--json`           | Output the updated comment as JSON                       | -       |
+
+```bash
+maestro-cli diff-review edit <comment-id> "Handle the empty list too" --agent <agent-id>
+```
 
 ## `maestro-cli diff-review remove <comment-id>`
 
@@ -2006,6 +2145,10 @@ Drop one pending comment (accepts a unique id prefix)
 | `--focus`          | Accepted and ignored: removing a comment raises no notice | -       |
 | `--json`           | Output the removed comment as JSON                        | -       |
 
+```bash
+maestro-cli diff-review remove <comment-id> --agent <agent-id>
+```
+
 ## `maestro-cli diff-review clear`
 
 Discard every pending comment
@@ -2016,6 +2159,10 @@ Discard every pending comment
 | `--background`     | Accepted and ignored: discarding raises no notice | -       |
 | `--focus`          | Accepted and ignored: discarding raises no notice | -       |
 | `--json`           | Output as JSON                                    | -       |
+
+```bash
+maestro-cli diff-review clear --agent <agent-id>
+```
 
 ## `maestro-cli diff-review send`
 
@@ -2028,6 +2175,10 @@ Send every current comment to the agent as one queued prompt
 | `--background`     | Deliver without switching the view (the default)                   | -       |
 | `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
 | `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+
+```bash
+maestro-cli diff-review send --agent <agent-id>
+```
 
 ## `maestro-cli file-review`
 
@@ -2044,6 +2195,10 @@ Show the pending comments on a file, flagging any whose lines changed since
 | `--focus`          | Accepted and ignored: listing comments changes nothing on screen | -       |
 | `--json`           | Output as JSON                                                   | -       |
 
+```bash
+maestro-cli file-review list src/app.ts --agent <agent-id> --json
+```
+
 ## `maestro-cli file-review add <file> <lines> <comment>`
 
 Pin a comment to lines of a file (lines: 12 or 12-14), quoting them from disk
@@ -2054,6 +2209,10 @@ Pin a comment to lines of a file (lines: 12 or 12-14), quoting them from disk
 | `--background`     | Accepted and ignored: adding a comment raises no notice | -       |
 | `--focus`          | Accepted and ignored: adding a comment raises no notice | -       |
 | `--json`           | Output the new comment as JSON                          | -       |
+
+```bash
+maestro-cli file-review add src/app.ts 12-14 "Handle the empty case" --agent <agent-id>
+```
 
 ## `maestro-cli file-review edit <file> <comment-id> <comment>`
 
@@ -2066,6 +2225,10 @@ Reword a pending comment, keeping its id and lines (accepts a unique id prefix)
 | `--focus`          | Accepted and ignored: editing a comment raises no notice | -       |
 | `--json`           | Output the updated comment as JSON                       | -       |
 
+```bash
+maestro-cli file-review edit src/app.ts <comment-id> "Handle the empty list too" --agent <agent-id>
+```
+
 ## `maestro-cli file-review remove <file> <comment-id>`
 
 Drop one pending comment (accepts a unique id prefix)
@@ -2076,6 +2239,10 @@ Drop one pending comment (accepts a unique id prefix)
 | `--background`     | Accepted and ignored: removing a comment raises no notice | -       |
 | `--focus`          | Accepted and ignored: removing a comment raises no notice | -       |
 | `--json`           | Output the removed comment as JSON                        | -       |
+
+```bash
+maestro-cli file-review remove src/app.ts <comment-id> --agent <agent-id>
+```
 
 ## `maestro-cli file-review clear <file>`
 
@@ -2088,6 +2255,10 @@ Discard every pending comment on a file
 | `--focus`          | Accepted and ignored: discarding raises no notice | -       |
 | `--json`           | Output as JSON                                    | -       |
 
+```bash
+maestro-cli file-review clear src/app.ts --agent <agent-id>
+```
+
 ## `maestro-cli file-review send <file>`
 
 Send every current comment on a file to the agent as one queued prompt
@@ -2099,6 +2270,10 @@ Send every current comment on a file to the agent as one queued prompt
 | `--background`     | Deliver without switching the view (the default)                   | -       |
 | `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
 | `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+
+```bash
+maestro-cli file-review send src/app.ts --agent <agent-id>
+```
 
 ## `maestro-cli prompt-link`
 
@@ -2297,6 +2472,10 @@ Show whether the Cue engine is running, stopped, or blocked by a lease
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli cue status --json
+```
+
 ## `maestro-cli cue model <subscription-name>`
 
 Show or set the model tier, exact model, and effort a Cue subscription runs at (no setting flag = show)
@@ -2388,6 +2567,10 @@ List Cue pipelines with their owning agent, group, and suspended state
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 
+```bash
+maestro-cli cue pipelines --group <group-id>
+```
+
 ## `maestro-cli cue suspend [pipelines...]`
 
 Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns
@@ -2400,6 +2583,11 @@ Switch off every subscription of the named pipelines, or of every pipeline an ag
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 
+```bash
+maestro-cli cue suspend "Nightly review" "PR triage"
+maestro-cli cue suspend --agent <agent-id> --dry-run
+```
+
 ## `maestro-cli cue resume [pipelines...]`
 
 Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns
@@ -2411,6 +2599,10 @@ Switch every subscription of the named pipelines back on, or of every pipeline a
 | `--dry-run`                | Show which pipelines would change without writing anything                      | -       |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+```bash
+maestro-cli cue resume --group <group-id>
+```
 
 ## `maestro-cli cue activity`
 
@@ -2452,7 +2644,7 @@ Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 | `--max-loops <n>`                 | With --auto-run: loop ceiling (implies --loop)                                                                                                                               | -       |
 | `--per-document`                  | With --auto-run: one agent turn per document instead of one per task                                                                                                         | -       |
 | `--ignore-model-hints`            | With --auto-run: ignore the documents' MAESTRO:MODEL hints                                                                                                                   | -       |
-| `--model-source <target>`         | With --auto-run: where the run's model runs, <source id>:<model> or "provider" (as auto-run --model-source)                                                                  | -       |
+| `--model-source <target>`         | With --auto-run: where the run's model runs, &lt;source id>:&lt;model> or "provider" (as auto-run --model-source)                                                            | -       |
 | `--model-source-context <tokens>` | With --auto-run: context size for the model named by --model-source                                                                                                          | -       |
 | `--no-auto-resume`                | With --auto-run: stay paused after an agent error                                                                                                                            | -       |
 | `--auto-resume-after <minutes>`   | With --auto-run: minutes between auto-resume attempts                                                                                                                        | -       |
@@ -2475,9 +2667,9 @@ Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 | `--model <id>`                    | Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only                                                                              | -       |
 | `--effort <level>`                | Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only                                                      | -       |
 | `--keep-on-failure`               | Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)                                                                        | -       |
-| `--data-dir <path>`               | Maestro data directory to use (overrides MAESTRO_USER_DATA)                                                                                                                  | -       |
 | `--gate <condition>`              | Only run when a local model says the fire meets this condition (edit later with `cue gate`)                                                                                  | -       |
 | `--gate-on-unavailable <policy>`  | With --gate, when no model can answer: run (default) or skip                                                                                                                 | -       |
+| `--data-dir <path>`               | Maestro data directory to use (overrides MAESTRO_USER_DATA)                                                                                                                  | -       |
 | `--json`                          | Output as JSON (for scripting)                                                                                                                                               | -       |
 | `--override <policy-id=value>`    | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                   | `[]`    |
 | `--acknowledge-risk <policy-id>`  | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                                                                               | `[]`    |
@@ -2582,6 +2774,10 @@ Rename a Cue pipeline across every participating .maestro/cue.yaml and layout fi
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue pipeline rename "Nightly review" "Weekly review" --json
+```
+
 ## `maestro-cli cue engine`
 
 Run Maestro Cue unattended (no desktop app) and control that runner
@@ -2673,6 +2869,10 @@ Start the Cue engine inside the running Maestro desktop app
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
 
+```bash
+maestro-cli cue engine enable --json
+```
+
 ## `maestro-cli cue engine disable`
 
 Stop the Cue engine inside the running Maestro desktop app
@@ -2681,6 +2881,10 @@ Stop the Cue engine inside the running Maestro desktop app
 | ------------------- | ------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
+
+```bash
+maestro-cli cue engine disable --json
+```
 
 ## `maestro-cli cue policy`
 
@@ -2696,6 +2900,10 @@ List canonical Cue boundary policy rules (optionally filtered by tier)
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue policy list --tier 1 --json
+```
+
 ## `maestro-cli cue policy preset [action] [preset]`
 
 Get or set the host Cue boundary preset (get | set &lt;strict|balanced|power-user|custom>)
@@ -2704,6 +2912,10 @@ Get or set the host Cue boundary preset (get | set &lt;strict|balanced|power-use
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue policy preset set balanced --json
+```
 
 ## `maestro-cli cue policy waivers`
 
@@ -2717,6 +2929,10 @@ List active (or all) Cue policy waivers
 | `--project <path>`  | Filter by project root path                                                     | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue policy waivers --active --json
+```
 
 ## `maestro-cli cue policy waive <policy-id>`
 
@@ -2736,6 +2952,10 @@ Grant a scoped waiver for an overridable Tier 1/2/3 Cue policy rule
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                | -       |
 | `--json`                   | Output as JSON (for scripting)                                                                 | -       |
 
+```bash
+maestro-cli cue policy waive CUE-T1-001 --scope subscription --subscription "PR review" --reason "Approved for repo"
+```
+
 ## `maestro-cli cue policy revoke [waiver-id]`
 
 Revoke one Cue policy waiver by ID or all active waivers with --all
@@ -2749,6 +2969,10 @@ Revoke one Cue policy waiver by ID or all active waivers with --all
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue policy revoke <waiver-id> --reason "No longer needed"
+```
+
 ## `maestro-cli cue policy escalations`
 
 List pending runtime Cue policy escalations awaiting resolution
@@ -2757,6 +2981,10 @@ List pending runtime Cue policy escalations awaiting resolution
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue policy escalations --json
+```
 
 ## `maestro-cli cue policy resolve <escalation-id>`
 
@@ -2776,6 +3004,10 @@ Approve or abort a parked Cue policy escalation using its single-use correlation
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                | -       |
 | `--json`                   | Output as JSON (for scripting)                                                                 | -       |
 
+```bash
+maestro-cli cue policy resolve <escalation-id> --approve --token <token>
+```
+
 ## `maestro-cli cue policy audit`
 
 Query the hash-chained Cue policy audit trail
@@ -2788,6 +3020,10 @@ Query the hash-chained Cue policy audit trail
 | `--since <iso>`     | Only events at or after this ISO-8601 timestamp or epoch ms                     | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue policy audit --limit 20 --json
+```
 
 ## `maestro-cli cue susfactor`
 
@@ -2806,6 +3042,10 @@ List quarantined SusFactor blocks
 | `--data-dir <path>`     | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue susfactor list --subscription "PR review" --json
+```
+
 ## `maestro-cli cue susfactor allow <subscription-id> <content-hash>`
 
 Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)
@@ -2817,6 +3057,10 @@ Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue susfactor allow <subscription-id> <content-hash> --reason "Verified safe"
+```
+
 ## `maestro-cli cue susfactor dismiss <subscription-id> <content-hash>`
 
 Dismiss a quarantined SusFactor item without running it
@@ -2826,6 +3070,10 @@ Dismiss a quarantined SusFactor item without running it
 | `--reason <text>`   | Optional reason recorded in the audit trail                                     | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue susfactor dismiss <subscription-id> <content-hash> --reason "False positive"
+```
 
 ## `maestro-cli cue settings`
 
@@ -2839,6 +3087,10 @@ Show merged global Cue settings
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue settings get --json
+```
 
 ## `maestro-cli cue settings set`
 
@@ -2872,6 +3124,10 @@ Update global Cue settings (policy-gated via CuePolicyService)
 | `--confirm-phrase <exact>`               | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -       |
 | `--policy-key-file <path>`               | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -       |
 
+```bash
+maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15
+```
+
 ## `maestro-cli cue run`
 
 List and stop active Cue runs in the running Maestro desktop engine
@@ -2885,6 +3141,10 @@ List currently active Cue runs
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
 
+```bash
+maestro-cli cue run list --json
+```
+
 ## `maestro-cli cue run stop <run-id>`
 
 Stop a specific active Cue run by ID
@@ -2894,6 +3154,10 @@ Stop a specific active Cue run by ID
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
 
+```bash
+maestro-cli cue run stop <run-id> --json
+```
+
 ## `maestro-cli cue run stop-all`
 
 Stop all currently active Cue runs
@@ -2902,6 +3166,10 @@ Stop all currently active Cue runs
 | ------------------- | ------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
+
+```bash
+maestro-cli cue run stop-all --json
+```
 
 ## `maestro-cli cue backup`
 
@@ -2916,6 +3184,10 @@ Create a new zip backup of every workspace .maestro/cue.yaml and prompts
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue backup create --json
+```
+
 ## `maestro-cli cue backup list`
 
 List Cue backups in the data directory, newest first
@@ -2924,6 +3196,10 @@ List Cue backups in the data directory, newest first
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue backup list --json
+```
 
 ## `maestro-cli cue backup inspect <id>`
 
@@ -2934,6 +3210,10 @@ Inspect a backup manifest (accepts filename, unique prefix, or path)
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue backup inspect <backup-id> --json
+```
+
 ## `maestro-cli cue backup diff <id>`
 
 Compare every file in a backup against its live counterpart on disk
@@ -2942,6 +3222,10 @@ Compare every file in a backup against its live counterpart on disk
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue backup diff <backup-id> --json
+```
 
 ## `maestro-cli cue backup restore <id>`
 
@@ -2955,6 +3239,10 @@ Restore a single file (--file &lt;rel>) or all files (--all) from a backup
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue backup restore <backup-id> --file cue.yaml
+```
+
 ## `maestro-cli cue backup delete <id>`
 
 Delete a backup zip from the cue-backups directory
@@ -2963,6 +3251,10 @@ Delete a backup zip from the cue-backups directory
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue backup delete <backup-id> --json
+```
 
 ## `maestro-cli cue config`
 
@@ -2978,6 +3270,10 @@ Print the raw .maestro/cue.yaml for an agent or project directory
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli cue config show --agent <agent-id>
+```
+
 ## `maestro-cli cue config validate [path-or-agent]`
 
 Validate a .maestro/cue.yaml file against Cue schema and boundary policies
@@ -2987,6 +3283,10 @@ Validate a .maestro/cue.yaml file against Cue schema and boundary policies
 | `-a, --agent <id-or-name>` | Agent ID or name whose cue.yaml to validate                                     | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli cue config validate --agent <agent-id> --json
+```
 
 ## `maestro-cli bundle`
 
@@ -3267,6 +3567,11 @@ Stop the host on the remote and disable its boot service, so it does not come ba
 | `--timeout <seconds>` | Give up on each SSH call after this many seconds (default 60)             | -       |
 | `--json`              | Output as JSON (for scripting)                                            | -       |
 
+```bash
+maestro-cli remote-host stop <ssh-remote>
+maestro-cli remote-host stop <ssh-remote> --force --json
+```
+
 ## `maestro-cli remote-host uninstall <ssh-remote>`
 
 Stop the host, then remove its boot service and Maestro's own install under ~/.maestro; a maestro-cli Maestro did not install is left alone
@@ -3278,6 +3583,10 @@ Stop the host, then remove its boot service and Maestro's own install under ~/.m
 | `--timeout <seconds>` | Give up on each SSH call after this many seconds (default 60)                | -       |
 | `--json`              | Output as JSON (for scripting)                                               | -       |
 
+```bash
+maestro-cli remote-host uninstall <ssh-remote> --json
+```
+
 ## `maestro-cli lift <agent>`
 
 Move an SSH remote agent, with its tabs, transcripts, provider sessions and queue, onto the host on its remote
@@ -3288,11 +3597,13 @@ Move an SSH remote agent, with its tabs, transcripts, provider sessions and queu
 | `--with-env` | Send secret env vars too (non-secret ones always move) | -       |
 | `--json`     | Output as JSON (for scripting)                         | -       |
 
-## `maestro-cli unlift [agent]`
-
 ```bash
 maestro-cli lift <agent-id> --dry-run
 ```
+
+## `maestro-cli unlift [agent]`
+
+Move a hosted agent back from its host: an SSH agent again, with the host's tabs and transcripts; automatic moves then leave it alone
 
 | Option             | Description                                                                 | Default |
 | ------------------ | --------------------------------------------------------------------------- | ------- |
@@ -3301,7 +3612,10 @@ maestro-cli lift <agent-id> --dry-run
 | `--keep-host-copy` | Leave the agent on the host too (it then has two owners)                    | -       |
 | `--json`           | Output as JSON (for scripting)                                              | -       |
 
-Move a hosted agent back from its host: an SSH agent again, with the host's tabs and transcripts; automatic moves then leave it alone
+```bash
+maestro-cli unlift <agent-id>
+maestro-cli unlift <agent-id> --offline --json
+```
 
 ## `maestro-cli federation`
 
@@ -3331,6 +3645,10 @@ List linked stations with their SSH remote IDs and connection and collapse state
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli federation station list --json
+```
+
 ## `maestro-cli federation station link <remote-id>`
 
 Show a reachable host's agents in a station group
@@ -3338,6 +3656,10 @@ Show a reachable host's agents in a station group
 | Option   | Description                                    | Default |
 | -------- | ---------------------------------------------- | ------- |
 | `--json` | Output linked stations as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation station link <remote-id>
+```
 
 ## `maestro-cli federation station unlink <remote-id>`
 
@@ -3347,6 +3669,10 @@ Remove a station group and its automatically added rows from this desktop
 | -------- | ---------------------------------------------- | ------- |
 | `--json` | Output linked stations as JSON (for scripting) | -       |
 
+```bash
+maestro-cli federation station unlink <remote-id>
+```
+
 ## `maestro-cli federation station collapse <remote-id>`
 
 Collapse a station's group in the Left Bar
@@ -3355,6 +3681,10 @@ Collapse a station's group in the Left Bar
 | -------- | ---------------------------------------------- | ------- |
 | `--json` | Output linked stations as JSON (for scripting) | -       |
 
+```bash
+maestro-cli federation station collapse <remote-id>
+```
+
 ## `maestro-cli federation station expand <remote-id>`
 
 Expand a station's group in the Left Bar
@@ -3362,6 +3692,10 @@ Expand a station's group in the Left Bar
 | Option   | Description                                    | Default |
 | -------- | ---------------------------------------------- | ------- |
 | `--json` | Output linked stations as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation station expand <remote-id> --json
+```
 
 ## `maestro-cli federation auto`
 
@@ -3385,6 +3719,30 @@ Run an automatic Federation pass now: start stopped hosts, install where SSH age
 
 ```bash
 maestro-cli federation auto run --json
+```
+
+## `maestro-cli federation paired`
+
+List paired zero-SSH Federation stations with transport and enabled status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation paired --json
+```
+
+## `maestro-cli federation unpair <station-id>`
+
+Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation unpair <station-id>
 ```
 
 ## `maestro-cli federation agents`
@@ -3429,6 +3787,31 @@ Force the desktop to reconnect to a peer and reload its agent list
 maestro-cli federation reconnect <peer>
 ```
 
+## `maestro-cli federation providers <peer>`
+
+List AI providers detected on a connected Federation peer or station
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation providers <peer>
+```
+
+## `maestro-cli federation models <peer> <provider>`
+
+List available models for a provider on a connected Federation peer or station
+
+| Option      | Description                            | Default |
+| ----------- | -------------------------------------- | ------- |
+| `--refresh` | Bypass the remote provider model cache | -       |
+| `--json`    | Output as JSON (for scripting)         | -       |
+
+```bash
+maestro-cli federation models <peer> claude-code
+```
+
 ## `maestro-cli federation conflicts`
 
 List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)
@@ -3436,6 +3819,10 @@ List hosted agents' settings that this machine and the host both changed (exit 1
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation conflicts --json
+```
 
 ## `maestro-cli federation resolve <agent> <field>`
 
@@ -3447,6 +3834,103 @@ Settle a settings conflict using its listed target: take the host's value, keep 
 | `--value <text>` | A merged text to use instead (free-text fields only) | -       |
 | `--json`         | Output as JSON (for scripting)                       | -       |
 
+```bash
+maestro-cli federation resolve <peer>:<agent> nudgeMessage --take host
+maestro-cli federation resolve <peer>:<agent> nudgeMessage --value "<merged text>"
+```
+
+## `maestro-cli federation pair`
+
+Discover and pair zero-SSH Federation stations
+
+## `maestro-cli federation pair status`
+
+Show current zero-SSH discovery and pairing status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair status --json
+```
+
+## `maestro-cli federation pair start`
+
+Start discovering remote Maestro hosts for zero-SSH pairing
+
+| Option           | Description                    | Default |
+| ---------------- | ------------------------------ | ------- |
+| `--no-tailscale` | Disable Tailscale discovery    | -       |
+| `--lan`          | Enable LAN (mDNS) discovery    | -       |
+| `--json`         | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair start --lan
+```
+
+## `maestro-cli federation pair stop`
+
+Stop zero-SSH discovery
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair stop
+```
+
+## `maestro-cli federation pair import <invitation>`
+
+Import a host invitation URL or string for zero-SSH pairing
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair import <invitation>
+```
+
+## `maestro-cli federation pair request <key>`
+
+Request pairing with a discovered candidate key
+
+| Option             | Description                                  | Default |
+| ------------------ | -------------------------------------------- | ------- |
+| `--generation <n>` | Discovery generation number from pair status | -       |
+| `--name <name>`    | Display name for the paired station          | -       |
+| `--json`           | Output as JSON (for scripting)               | -       |
+
+```bash
+maestro-cli federation pair request <candidate-key> --name "Office Mac"
+```
+
+## `maestro-cli federation pair submit <pin>`
+
+Submit the pairing PIN displayed on the remote Maestro host
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair submit <pin>
+```
+
+## `maestro-cli federation pair cancel`
+
+Cancel an in-progress zero-SSH pairing handshake
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation pair cancel
+```
+
 ## `maestro-cli install-command <provider>`
 
 Print the command that installs a provider CLI (e.g. codex) on this platform, for an agent whose CLI is missing
@@ -3456,6 +3940,11 @@ Print the command that installs a provider CLI (e.g. codex) on this platform, fo
 | `--platform <platform>` | Target platform: darwin, linux, or win32 (default: this machine) | -       |
 | `--json`                | Output as JSON (for scripting)                                   | -       |
 
+```bash
+maestro-cli install-command codex
+maestro-cli install-command claude-code --platform linux --json
+```
+
 ## `maestro-cli rollback [version]`
 
 List earlier Maestro releases you can roll back to, or download one (e.g. 1.0.3) so the next restart installs it
@@ -3464,6 +3953,11 @@ List earlier Maestro releases you can roll back to, or download one (e.g. 1.0.3)
 | -------------- | --------------------------------------------------------------------------------- | ------- |
 | `--prerelease` | Include beta and RC releases (default: the "Include pre-release updates" setting) | -       |
 | `--json`       | Output as JSON (for scripting)                                                    | -       |
+
+```bash
+maestro-cli rollback
+maestro-cli rollback 1.0.3 --json
+```
 
 ## `maestro-cli completions <shell>`
 
@@ -3504,24 +3998,26 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | `--env <KEY=VALUE>`                | Environment variable (repeatable)                                                                                                                                                                                                          | `[]`            |
 | `--model <model>`                  | Model override (e.g., sonnet, opus; "auto" lets the model router pick the tier and effort of each turn)                                                                                                                                    | -               |
 | `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                                                            | -               |
+| `--cyber-access-program <program>` | Codex Cyber Access Program every turn requests: default (follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment)                                            | -               |
 | `--context-window <size>`          | Context window size in tokens                                                                                                                                                                                                              | -               |
 | `--provider-path <path>`           | Custom provider path                                                                                                                                                                                                                       | -               |
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                         | -               |
 | `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                     | -               |
 | `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution                                                                                                                                                                                               | -               |
 | `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                                                              | -               |
+| `--station <peer-or-station-id>`   | Create the agent on a federated station or peer (peer name, peer ID, or paired station ID)                                                                                                                                                 | -               |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                                                           | -               |
 | `--auto-run-folder <path>`         | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                                                                                                                          | -               |
 | `--gateway-url <url\|none>`        | Local Models gateway: an HTTP proxy this agent's provider traffic goes through, set as its base-URL variable at launch. Set the Maestro token proxy mode afterwards with update-agent --proxy-mode                                         | -               |
 | `--model-source <target>`          | Where this agent's model runs: provider (the default), or &lt;source id>:&lt;model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). The agent keeps its provider's CLI | -               |
 | `--model-source-context <tokens>`  | Context size the harness is told a --model-source source has (at least 40960; default: the model's catalog context on the Maestro model server, elsewhere the context the source reports for the model, else 40960)                        | -               |
-| `--peer <agent:access>`            | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group or worktree grant)                                                                                             | `[]`            |
+| `--peer <agent:access>`            | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)                                                                                 | `[]`            |
 | `--peer-note <agent:text>`         | Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row)                                                                                                                                        | `[]`            |
 | `--group-peers <r\|w\|rw\|off>`    | Grant access to every other agent in the same group, resolved live                                                                                                                                                                         | -               |
 | `--worktree-peers <r\|w\|rw\|off>` | Grant access to the agent's worktree family, resolved live                                                                                                                                                                                 | -               |
-| `--all-peers <r\|w\|rw\|off>`      | Grant access to every other agent, including agents created later, resolved live                                                                                                                                                           |
-| `--lead-peers <r\|w\|rw\|off>`     | Grant access to the Group Lead of every group, resolved live                                                                                                                                                                               |
-| `--sub-lead-peers <r\|w\|rw\|off>` | Grant access to the leads of the groups nested in the agent's group, resolved live                                                                                                                                                         |
+| `--all-peers <r\|w\|rw\|off>`      | Grant access to every other agent, including agents created later, resolved live                                                                                                                                                           | -               |
+| `--lead-peers <r\|w\|rw\|off>`     | Grant access to the Group Lead of every group, resolved live                                                                                                                                                                               | -               |
+| `--sub-lead-peers <r\|w\|rw\|off>` | Grant access to the leads of the groups nested in this agent's group, resolved live                                                                                                                                                        | -               |
 | `--background`                     | Create the agent without selecting it (Left Bar selection stays put)                                                                                                                                                                       | -               |
 | `--focus`                          | Select the new agent after creating it (default)                                                                                                                                                                                           | -               |
 | `--json`                           | Output as JSON (for scripting)                                                                                                                                                                                                             | -               |
@@ -3614,114 +4110,6 @@ Update a group's name, icon, color, parent, Left Bar visibility, or collapsed st
 maestro-cli update-group <group-id> --name "Platform" --hide
 ```
 
-## `maestro-cli delegation`
-
-Read which agents may consult or delegate to which (the Delegation Graph)
-
-## `maestro-cli delegation graph`
-
-Print the Delegation Graph: every agent, whom it may consult or delegate to, and who reaches it
-
-| Option             | Description                                                              | Default |
-| ------------------ | ------------------------------------------------------------------------ | ------- |
-| `-g, --group <id>` | Only one agent group, and the agents outside it that an edge joins to it | -       |
-| `--json`           | Output the graph model (nodes and edges) as JSON                         | -       |
-
-```bash
-maestro-cli delegation graph
-maestro-cli delegation graph --group <group-id> --json
-```
-
-## `maestro-cli group-settings <group-id>`
-
-Show a group's defaults (what a new agent in it starts with) and its Left Bar pill label
-
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
-
-```bash
-maestro-cli group-settings <group-id> --json
-```
-
-## `maestro-cli update-group-settings <group-id>`
-
-Set a group's defaults for new agents and its pill label (requires the desktop app). Existing agents change only with --publish
-
-| Option                                            | Description                                                                                                                                                                                                      | Default |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--provider <type>`                               | Default provider for new agents (use "none" for no default; switching resets the profile's provider-bound values)                                                                                                | -       |
-| `-d, --cwd <path>`                                | Default working directory (empty string clears)                                                                                                                                                                  | -       |
-| `--nudge <message>`                               | Nudge message appended to every message (empty string clears)                                                                                                                                                    | -       |
-| `--new-session-message <message>`                 | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                                      | -       |
-| `--custom-path <path>`                            | Override the agent binary path (empty string clears)                                                                                                                                                             | -       |
-| `--custom-args <args>`                            | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                         | -       |
-| `--env <KEY=VALUE>`                               | Set an environment variable (repeatable; replaces the env map)                                                                                                                                                   | `[]`    |
-| `--clear-env`                                     | Clear all environment variable defaults                                                                                                                                                                          | -       |
-| `--gateway-url <url\|none>`                       | Local Models gateway URL ("none" clears). Not combinable with --proxy-mode                                                                                                                                       | -       |
-| `--model-source <target>`                         | Where new agents run their model: provider, or &lt;source id>:&lt;model> on a Local Models source                                                                                                                | -       |
-| `--model-source-context <tokens>`                 | Context size the harness is told the model source has (at least 40960)                                                                                                                                           | -       |
-| `--proxy-mode <mode>`                             | Maestro token proxy for new agents: off \| passthrough \| compress \| compress-early                                                                                                                             | -       |
-| `--tier <tier=target>`                            | Where a low, medium or high task launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider, or low=default                                                                 | `[]`    |
-| `--background-requests <target>`                  | Where the token proxy sends side requests: &lt;source id>:&lt;model>, or none                                                                                                                                    | -       |
-| `--system-one <on\|off>`                          | Whether new agents may ask System One: off switches it off for them                                                                                                                                              | -       |
-| `--peer <agent:access>`                           | Set one explicit peer row (repeatable): &lt;agent>:r, :w, :rw, or :none                                                                                                                                          | `[]`    |
-| `--peer-note <agent:text>`                        | Set the note on a peer row (repeatable; needs a row, empty text clears)                                                                                                                                          | `[]`    |
-| `--remove-peer <agent>`                           | Delete a peer row (repeatable). Not the same as :none                                                                                                                                                            | `[]`    |
-| `--group-peers <r\|w\|rw\|off>`                   | Grant access to every other agent in the same group                                                                                                                                                              | -       |
-| `--worktree-peers <r\|w\|rw\|off>`                | Grant access to the agent's worktree family                                                                                                                                                                      | -       |
-| `--all-peers <r\|w\|rw\|off>`                     | Grant access to every other agent                                                                                                                                                                                |
-| `--lead-peers <r\|w\|rw\|off>`                    | Grant access to the Group Lead of every group                                                                                                                                                                    |
-| `--sub-lead-peers <r\|w\|rw\|off>`                | Grant access to the leads of the groups nested in the agent's group                                                                                                                                              |
-| `--model <model>`                                 | Default model ("auto" lets the model router pick; empty string clears)                                                                                                                                           | -       |
-| `--effort <level>`                                | Default effort/reasoning level (empty string clears)                                                                                                                                                             | -       |
-| `--context-window <size>`                         | Default context window in tokens (0 or "none" clears)                                                                                                                                                            | -       |
-| `--token-source <mode>`                           | Claude token source: api \| tui \| dynamic (needs the Claude Code provider)                                                                                                                                      | -       |
-| `--maestro-p-path <path>`                         | Override the maestro-p binary path (empty string clears)                                                                                                                                                         | -       |
-| `--codex-transport <transport>`                   | Codex transport: exec \| app-server (needs the Codex provider)                                                                                                                                                   | -       |
-| `--ssh-remote <id>`                               | Default SSH remote for new agents, by id or name (use "none" for local execution)                                                                                                                                | -       |
-| `--ssh-cwd <path>`                                | Working directory override on the SSH remote                                                                                                                                                                     | -       |
-| `--sync-history-to-remote <bool>`                 | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                        | -       |
-| `--short-label <text>`                            | Text for the pill drawn beside the group's bookmarked agents, at most 12 characters (empty string returns to the automatic abbreviation). Display only: never copied or published                                | -       |
-| `--lead <agent\|none>`                            | Set the Group Lead: a member agent (id, id prefix or name), or `none` for no lead. A property of the group: never copied or published                                                                            |
-| `--clear`                                         | Remove the defaults entirely. Does not touch --short-label, which is group display state and not an agent default. Cannot be combined with other defaults or --publish                                           | -       |
-| `--publish`                                       | Also write this call's changes into the agents already in the group (provider, working directory and SSH remote are never written; env vars merge by key, lists replace). Needs --yes unless you answer a prompt | -       |
-| `--yes`                                           | Confirm a --publish without asking                                                                                                                                                                               | -       |
-| `--onboarding <on\|off\|clear>`                   | Onboarding: the prompt the group runs when an agent joins it. on/off keeps the prompt; clear removes the hook                                                                                                    | -       |
-| `--onboarding-prompt <text\|@file>`               | The Onboarding prompt (\{\{VARIABLES\}\} allowed). @path reads it from a file                                                                                                                                    | -       |
-| `--onboarding-events <list>`                      | Which agents fire Onboarding, comma separated: agent, worktree                                                                                                                                                   | -       |
-| `--onboarding-runs-in <self\|agent>`              | The agent that runs the Onboarding prompt: self (the agent itself) or another agent by id or name                                                                                                                | -       |
-| `--onboarding-tab <name>`                         | Tab name the Onboarding prompt runs in (empty string resets)                                                                                                                                                     | -       |
-| `--onboarding-tier <default\|low\|medium\|high>`  | Model tier the Onboarding turn runs at                                                                                                                                                                           | -       |
-| `--offboarding <on\|off\|clear>`                  | Offboarding: the prompt the group runs when an agent leaves it. on/off keeps the prompt; clear removes the hook                                                                                                  | -       |
-| `--offboarding-prompt <text\|@file>`              | The Offboarding prompt (\{\{VARIABLES\}\} allowed). @path reads it from a file                                                                                                                                   | -       |
-| `--offboarding-events <list>`                     | Which agents fire Offboarding, comma separated: agent, worktree                                                                                                                                                  | -       |
-| `--offboarding-runs-in <self\|agent>`             | The agent that runs the Offboarding prompt: self (the agent itself) or another agent by id or name                                                                                                               | -       |
-| `--offboarding-tab <name>`                        | Tab name the Offboarding prompt runs in (empty string resets)                                                                                                                                                    | -       |
-| `--offboarding-tier <default\|low\|medium\|high>` | Model tier the Offboarding turn runs at                                                                                                                                                                          | -       |
-| `--offboarding-timeout <minutes>`                 | Minutes removal waits for the Offboarding turn before it goes ahead (1-60, empty string resets to 5)                                                                                                             | -       |
-| `--json`                                          | Output as JSON (for scripting)                                                                                                                                                                                   | -       |
-
-```bash
-maestro-cli update-group-settings <group-id> --provider claude-code --model opus
-maestro-cli update-group-settings <group-id> --short-label "API" --publish --yes
-maestro-cli update-group-settings <group-id> --onboarding on --onboarding-prompt @onboard.md --onboarding-tier low
-maestro-cli update-group-settings <group-id> --offboarding on --offboarding-prompt "Stop the servers you started" --offboarding-timeout 10
-```
-
-## `maestro-cli run-group-lifecycle <group-id> <stage>`
-
-Run a group's Onboarding or Offboarding prompt now on one of its agents (requires the desktop app). Removes nothing
-
-| Option             | Description                                             | Default |
-| ------------------ | ------------------------------------------------------- | ------- |
-| `-a, --agent <id>` | The agent the prompt is about (it must be in the group) | -       |
-| `--json`           | Output as JSON (for scripting)                          | -       |
-
-```bash
-maestro-cli run-group-lifecycle <group-id> onboarding --agent <agent-id>
-```
-
 ## `maestro-cli create-worktree`
 
 Create a new agent in a git worktree branched off an existing parent agent
@@ -3779,25 +4167,23 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--tier <tier=target>`                  | Where a low, medium or high task of this agent launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent                                                                                      | `[]`    |
 | `--background-requests <target>`        | Where the Maestro token proxy sends this agent's side requests (titles, summaries): &lt;source id>:&lt;model> for a model on a source that serves the Anthropic Messages route, or none. Claude Code agents on the token proxy only                                                                                                                         | -       |
 | `--system-one <on\|off>`                | Whether this agent may ask System One with maestro-cli s1: off switches it off for this agent only, on follows "Let agents use System One" (default on)                                                                                                                                                                                                     | -       |
-| `--peer <agent:access>`                 | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group or worktree grant)                                                                                                                                                                                                              | `[]`    |
+| `--peer <agent:access>`                 | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)                                                                                                                                                                                                  | `[]`    |
 | `--peer-note <agent:text>`              | Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row, empty text clears)                                                                                                                                                                                                                                      | `[]`    |
 | `--remove-peer <agent>`                 | Delete a peer row (repeatable). Not the same as :none: a deleted row lets the group and worktree grants apply again                                                                                                                                                                                                                                         | `[]`    |
 | `--group-peers <r\|w\|rw\|off>`         | Grant access to every other agent in the same group, resolved live (off clears)                                                                                                                                                                                                                                                                             | -       |
 | `--worktree-peers <r\|w\|rw\|off>`      | Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)                                                                                                                                                                                                                                                | -       |
-| `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live (off clears)                                                                                                                                                                                                                                                               |
-| `--lead-peers <r\|w\|rw\|off>`          | Grant access to the Group Lead of every group, resolved live (off clears)                                                                                                                                                                                                                                                                                   |
-| `--sub-lead-peers <r\|w\|rw\|off>`      | Grant access to the leads of the groups nested in the agent's group, resolved live (off clears)                                                                                                                                                                                                                                                             |
+| `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live (off clears)                                                                                                                                                                                                                                                               | -       |
+| `--lead-peers <r\|w\|rw\|off>`          | Grant access to the Group Lead of every group, resolved live (off clears)                                                                                                                                                                                                                                                                                   | -       |
+| `--sub-lead-peers <r\|w\|rw\|off>`      | Grant access to the leads of the groups nested in this agent's group, resolved live (off clears)                                                                                                                                                                                                                                                            | -       |
 | `--model <model>`                       | Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)                                                                                                                                                                                                                                                         | -       |
 | `--effort <level>`                      | Effort/reasoning level override (empty string clears)                                                                                                                                                                                                                                                                                                       | -       |
+| `--cyber-access-program <program>`      | Codex Cyber Access Program every turn requests: default (clears; follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment)                                                                                                                                                     | -       |
 | `--context-window <size>`               | Context window size in tokens (0 or "none" clears)                                                                                                                                                                                                                                                                                                          | -       |
 | `--token-source <mode>`                 | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                                                                                                                                                                        | -       |
 | `--maestro-p-path <path>`               | Override the maestro-p binary path (empty string clears)                                                                                                                                                                                                                                                                                                    | -       |
 | `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                          | -       |
 | `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                      | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                             | -       |
-| `--kind <kind>`                         | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                                                                                                                                                                               | -       |
-| `--archive`                             | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                                                                                                                                                                      | -       |
-| `--unarchive`                           | Restore an archived Studio thread                                                                                                                                                                                                                                                                                                                           | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                    | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                              | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                      | -       |
@@ -3806,6 +4192,9 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--env-park <KEY>`                      | Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with                                                                                                                                                                                                                                                  | `[]`    |
 | `--env-unpark <KEY>`                    | Switch a parked environment variable back on (repeatable)                                                                                                                                                                                                                                                                                                   | `[]`    |
 | `--share-history-to-project-dir <bool>` | Mirror History entries into the local project's .maestro/history/ (true/false; for an agent another Maestro controls; agent must be stopped)                                                                                                                                                                                                                | -       |
+| `--kind <kind>`                         | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                                                                                                                                                                               | -       |
+| `--archive`                             | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                                                                                                                                                                      | -       |
+| `--unarchive`                           | Restore an archived Studio thread                                                                                                                                                                                                                                                                                                                           | -       |
 | `--provider <type>`                     | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                                                                                                                                                                                                                                                 | -       |
 | `--convert`                             | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)                                                                                                                                                                                                                         | -       |
 | `--project-resources`                   | Install native project resources and add local git exclude entries                                                                                                                                                                                                                                                                                          | -       |
@@ -3822,35 +4211,6 @@ maestro-cli update-agent <agent-id> --model opus --effort high
 maestro-cli update-agent <agent-id> --provider codex --convert --accept-translation-limitations
 maestro-cli update-agent <agent-id> --model-source maestro-server:<model-id> --model-source-context 65536
 maestro-cli update-agent <agent-id> --peer docs-agent:r --remove-peer legacy-agent
-```
-
-## `maestro-cli agent`
-
-Act on one agent
-
-## `maestro-cli agent test-run-on <agent-id>`
-
-Send one short read-only turn through the agent's harness on its model source and report the reply (requires the desktop app)
-
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
-
-```bash
-maestro-cli agent test-run-on <agent-id> --json
-```
-
-## `maestro-cli agent footprint [agent-id]`
-
-Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). Read only; counts nothing as savings. Defaults to the agent this runs under
-
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
-
-```bash
-maestro-cli agent footprint <agent-id>
-maestro-cli agent footprint --json
 ```
 
 ## `maestro-cli rename-agent <agent-id> <new-name>`
@@ -3929,6 +4289,143 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 maestro-cli interrupt <agent-id> --tab active
 ```
 
+## `maestro-cli delegation`
+
+Read which agents may consult or delegate to which (the Delegation Graph)
+
+## `maestro-cli delegation graph`
+
+Print the Delegation Graph: every agent, whom it may consult or delegate to, and who reaches it
+
+| Option             | Description                                                              | Default |
+| ------------------ | ------------------------------------------------------------------------ | ------- |
+| `-g, --group <id>` | Only one agent group, and the agents outside it that an edge joins to it | -       |
+| `--json`           | Output the graph model (nodes and edges) as JSON                         | -       |
+
+```bash
+maestro-cli delegation graph
+maestro-cli delegation graph --group <group-id> --json
+```
+
+## `maestro-cli group-settings <group-id>`
+
+Show a group's defaults (what a new agent in it starts with) and its Left Bar pill label
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli group-settings <group-id> --json
+```
+
+## `maestro-cli update-group-settings <group-id>`
+
+Set a group's defaults for new agents and its pill label (requires the desktop app). Existing agents change only with --publish
+
+| Option                                            | Description                                                                                                                                                                                                      | Default |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--provider <type>`                               | Default provider for new agents (use "none" for no default; switching resets the profile's provider-bound values)                                                                                                | -       |
+| `-d, --cwd <path>`                                | Default working directory (empty string clears)                                                                                                                                                                  | -       |
+| `--nudge <message>`                               | Nudge message appended to every message (empty string clears)                                                                                                                                                    | -       |
+| `--new-session-message <message>`                 | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                                      | -       |
+| `--custom-path <path>`                            | Override the agent binary path (empty string clears)                                                                                                                                                             | -       |
+| `--custom-args <args>`                            | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                         | -       |
+| `--env <KEY=VALUE>`                               | Set an environment variable (repeatable; replaces the env map)                                                                                                                                                   | `[]`    |
+| `--clear-env`                                     | Clear all environment variable defaults                                                                                                                                                                          | -       |
+| `--gateway-url <url\|none>`                       | Local Models gateway URL ("none" clears). Not combinable with --proxy-mode                                                                                                                                       | -       |
+| `--model-source <target>`                         | Where new agents run their model: provider, or &lt;source id>:&lt;model> on a Local Models source                                                                                                                | -       |
+| `--model-source-context <tokens>`                 | Context size the harness is told the model source has (at least 40960)                                                                                                                                           | -       |
+| `--proxy-mode <mode>`                             | Maestro token proxy for new agents: off \| passthrough \| compress \| compress-early                                                                                                                             | -       |
+| `--tier <tier=target>`                            | Where a low, medium or high task launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider, or low=default                                                                 | `[]`    |
+| `--background-requests <target>`                  | Where the token proxy sends side requests: &lt;source id>:&lt;model>, or none                                                                                                                                    | -       |
+| `--system-one <on\|off>`                          | Whether new agents may ask System One: off switches it off for them                                                                                                                                              | -       |
+| `--peer <agent:access>`                           | Set one explicit peer row (repeatable): &lt;agent>:r, :w, :rw, or :none                                                                                                                                          | `[]`    |
+| `--peer-note <agent:text>`                        | Set the note on a peer row (repeatable; needs a row, empty text clears)                                                                                                                                          | `[]`    |
+| `--remove-peer <agent>`                           | Delete a peer row (repeatable). Not the same as :none                                                                                                                                                            | `[]`    |
+| `--group-peers <r\|w\|rw\|off>`                   | Grant access to every other agent in the same group                                                                                                                                                              | -       |
+| `--worktree-peers <r\|w\|rw\|off>`                | Grant access to the agent's worktree family                                                                                                                                                                      | -       |
+| `--all-peers <r\|w\|rw\|off>`                     | Grant access to every other agent                                                                                                                                                                                | -       |
+| `--lead-peers <r\|w\|rw\|off>`                    | Grant access to the Group Lead of every group                                                                                                                                                                    | -       |
+| `--sub-lead-peers <r\|w\|rw\|off>`                | Grant access to the leads of the groups nested in the agent's group                                                                                                                                              | -       |
+| `--model <model>`                                 | Default model ("auto" lets the model router pick; empty string clears)                                                                                                                                           | -       |
+| `--effort <level>`                                | Default effort/reasoning level (empty string clears)                                                                                                                                                             | -       |
+| `--context-window <size>`                         | Default context window in tokens (0 or "none" clears)                                                                                                                                                            | -       |
+| `--token-source <mode>`                           | Claude token source: api \| tui \| dynamic (needs the Claude Code provider)                                                                                                                                      | -       |
+| `--maestro-p-path <path>`                         | Override the maestro-p binary path (empty string clears)                                                                                                                                                         | -       |
+| `--codex-transport <transport>`                   | Codex transport: exec \| app-server (needs the Codex provider)                                                                                                                                                   | -       |
+| `--ssh-remote <id>`                               | Default SSH remote for new agents, by id or name (use "none" for local execution)                                                                                                                                | -       |
+| `--ssh-cwd <path>`                                | Working directory override on the SSH remote                                                                                                                                                                     | -       |
+| `--sync-history-to-remote <bool>`                 | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                        | -       |
+| `--short-label <text>`                            | Text for the pill drawn beside the group's bookmarked agents, at most 12 characters (empty string returns to the automatic abbreviation). Display only: never copied or published                                | -       |
+| `--lead <agent\|none>`                            | Set the Group Lead: a member agent (id, id prefix or name), or "none" for no lead. A property of the group: never copied or published                                                                            | -       |
+| `--clear`                                         | Remove the defaults entirely. Does not touch --short-label, which is group display state and not an agent default. Cannot be combined with other defaults or --publish                                           | -       |
+| `--publish`                                       | Also write this call's changes into the agents already in the group (provider, working directory and SSH remote are never written; env vars merge by key, lists replace). Needs --yes unless you answer a prompt | -       |
+| `--yes`                                           | Confirm a --publish without asking                                                                                                                                                                               | -       |
+| `--onboarding <on\|off\|clear>`                   | Onboarding: the prompt the group runs when an agent joins it. on/off keeps the prompt; clear removes the hook                                                                                                    | -       |
+| `--onboarding-prompt <text\|@file>`               | The Onboarding prompt (\{\{VARIABLES\}\} allowed). @path reads it from a file                                                                                                                                    | -       |
+| `--onboarding-events <list>`                      | Which agents fire Onboarding, comma separated: agent, worktree                                                                                                                                                   | -       |
+| `--onboarding-runs-in <self\|agent>`              | The agent that runs the Onboarding prompt: self (the agent itself) or another agent by id or name                                                                                                                | -       |
+| `--onboarding-tab <name>`                         | Tab name the Onboarding prompt runs in (empty string resets)                                                                                                                                                     | -       |
+| `--onboarding-tier <default\|low\|medium\|high>`  | Model tier the Onboarding turn runs at                                                                                                                                                                           | -       |
+| `--offboarding <on\|off\|clear>`                  | Offboarding: the prompt the group runs when an agent leaves it. on/off keeps the prompt; clear removes the hook                                                                                                  | -       |
+| `--offboarding-prompt <text\|@file>`              | The Offboarding prompt (\{\{VARIABLES\}\} allowed). @path reads it from a file                                                                                                                                   | -       |
+| `--offboarding-events <list>`                     | Which agents fire Offboarding, comma separated: agent, worktree                                                                                                                                                  | -       |
+| `--offboarding-runs-in <self\|agent>`             | The agent that runs the Offboarding prompt: self (the agent itself) or another agent by id or name                                                                                                               | -       |
+| `--offboarding-tab <name>`                        | Tab name the Offboarding prompt runs in (empty string resets)                                                                                                                                                    | -       |
+| `--offboarding-tier <default\|low\|medium\|high>` | Model tier the Offboarding turn runs at                                                                                                                                                                          | -       |
+| `--offboarding-timeout <minutes>`                 | Minutes removal waits for the Offboarding turn before it goes ahead (1-60, empty string resets to 5)                                                                                                             | -       |
+| `--json`                                          | Output as JSON (for scripting)                                                                                                                                                                                   | -       |
+
+```bash
+maestro-cli update-group-settings <group-id> --provider claude-code --model opus
+maestro-cli update-group-settings <group-id> --short-label "API" --publish --yes
+maestro-cli update-group-settings <group-id> --onboarding on --onboarding-prompt @onboard.md --onboarding-tier low
+maestro-cli update-group-settings <group-id> --offboarding on --offboarding-prompt "Stop the servers you started" --offboarding-timeout 10
+```
+
+## `maestro-cli run-group-lifecycle <group-id> <stage>`
+
+Run a group's Onboarding or Offboarding prompt now on one of its agents (requires the desktop app). Removes nothing
+
+| Option             | Description                                             | Default |
+| ------------------ | ------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | The agent the prompt is about (it must be in the group) | -       |
+| `--json`           | Output as JSON (for scripting)                          | -       |
+
+```bash
+maestro-cli run-group-lifecycle <group-id> onboarding --agent <agent-id>
+```
+
+## `maestro-cli agent`
+
+Act on one agent
+
+## `maestro-cli agent test-run-on <agent-id>`
+
+Send one short read-only turn through the agent's harness on its model source and report the reply (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli agent test-run-on <agent-id> --json
+```
+
+## `maestro-cli agent footprint [agent-id]`
+
+Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). Read only; counts nothing as savings. Defaults to the agent this runs under
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli agent footprint <agent-id>
+maestro-cli agent footprint --json
+```
+
 ## `maestro-cli live`
 
 Read or switch Live mode (the web interface other devices on the network can open)
@@ -3982,6 +4479,36 @@ Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interf
 
 ```bash
 maestro-cli live tunnel off
+```
+
+## `maestro-cli live tunnel-config`
+
+Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.
+
+| Option                | Description                                                                       | Default |
+| --------------------- | --------------------------------------------------------------------------------- | ------- |
+| `--hostname <host>`   | Public hostname routed to the tunnel (e.g. maestro.example.com)                   | -       |
+| `--token <token>`     | Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file) | -       |
+| `--token-file <path>` | Read the tunnel token from a file                                                 | -       |
+| `--name <tunnel>`     | Name or UUID of a tunnel made with `cloudflared tunnel create`                    | -       |
+| `--clear`             | Forget the named tunnel and go back to quick tunnels                              | -       |
+| `--json`              | Output as JSON (for scripting)                                                    | -       |
+
+```bash
+maestro-cli live tunnel-config --hostname maestro.example.com --token-file ./tunnel-token
+maestro-cli live tunnel-config --clear
+```
+
+## `maestro-cli live stable-link [action]`
+
+One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli live stable-link on
 ```
 
 ## `maestro-cli tab`
@@ -4038,6 +4565,10 @@ Delete a message you sent and the reply after it, from the tab and the agent's c
 | ------------------ | ---------------------------------------------- | ------- |
 | `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
 | `--json`           | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli tab delete-message <tab-id> <message-id>
+```
 
 ## `maestro-cli tab star <tab-id>`
 
@@ -4159,7 +4690,7 @@ maestro-cli tab model <tab-id> inherit
 
 ## `maestro-cli tab model-source <tab-id> <source>`
 
-Run this tab on a model source: <source id>:<model> (Ollama, LM Studio, the Maestro server), "provider" for its provider's own models, or "inherit" to follow the agent's model source
+Run this tab on a model source: &lt;source id>:&lt;model> (Ollama, LM Studio, the Maestro server), "provider" for its provider's own models, or "inherit" to follow the agent's model source
 
 | Option               | Description                                                           | Default |
 | -------------------- | --------------------------------------------------------------------- | ------- |
@@ -4474,8 +5005,6 @@ maestro-cli update-ssh-remote <remote-id> --port 2222 --set-default
 
 Only supplied fields change. `--env` and `--ssh-option` merge with existing values; use `--clear-env` or `--clear-ssh-options` to start from empty. `--disable-*` keeps a value but stops passing it to SSH; `--enable-*` restores it. Clearing also removes disabled entries. JSON output includes `sshOptions`, disabled entries, and `resolvedSshOptions` (the effective options including defaults).
 
-`--keep-turns on` lets a turn on this remote outlive a lost link: the agent keeps running on the remote and Maestro reattaches to its output when the link is back. It is off by default, and only `on` is stored. The JSON output reports `keepTurnsOnDisconnect`. See [SSH Remote Execution](/ssh-remote-execution).
-
 ## `maestro-cli remove-ssh-remote <remote-id>`
 
 Remove an SSH remote configuration
@@ -4502,34 +5031,23 @@ Test an SSH remote connection and report what the remote answered
 maestro-cli test-ssh-remote <remote-id> --timeout 30
 ```
 
-`test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
-
 ## `maestro-cli ssh-remote-status`
 
 List SSH remotes the running app holds as unreachable, or re-check one (the dialog's "Check Now")
-
-When a remote stops answering, the desktop shows one "Can't reach ... over SSH"
-dialog for it and probes it every 30 seconds until it returns. This reads that
-state from the running app. `--check` probes the remote now; when the host
-answers, the dialog closes in every window. Exits 2 when the checked remote is
-still unreachable. Needs the desktop running; use `test-ssh-remote` when it is
-not.
 
 | Option                | Description                                               | Default |
 | --------------------- | --------------------------------------------------------- | ------- |
 | `--check <remote-id>` | Probe this remote now; exits 2 if it is still unreachable | -       |
 | `--json`              | Output as JSON (for scripting)                            | -       |
 
+```bash
+maestro-cli ssh-remote-status --json
+maestro-cli ssh-remote-status --check <remote-id>
+```
+
 ## `maestro-cli claude-canary`
 
 Show whether the installed Claude Code passed the TUI canary (one real maestro-p turn the app runs after every Claude Code update); --run runs it now
-
-Claude Code updates itself while Maestro runs, and a release can change the
-TUI that agents on the interactive token source drive. After every Claude Code
-(or Maestro) version change, the running app runs one small maestro-p turn with
-the flags real agents use and raises a toast when it fails. This reads the last
-result, including what Claude Code showed on a failure. Exits 2 when the last
-result is a failure. Needs the desktop running.
 
 | Option   | Description                                         | Default |
 | -------- | --------------------------------------------------- | ------- |
@@ -4554,6 +5072,8 @@ maestro-cli harness-rules
 maestro-cli harness-rules check --json
 maestro-cli harness-rules disable
 ```
+
+`test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
 
 ## `maestro-cli display`
 
@@ -6206,6 +6726,8 @@ Store a key read from standard input (never an argument, so it stays out of shel
 
 ```bash
 pbpaste | maestro-cli voice credentials set openai
+Get-Clipboard | maestro-cli voice credentials set openai
+wl-paste | maestro-cli voice credentials set openai
 ```
 
 ## `maestro-cli voice credentials test <service>`
@@ -6362,6 +6884,8 @@ Store the TURN relay credential in the OS keychain, read from standard input
 
 ```bash
 pbpaste | maestro-cli voice devices turn-credential set
+Get-Clipboard | maestro-cli voice devices turn-credential set
+wl-paste | maestro-cli voice devices turn-credential set
 ```
 
 ## `maestro-cli voice devices turn-credential clear`
@@ -7236,7 +7760,7 @@ The API key Maestro stores, sealed, for Jev or OpenJev. No verb prints a key
 
 ## `maestro-cli s1 key set`
 
-Store a key read from standard input, never from an argument: pbpaste | maestro-cli s1 key set (requires the desktop app)
+Store a key read from standard input, never from an argument (requires the desktop app). For example: pbpaste | maestro-cli s1 key set (macOS), Get-Clipboard | maestro-cli s1 key set (Windows PowerShell), or wl-paste | maestro-cli s1 key set (Linux; or xclip -selection clipboard -o)
 
 | Option              | Description                                         | Default |
 | ------------------- | --------------------------------------------------- | ------- |
@@ -7245,6 +7769,8 @@ Store a key read from standard input, never from an argument: pbpaste | maestro-
 
 ```bash
 pbpaste | maestro-cli s1 key set --engine jev-cloud
+Get-Clipboard | maestro-cli s1 key set --engine jev-cloud
+wl-paste | maestro-cli s1 key set --engine jev-cloud
 ```
 
 ## `maestro-cli s1 key clear`
@@ -7675,6 +8201,10 @@ List the vault roots whose DataviewJS blocks run without asking
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+```bash
+maestro-cli dataview trusted --json
+```
+
 ## `maestro-cli crew`
 
 Maestro Crew: live FlashMob UML diagrams, audited persona dossiers, spotlights, banter, and One-Click Setup
@@ -7692,6 +8222,10 @@ Show Crew plugin status, setup readiness, and VV totals
 | `--data-dir <path>`  | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`             | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew status --json
+```
+
 ## `maestro-cli crew roster`
 
 List Crew personas with hired/benched and live engagement status
@@ -7705,6 +8239,10 @@ List Crew personas with hired/benched and live engagement status
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew roster --installed-only
+```
 
 ## `maestro-cli crew highlight <persona>`
 
@@ -7722,6 +8260,10 @@ Show or refresh 5-horizon CIS contribution spotlights for a persona
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew highlight <persona> --horizon week
+```
+
 ## `maestro-cli crew pin-highlight <persona> <horizon> <candidate-id>`
 
 Pin a spotlight candidate ID (or "clear" to unpin; never alters VV)
@@ -7734,6 +8276,10 @@ Pin a spotlight candidate ID (or "clear" to unpin; never alters VV)
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew pin-highlight <persona> week <candidate-id>
+```
 
 ## `maestro-cli crew tasks`
 
@@ -7748,6 +8294,10 @@ List discovered Crew / FlashMob task sessions
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew tasks --active-only --limit 10
+```
 
 ## `maestro-cli crew diagram <task-id>`
 
@@ -7765,6 +8315,10 @@ Project or export a task UML diagram (sequence or activity view)
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew diagram <task-id> --view sequence --format svg --output <path>
+```
+
 ## `maestro-cli crew hire <persona>`
 
 Hire a Crew persona onto the active roster
@@ -7776,6 +8330,10 @@ Hire a Crew persona onto the active roster
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew hire <persona>
+```
 
 ## `maestro-cli crew bench <persona>`
 
@@ -7789,6 +8347,10 @@ Bench a Crew persona on the active roster
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew bench <persona>
+```
+
 ## `maestro-cli crew alter-ego <persona> <variant>`
 
 Switch a persona to one of its registered alter-egos
@@ -7801,6 +8363,10 @@ Switch a persona to one of its registered alter-egos
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew alter-ego <persona> <variant>
+```
+
 ## `maestro-cli crew nickname <persona> <name>`
 
 Set a persona nickname (or "clear" to remove it)
@@ -7812,6 +8378,10 @@ Set a persona nickname (or "clear" to remove it)
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew nickname <persona> "Ace"
+```
 
 ## `maestro-cli crew kudos <persona> <note>`
 
@@ -7827,6 +8397,10 @@ Record non-VV manager kudos and optional stamp for a persona
 | `--sanitized`          | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>`    | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`               | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew kudos <persona> "Clean fix on the parser" --stamp mvp
+```
 
 ## `maestro-cli crew banter <persona>`
 
@@ -7844,6 +8418,10 @@ Trigger an in-character playful banter interaction (never counted in scores)
 | `--data-dir <path>`  | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                         | -       |
 | `--json`             | Output as JSON (for scripting)                                                                          | -       |
 
+```bash
+maestro-cli crew banter <persona> --target <persona>
+```
+
 ## `maestro-cli crew watercooler`
 
 Show recent Crew watercooler banter history
@@ -7858,6 +8436,10 @@ Show recent Crew watercooler banter history
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew watercooler --limit 20
+```
+
 ## `maestro-cli crew banter-level [level]`
 
 Get or set banter level: off | playful | unhinged-lite
@@ -7871,6 +8453,11 @@ Get or set banter level: off | playful | unhinged-lite
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew banter-level
+maestro-cli crew banter-level <level>
+```
+
 ## `maestro-cli crew chaos-drill`
 
 Run the ephemeral adversarial security self-test against the Crew pipeline
@@ -7883,6 +8470,10 @@ Run the ephemeral adversarial security self-test against the Crew pipeline
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew chaos-drill
+```
+
 ## `maestro-cli crew refresh`
 
 Force a fresh Crew snapshot across workspaces and Maestro stats
@@ -7894,6 +8485,10 @@ Force a fresh Crew snapshot across workspaces and Maestro stats
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew refresh --json
+```
 
 ## `maestro-cli crew draft`
 
@@ -7913,6 +8508,10 @@ Compute a pre-flight squad draft, relative token weight, and [CREW-DRAFT] preamb
 | `--data-dir <path>`  | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                     | -            |
 | `--json`             | Output as JSON (for scripting)                                                                      | -            |
 
+```bash
+maestro-cli crew draft --preset <id> --autonomy strategic
+```
+
 ## `maestro-cli crew meter`
 
 Show live [crew-meter] token burn projections and Watchdog alerts
@@ -7929,6 +8528,10 @@ Show live [crew-meter] token burn projections and Watchdog alerts
 | `--data-dir <path>`      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                 | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew meter --watch --interval 5000
+```
+
 ## `maestro-cli crew diff-attribution`
 
 Resolve per-file Crew attribution for a git diff (&lt;= 200 files)
@@ -7943,6 +8546,10 @@ Resolve per-file Crew attribution for a git diff (&lt;= 200 files)
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew diff-attribution --ref HEAD~1
+```
+
 ## `maestro-cli crew trophies <persona>`
 
 Show the receipt-backed personal milestones a persona has earned from FlashMob runs
@@ -7955,6 +8562,10 @@ Show the receipt-backed personal milestones a persona has earned from FlashMob r
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew trophies <persona> --json
+```
 
 ## `maestro-cli crew standup`
 
@@ -7971,6 +8582,10 @@ Generate a $0 deterministic Shift Handoff / Crew Standup digest
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew standup --days 1
+```
+
 ## `maestro-cli crew export-playbook <task-id>`
 
 Export a completed passing Crew DAG as a Draft Auto Run Markdown playbook (never auto-runs)
@@ -7986,6 +8601,10 @@ Export a completed passing Crew DAG as a Draft Auto Run Markdown playbook (never
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew export-playbook <task-id> --output <path> --dry-run
+```
+
 ## `maestro-cli crew dossier [persona]`
 
 Inspect an audited persona dossier with 5-horizon contribution spotlights
@@ -7999,6 +8618,10 @@ Inspect an audited persona dossier with 5-horizon contribution spotlights
 | `--sanitized`         | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew dossier <persona> --horizon 1m
+```
 
 ## `maestro-cli crew dossier export <persona>`
 
@@ -8017,6 +8640,10 @@ Export a persona dossier to Markdown or JSON without UI dialogs
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`              | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew dossier export <persona> --output <path> --format md
+```
+
 ## `maestro-cli crew settings`
 
 Read or update Maestro Crew plugin settings
@@ -8030,6 +8657,10 @@ Read current Crew plugin settings
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew settings get --json
+```
+
 ## `maestro-cli crew settings set <key> <value>`
 
 Update one mutable Crew plugin setting (for rigor/autonomy posture, use `crew posture set`)
@@ -8038,6 +8669,10 @@ Update one mutable Crew plugin setting (for rigor/autonomy posture, use `crew po
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew settings set <key> <value>
+```
 
 ## `maestro-cli crew flashmob-config`
 
@@ -8052,6 +8687,10 @@ Read turn-cap.json, auto-update.json, and user-style.json from the Crew config f
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew flashmob-config get --json
+```
+
 ## `maestro-cli crew flashmob-config set <key> <value>`
 
 Update one CrewFlashMob runtime control (e.g. turnCap.maxCapTurns 300); unknown keys list every allowed key
@@ -8060,6 +8699,10 @@ Update one CrewFlashMob runtime control (e.g. turnCap.maxCapTurns 300); unknown 
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew flashmob-config set <key> <value>
+```
 
 ## `maestro-cli crew setup`
 
@@ -8073,6 +8716,10 @@ Run a fast read-only readiness probe listing any missing Crew components
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew setup status --json
+```
 
 ## `maestro-cli crew setup install`
 
@@ -8090,6 +8737,10 @@ Install CrewFlashMob, personas, and harness sync (use --dry-run to preview)
 | `--data-dir <path>`         | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -          |
 | `--json`                    | Output as JSON (for scripting)                                                  | -          |
 
+```bash
+maestro-cli crew setup install --preset <preset> --harness claude-code,codex --dry-run
+```
+
 ## `maestro-cli crew setup update`
 
 Fast-forward update local CrewFlashMob checkout and re-sync harnesses
@@ -8104,6 +8755,10 @@ Fast-forward update local CrewFlashMob checkout and re-sync harnesses
 | `--data-dir <path>`         | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                    | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew setup update --all-harnesses
+```
+
 ## `maestro-cli crew setup validate`
 
 Run doctor, status, plan smoke check, and Maestro chaos-drill
@@ -8113,6 +8768,10 @@ Run doctor, status, plan smoke check, and Maestro chaos-drill
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew setup validate
+```
+
 ## `maestro-cli crew setup cancel`
 
 Cancel an in-flight Crew setup installation or update
@@ -8121,6 +8780,10 @@ Cancel an in-flight Crew setup installation or update
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew setup cancel
+```
 
 ## `maestro-cli crew pushback`
 
@@ -8139,6 +8802,10 @@ List open (or all) Crew pushback decision cards
 | `--data-dir <path>`  | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`             | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew pushback list --include-resolved
+```
+
 ## `maestro-cli crew pushback approve <id>`
 
 Approve a Crew pushback decision card
@@ -8152,6 +8819,10 @@ Approve a Crew pushback decision card
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew pushback approve <id> --reason "Agreed, ship it"
+```
 
 ## `maestro-cli crew pushback override <id>`
 
@@ -8167,6 +8838,10 @@ Override a non-SafeGate pushback decision card (requires --reason)
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew pushback override <id> --reason "Deadline wins"
+```
+
 ## `maestro-cli crew pushback guidance <id>`
 
 Provide human guidance for a Crew pushback decision card (requires --reason)
@@ -8180,6 +8855,10 @@ Provide human guidance for a Crew pushback decision card (requires --reason)
 | `--sanitized`       | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew pushback guidance <id> --reason "Split it into two PRs"
+```
 
 ## `maestro-cli crew posture`
 
@@ -8198,6 +8877,10 @@ Read effective workspace Rigor & Autonomy posture
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew posture get --json
+```
+
 ## `maestro-cli crew posture set`
 
 Persist workspace or per-persona Rigor/Autonomy overrides in Maestro cache
@@ -8213,6 +8896,11 @@ Persist workspace or per-persona Rigor/Autonomy overrides in Maestro cache
 | `--sanitized`        | Redact workspace names/codenames with DLP verification stamp                    | -       |
 | `--data-dir <path>`  | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`             | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew posture set --rigor full --autonomy strategic
+maestro-cli crew posture set --persona <slug> --clear
+```
 
 ## `maestro-cli crew watchdog`
 
@@ -8232,6 +8920,10 @@ Acknowledge/snooze a Watchdog alert for the rest of its active run
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
+```bash
+maestro-cli crew watchdog ack <alert-id>
+```
+
 ## `maestro-cli crew federation`
 
 Inspect read-only hosted Crew mirrors across federated SSH peers
@@ -8244,6 +8936,10 @@ List federated remote peers with hosted Crew mirror status
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+```bash
+maestro-cli crew federation peers --json
+```
 
 ## `maestro-cli crew analytics`
 
@@ -8264,6 +8960,10 @@ Compute the Cost-to-VV Efficiency Quadrant scatter report
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -           |
 | `--json`              | Output as JSON (for scripting)                                                  | -           |
 
+```bash
+maestro-cli crew analytics quadrant --horizon 1q
+```
+
 ## `maestro-cli crew analytics chemistry`
 
 Compute the Writer x Verifier Team Chemistry & Friction Matrix
@@ -8278,6 +8978,10 @@ Compute the Writer x Verifier Team Chemistry & Friction Matrix
 | `--sanitized`         | Redact workspace names/codenames with DLP verification stamp                    | -           |
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -           |
 | `--json`              | Output as JSON (for scripting)                                                  | -           |
+
+```bash
+maestro-cli crew analytics chemistry --horizon 1m --json
+```
 
 ## `maestro-cli crew export`
 
@@ -8300,6 +9004,10 @@ Export a strictly audited Executive Impact Review (md or json)
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -           |
 | `--json`              | Output as JSON (for scripting)                                                  | -           |
 
+```bash
+maestro-cli crew export review --horizon 1q --output <path> --format md
+```
+
 ## `maestro-cli crew export yearbook`
 
 Export a Crew Yearbook Card (md, svg, or json; defaults to --sanitized)
@@ -8320,6 +9028,10 @@ Export a Crew Yearbook Card (md, svg, or json; defaults to --sanitized)
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -           |
 | `--json`              | Output structured JSON receipt to stdout                                        | -           |
 
+```bash
+maestro-cli crew export yearbook --horizon 1y --output <path> --format svg --theme light
+```
+
 ## `maestro-cli crew packs`
 
 List and manage explicit opt-in for plugin-supplied Crew persona flavor packs
@@ -8333,6 +9045,10 @@ List installed Crew persona flavor packs with provenance and opt-in status
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output structured JSON                                                          | -       |
 
+```bash
+maestro-cli crew packs list
+```
+
 ## `maestro-cli crew packs opt-in <pack-id>`
 
 Explicitly opt in a community Crew persona flavor pack
@@ -8342,6 +9058,10 @@ Explicitly opt in a community Crew persona flavor pack
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output structured JSON                                                          | -       |
 
+```bash
+maestro-cli crew packs opt-in <pack-id>
+```
+
 ## `maestro-cli crew packs opt-out <pack-id>`
 
 Opt out a community Crew persona flavor pack
@@ -8350,6 +9070,10 @@ Opt out a community Crew persona flavor pack
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output structured JSON                                                          | -       |
+
+```bash
+maestro-cli crew packs opt-out <pack-id>
+```
 
 ## `maestro-cli crew models`
 
@@ -8371,6 +9095,10 @@ Show per-model Strengths, Weaknesses, Verified Pass %, Median Speed, Cost/Pass &
 | `--data-dir <path>`   | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -          |
 | `--json`              | Output as JSON (for scripting)                                                  | -          |
 
+```bash
+maestro-cli crew models summary --lens taskShape --horizon 1m
+```
+
 ## `maestro-cli crew models profile-set <model-key>`
 
 Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.json
@@ -8389,6 +9117,10 @@ Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.j
 | `--data-dir <path>`               | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)   | -       |
 | `--json`                          | Output structured JSON                                                            | -       |
 
+```bash
+maestro-cli crew models profile-set <model-key> --effort high --max-slices 4
+```
+
 ## `maestro-cli crew models profile-reset <model-key>`
 
 Atomically remove a custom harness tuning override from $CREW_CONFIG_DIR/model-profiles.json
@@ -8397,6 +9129,10 @@ Atomically remove a custom harness tuning override from $CREW_CONFIG_DIR/model-p
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output structured JSON                                                          | -       |
+
+```bash
+maestro-cli crew models profile-reset <model-key>
+```
 
 ## `maestro-cli sqlite`
 
@@ -8411,6 +9147,10 @@ Show a SQLite database's page size and count, free pages, encoding, journal mode
 | `--check <mode>` | Also check integrity: quick (PRAGMA quick_check) or full (PRAGMA integrity_check, slower); exits 1 when problems are found | -       |
 | `--json`         | Output as JSON (for scripting)                                                                                             | -       |
 
+```bash
+maestro-cli sqlite info ./data.db --json
+```
+
 ## `maestro-cli sqlite tables <path>`
 
 List the tables, views, indexes, and triggers in a SQLite database, with row counts and sizes
@@ -8420,6 +9160,10 @@ List the tables, views, indexes, and triggers in a SQLite database, with row cou
 | `--internal` | Also list internal objects (sqlite_sequence, autoindexes, FTS shadow tables) | -       |
 | `--json`     | Output as JSON (for scripting)                                               | -       |
 
+```bash
+maestro-cli sqlite tables ./data.db
+```
+
 ## `maestro-cli sqlite schema <path> <object>`
 
 Show a table's or view's columns (type, affinity, nullability, default, primary key, foreign keys), an index's key columns, and the object's CREATE SQL
@@ -8428,6 +9172,10 @@ Show a table's or view's columns (type, affinity, nullability, default, primary 
 | --------------- | ------------------------------------------------------------------------------------ | ------- |
 | `--kind <kind>` | Pick table, view, index, or trigger when a trigger shares a name with another object | -       |
 | `--json`        | Output as JSON (for scripting)                                                       | -       |
+
+```bash
+maestro-cli sqlite schema ./data.db users
+```
 
 ## `maestro-cli sqlite rows <path> <object>`
 
@@ -8442,6 +9190,10 @@ Show one window of a table's or view's rows, paged with LIMIT/OFFSET and optiona
 | `--filter <expr>` | Filter rows in SQLite, in the viewer's filter language (e.g. "status = active and price > 100", or a bare word to search every column) | -       |
 | `--json`          | Output as JSON (for scripting)                                                                                                         | -       |
 
+```bash
+maestro-cli sqlite rows ./data.db users --limit 20 --json
+```
+
 ## `maestro-cli sqlite count <path> <object>`
 
 Count a table's or view's rows, or the rows a filter matches, the way the viewer's footer counts them
@@ -8450,6 +9202,10 @@ Count a table's or view's rows, or the rows a filter matches, the way the viewer
 | ----------------- | ------------------------------------------------------------------------ | ------- |
 | `--filter <expr>` | Count only the rows this filter matches, in the viewer's filter language | -       |
 | `--json`          | Output as JSON (for scripting)                                           | -       |
+
+```bash
+maestro-cli sqlite count ./data.db users
+```
 
 ## `maestro-cli sqlite blob <path> <object> <column>`
 
@@ -8464,6 +9220,10 @@ Save one BLOB cell to a file, whole, the way the viewer's record view saves it (
 | `--filter <expr>` | Filter used to place --offset (as for `sqlite rows`)                                                    | -       |
 | `--output <file>` | File to write; replaced if it exists                                                                    | -       |
 | `--json`          | Output as JSON (for scripting)                                                                          | -       |
+
+```bash
+maestro-cli sqlite blob ./data.db files body --rowid 7 --output ./body.bin
+```
 
 ## `maestro-cli sqlite query <path> <sql>`
 
@@ -8483,6 +9243,10 @@ Run one read-only statement (SELECT, WITH, VALUES, EXPLAIN, or a read PRAGMA) th
 | `--dry-run`                   | With --enable-editing, Query mode's Dry run: say what kind of statement it is and what it would change, then change nothing. A write is tried once in a transaction and rolled back (no backup); a read is not run; VACUUM and a writing PRAGMA are not tried                                                                                                    | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                                                                                                                                                                                                                   | -       |
 
+```bash
+maestro-cli sqlite query ./data.db "SELECT id, name FROM users" --json
+```
+
 ## `maestro-cli sqlite history <path>`
 
 List the statements run against a database, newest first, as the viewer's Query mode History rail shows them (runs from the viewer and from `sqlite query` alike)
@@ -8493,6 +9257,10 @@ List the statements run against a database, newest first, as the viewer's Query 
 | `--clear`       | Forget the database's whole query history                        | -       |
 | `--json`        | Output as JSON (for scripting)                                   | -       |
 
+```bash
+maestro-cli sqlite history ./data.db
+```
+
 ## `maestro-cli sqlite log <path>`
 
 List every write made to a database through Maestro, newest first, as the viewer's Log shows it: cell edits, inserts, deletes, Undo, Query-mode writes, and transactions, from the viewer and from this CLI alike. Answers "what did I just do to this database"
@@ -8502,6 +9270,10 @@ List every write made to a database through Maestro, newest first, as the viewer
 | `--limit <n>` | Writes to show, newest first              | `"20"`  |
 | `--clear`     | Forget the database's whole statement log | -       |
 | `--json`      | Output as JSON (for scripting)            | -       |
+
+```bash
+maestro-cli sqlite log ./data.db --limit 10
+```
 
 ## `maestro-cli sqlite set <path> <table> <column>`
 
@@ -8519,6 +9291,10 @@ Change one cell the way the viewer's table view does: one parameterised UPDATE o
 | `--enable-editing`            | Unlock editing for this one call (the tab's "Enable editing"); nothing is written without it                                                                        | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                      | -       |
 
+```bash
+maestro-cli sqlite set ./data.db users name --rowid 7 --value "Ada" --enable-editing
+```
+
 ## `maestro-cli sqlite insert <path> <table>`
 
 Add one row the way the viewer's Insert row does: one parameterised INSERT, columns not given taking their DEFAULT; a NOT NULL, UNIQUE, CHECK, or FOREIGN KEY failure is reported in SQLite's words. Writes to the database, so it needs --enable-editing; the session's first change backs the file up beside itself first
@@ -8530,6 +9306,10 @@ Add one row the way the viewer's Insert row does: one parameterised INSERT, colu
 | `--null <column>`               | Set a column to NULL (repeatable); a NULL rowid column takes the next rowid                  | `[]`    |
 | `--enable-editing`              | Unlock editing for this one call (the tab's "Enable editing"); nothing is written without it | -       |
 | `--json`                        | Output as JSON (for scripting)                                                               | -       |
+
+```bash
+maestro-cli sqlite insert ./data.db users --value name=Ada --value-number age=36 --enable-editing
+```
 
 ## `maestro-cli sqlite delete <path> <table>`
 
@@ -8544,6 +9324,10 @@ Remove one row the way the viewer's record view does: one parameterised DELETE o
 | `--enable-editing`            | Unlock editing for this one call (the tab's "Enable editing"); nothing is written without it                                                                    | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                  | -       |
 
+```bash
+maestro-cli sqlite delete ./data.db users --rowid 7 --enable-editing
+```
+
 ## `maestro-cli sqlite undo <path>`
 
 Take back one write the way the viewer's Undo does: apply the `undo` step that sqlite set, insert, or delete printed (with --json, or as the Undo step line): a cell gets its old value back, an inserted row is removed, a deleted row is put back whole with its rowid. Refused, with nothing written, when the row changed since the write. Needs --enable-editing
@@ -8553,6 +9337,10 @@ Take back one write the way the viewer's Undo does: apply the `undo` step that s
 | `--step <json>`    | The undo step as JSON, or @file holding it                                                   | -       |
 | `--enable-editing` | Unlock editing for this one call (the tab's "Enable editing"); nothing is written without it | -       |
 | `--json`           | Output as JSON (for scripting)                                                               | -       |
+
+```bash
+maestro-cli sqlite undo ./data.db --enable-editing
+```
 
 ## `maestro-cli sqlite transaction <path> <sql...>`
 
@@ -8565,6 +9353,10 @@ Run several statements in ONE transaction, the way the viewer's Begin transactio
 | `--limit <n>`      | Rows to show per statement that returns rows (at most 1000)                                                                     | `"50"`  |
 | `--enable-editing` | Unlock editing for this one call (the tab's "Enable editing"); the session's first change backs the file up beside itself first | -       |
 | `--json`           | Output as JSON (for scripting)                                                                                                  | -       |
+
+```bash
+maestro-cli sqlite transaction ./data.db "UPDATE users SET name = 'Ada' WHERE id = 7" --commit --enable-editing
+```
 
 ## `maestro-cli quick-chat`
 
@@ -9261,6 +10053,24 @@ Show your leaderboard standing (About's standing strip): your rank, and the cond
 | -------- | ---------------------------------- | ------- |
 | `--json` | Output the standing object as JSON | -       |
 
+```bash
+maestro-cli leaderboard-standing --json
+```
+
+## `maestro-cli achievement-card`
+
+Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
+
+| Option               | Description                                     | Default |
+| -------------------- | ----------------------------------------------- | ------- |
+| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
+| `--copy`             | Put the card on the clipboard                   | -       |
+| `--json`             | Output the result as JSON                       | -       |
+
+```bash
+maestro-cli achievement-card --output ~/Desktop/achievements.png
+```
+
 ## `maestro-cli stats-project-tokens`
 
 Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)
@@ -9270,6 +10080,10 @@ Show the token usage this machine's host answers a peer for projects kept here (
 | `--provider <id>`  | Provider id (claude-code, codex, ...)                     | -       |
 | `--project <path>` | Working directory on this machine (repeatable)            | `[]`    |
 | `--json`           | Output the conversations and unreadable providers as JSON | -       |
+
+```bash
+maestro-cli stats-project-tokens --provider claude-code --project /srv/app --json
+```
 
 ## `maestro-cli stats-indexing`
 
@@ -9308,6 +10122,10 @@ Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for 
 | `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--json`              | Output totals, delegated share, and the per-day split as JSON    | -       |
 
+```bash
+maestro-cli stats-delegation --range month --json
+```
+
 ## `maestro-cli stats-cue`
 
 Show the Usage Dashboard Cue tab: run totals, durations, and per-pipeline breakdowns
@@ -9318,6 +10136,10 @@ Show the Usage Dashboard Cue tab: run totals, durations, and per-pipeline breakd
 | `--exclude-trigger <type>` | Leave out a trigger type, like the Cue tab filter chips (repeatable) | `[]`    |
 | `--json`                   | Output the full Cue statistics object as JSON                        | -       |
 
+```bash
+maestro-cli stats-cue --range week --json
+```
+
 ## `maestro-cli stats-plan-usage`
 
 Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account
@@ -9326,6 +10148,10 @@ Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) accou
 | ----------------------- | ---------------------------------- | ------- |
 | `--provider <provider>` | Only one provider: claude or codex | -       |
 | `--json`                | Output the accounts as JSON        | -       |
+
+```bash
+maestro-cli stats-plan-usage --provider claude --json
+```
 
 ## `maestro-cli stats-agents`
 
@@ -9336,6 +10162,10 @@ Show Agents Over Time: agents that existed each day, plus created and deleted
 | `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--json`              | Output the daily series as JSON                                  | -       |
 
+```bash
+maestro-cli stats-agents --range month --json
+```
+
 ## `maestro-cli stats-activity`
 
 Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day
@@ -9344,6 +10174,10 @@ Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a 
 | --------------------- | ---------------------------------------------------------------- | ------- |
 | `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--json`              | Output totals and the daily counts as JSON                       | -       |
+
+```bash
+maestro-cli stats-activity --range week --json
+```
 
 ## `maestro-cli stats-export`
 
@@ -9355,6 +10189,10 @@ Export everything the Usage Dashboard reads for a range (the Export button)
 | `-f, --format <format>` | csv (a zip of CSV files) or json (default: csv)                  | -       |
 | `-r, --range <range>`   | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--json`                | Output the result (path, row counts, notes) as JSON              | -       |
+
+```bash
+maestro-cli stats-export --format csv --output ./usage.zip --range all
+```
 
 ## `maestro-cli plugin`
 

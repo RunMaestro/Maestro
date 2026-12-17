@@ -633,6 +633,15 @@ function armDeferredHostedHandoffs(sessionId: string): void {
 }
 
 /**
+ * Drain only this window's own deferred hosted hand-off callbacks once a tab's shared
+ * `pendingMentionHandoff` has cleared, without releasing shared hand-off records owned by the
+ * lifecycle owner window.
+ */
+export function drainDeferredHostedHandoffs(sessionId: string): void {
+	armDeferredHostedHandoffs(sessionId);
+}
+
+/**
  * Move every hand-off a hosted agent's tabs wait on: a turn its host started, then ended, releases
  * as a local exit does (`releaseMentionHandoff()`), failed when the tab ended on an error.
  * `transcript` reads a tab's saved transcript when the turn's answer is not here yet.

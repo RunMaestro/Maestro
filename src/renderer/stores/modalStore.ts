@@ -118,11 +118,13 @@ export interface NewInstanceModalData {
 	presetWorkingDir?: string | null;
 	/**
 	 * `'host'`: open on the first Federation host that runs agents the Left Bar does not show yet,
-	 * with its list (Add Hosted Agent in the palette and the hamburger menu, `open add-hosted-agent`).
+	 * with its list (Add Hosted Agent in the palette, `open add-hosted-agent`).
 	 */
 	presetSource?: 'host';
 	/** The SSH remote `presetWorkingDir` is on, so a folder of an SSH or hosted agent seeds an agent on that remote. Ignored when duplicating. */
 	presetSshRemoteId?: string | null;
+	/** When set, pre-targets the modal to create the new agent on this connected Federation Station. */
+	targetStationRemoteId?: string | null;
 }
 
 /** Edit agent modal data */

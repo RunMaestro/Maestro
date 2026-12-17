@@ -70,6 +70,7 @@ import type {
 	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	AutoRunProgrammeCommandCallback,
+	AchievementCardCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
 	WindowCommandCallback,
@@ -218,6 +219,8 @@ export interface MessageHandlerCallbacks {
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
 	/** `maestro-cli autorun programme --output` - draw a run's programme as a PNG. */
 	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback;
+	/** `maestro-cli achievement-card` - draw (and copy) the achievement share card. */
+	achievementCardCommand: AchievementCardCommandCallback;
 	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */
 	diffReviewCommand: DiffReviewCommandCallback;
 	/** `maestro-cli window` - list windows, move an agent or a group between them. */

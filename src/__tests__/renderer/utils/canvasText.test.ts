@@ -29,6 +29,11 @@ describe('wrapCanvasText', () => {
 	it('adds no ellipsis when everything fit', () => {
 		expect(wrapCanvasText(ctx, 'one two', 90, 2)).toEqual(['one two']);
 	});
+
+	it('narrows only the first line for a run-in label', () => {
+		// 'one two' (70px) no longer fits beside a 30px label in 90px.
+		expect(wrapCanvasText(ctx, 'one two three', 90, Infinity, 30)).toEqual(['one', 'two three']);
+	});
 });
 
 describe('fitCanvasText', () => {

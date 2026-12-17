@@ -13,9 +13,10 @@
  * composer. Position persists only once the user drags the window, and a saved
  * spot that no longer lands on a display falls back on screen.
  *
- * Spaces: the window follows the user across ordinary desktops, enters a
- * full-screen app's space only when summoned there, and leaves full-screen
- * spaces again once the active space changes.
+ * Spaces: the window follows the user across ordinary desktops and enters a
+ * full-screen app's space only when summoned there: full-screen visibility is
+ * on for the show alone, so a window left open never follows the user into a
+ * full-screen app they enter later.
  *
  * The window lives in module state, so each test imports a fresh module.
  */
@@ -23,29 +24,16 @@
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { created, WORK_AREA, workspaceSubscriptions } = vi.hoisted(() => ({
+const { created, WORK_AREA } = vi.hoisted(() => ({
 	created: [] as unknown[],
 	WORK_AREA: { x: 0, y: 0, width: 1600, height: 1000 },
-	/** Live workspace-notification subscriptions, by id. */
-	workspaceSubscriptions: new Map<number, { event: string; callback: () => void }>(),
 }));
 
 vi.mock('electron', async () => {
 	const { createMockElectron, createEventBrowserWindowClass } =
 		await import('../../helpers/mockElectron');
-	let nextSubscriptionId = 1;
 	return createMockElectron({
 		BrowserWindow: createEventBrowserWindowClass(created),
-		systemPreferences: {
-			subscribeWorkspaceNotification: (event: string, callback: () => void) => {
-				const id = nextSubscriptionId++;
-				workspaceSubscriptions.set(id, { event, callback });
-				return id;
-			},
-			unsubscribeWorkspaceNotification: (id: number) => {
-				workspaceSubscriptions.delete(id);
-			},
-		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -187,7 +175,6 @@ describe('Quick Chat window reveal', () => {
 describe('Quick Chat window spaces', () => {
 	beforeEach(() => {
 		created.length = 0;
-		workspaceSubscriptions.clear();
 		vi.useFakeTimers();
 	});
 
@@ -195,54 +182,52 @@ describe('Quick Chat window spaces', () => {
 		vi.useRealTimers();
 	});
 
-	/** The full-screen flag of the window's most recent space change. */
-	function joinsFullScreen(win: MockWindow): boolean {
-		const calls = win.setVisibleOnAllWorkspaces.mock.calls;
-		const [visible, opts] = calls[calls.length - 1];
-		expect(visible).toBe(true);
-		// Never transform the process type: that hides the Dock and the main window.
-		expect(opts.skipTransformProcessType).toBe(true);
-		return opts.visibleOnFullScreen;
+	/** Every space change of the window, oldest first, with its full-screen flag. */
+	function spaceChanges(win: MockWindow): { order: number; fullScreen: boolean }[] {
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		return calls.map(([visible, opts], i) => {
+			expect(visible).toBe(true);
+			// Never transform the process type: that hides the Dock and the main window.
+			expect(opts.skipTransformProcessType).toBe(true);
+			return { order: invocationCallOrder[i], fullScreen: opts.visibleOnFullScreen };
+		});
 	}
 
-	function changeActiveSpace() {
-		for (const { event, callback } of workspaceSubscriptions.values()) {
-			if (event === 'NSWorkspaceActiveSpaceDidChangeNotification') callback();
-		}
+	/** Whether full-screen visibility was on when the window's nth show ran. */
+	function fullScreenAtShow(win: MockWindow, nth: number): boolean {
+		const showOrder = win.show.mock.invocationCallOrder[nth];
+		const before = spaceChanges(win).filter((c) => c.order < showOrder);
+		return before[before.length - 1].fullScreen;
 	}
 
-	it('starts on ordinary desktops only, and joins full-screen spaces for the summon', async () => {
+	function fullScreenNow(win: MockWindow): boolean {
+		const changes = spaceChanges(win);
+		return changes[changes.length - 1].fullScreen;
+	}
+
+	it('starts on ordinary desktops only', async () => {
 		const mod = await freshModule();
 		mod.showQuickChatWindow(deps);
 		const win = lastWindow();
-
-		expect(win.setVisibleOnAllWorkspaces.mock.calls[0][1].visibleOnFullScreen).toBe(false);
-		win.emit('ready-to-show');
-		expect(joinsFullScreen(win)).toBe(true);
+		expect(spaceChanges(win)).toHaveLength(1);
+		expect(fullScreenNow(win)).toBe(false);
 	});
 
-	it('leaves full-screen spaces once the user switches spaces', async () => {
+	it('joins full-screen spaces for the show alone, then leaves them', async () => {
 		const mod = await freshModule();
 		mod.showQuickChatWindow(deps);
 		const win = lastWindow();
 		win.emit('ready-to-show');
 
-		changeActiveSpace();
-		expect(joinsFullScreen(win)).toBe(false);
+		// Shown over a full-screen app, it lands in that app's space...
+		expect(fullScreenAtShow(win, 0)).toBe(true);
+		// ...and is out of full-screen spaces before the user can enter another one.
+		expect(fullScreenNow(win)).toBe(false);
 
-		// The next summon lets it into the current full-screen space again.
+		mod.hideQuickChatWindow();
 		mod.showQuickChatWindow(deps);
-		expect(joinsFullScreen(win)).toBe(true);
-	});
-
-	it('subscribes once and drops the subscription when the window closes', async () => {
-		const mod = await freshModule();
-		mod.showQuickChatWindow(deps);
-		mod.showQuickChatWindow(deps);
-		expect(workspaceSubscriptions.size).toBe(1);
-
-		mod.closeQuickChatWindow();
-		expect(workspaceSubscriptions.size).toBe(0);
+		expect(fullScreenAtShow(win, 1)).toBe(true);
+		expect(fullScreenNow(win)).toBe(false);
 	});
 });
 

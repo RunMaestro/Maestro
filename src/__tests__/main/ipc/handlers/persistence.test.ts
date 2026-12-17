@@ -5017,6 +5017,62 @@ describe('persistence IPC handlers', () => {
 			expect(mockSettingsStore.set).toHaveBeenCalledWith(key, value);
 		});
 
+		it('refuses a key that is not a string (electron-store reads an object as a batch)', async () => {
+			const handler = handlers.get('settings:set');
+			const bridgeEvent = { type: 'bridge', senderFrame: null } as any;
+
+			await expect(
+				handler!(bridgeEvent, { encoreFeatures: { webLogin: false } }, undefined)
+			).rejects.toThrow(/key string/);
+			expect(mockSettingsStore.set).not.toHaveBeenCalled();
+		});
+
+		// Switching Web Login is account administration, and the desktop is the
+		// administrator: a signed-in browser must not be able to turn the gate off.
+		describe('desktop-only Encore flags from a web client', () => {
+			const bridgeEvent = { type: 'bridge', senderFrame: null } as any;
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { webLogin: true, directorNotes: false } : undefined
+				);
+			});
+
+			it('keeps webLogin at its stored value in a whole-object write', async () => {
+				const handler = handlers.get('settings:set');
+				const result = await handler!(bridgeEvent, 'encoreFeatures', {
+					webLogin: false,
+					directorNotes: true,
+				});
+
+				expect(result).toBe(true);
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('encoreFeatures', {
+					webLogin: true,
+					directorNotes: true,
+				});
+			});
+
+			it('refuses a dotted write to webLogin', async () => {
+				const handler = handlers.get('settings:set');
+
+				await expect(handler!(bridgeEvent, 'encoreFeatures.webLogin', false)).rejects.toThrow(
+					/only be changed from the Maestro desktop/
+				);
+				expect(mockSettingsStore.set).not.toHaveBeenCalled();
+			});
+
+			it('lets the desktop window switch webLogin', async () => {
+				const handler = handlers.get('settings:set');
+				await handler!({} as any, 'encoreFeatures', { webLogin: false });
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('encoreFeatures', { webLogin: false });
+			});
+		});
+
+		// usageStats holds lifetime high-water marks. The merge lives here, not
+		// in the renderer, because the caller's own copy cannot be trusted: a
+		// renderer mid-hydration still holds zeros, and a second window holds a
+		// stale snapshot. Either one used to be able to overwrite a real peak.
 		describe('usageStats peaks', () => {
 			const stored = {
 				maxAgents: 89,
@@ -7836,14 +7892,14 @@ describe('persistence IPC handlers', () => {
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
 			mockSessionsStore.get.mockReturnValue([]);
 			await invoke('sessions:setMany', [
-				makeSession({ aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }] }),
+				makeSession({ aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'saved' }] }] }),
 			]);
 			expect(peer.webContents.send).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
 				expect.objectContaining({
 					added: [
 						expect.objectContaining({
-							aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }],
+							aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'saved' }] }],
 						}),
 					],
 				})
@@ -7963,7 +8019,7 @@ describe('persistence IPC handlers', () => {
 			const existing = makeSession({
 				createdAt: 1,
 				id: 'existing-agent',
-				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
+				aiTabs: [{ id: 't1', state: 'idle', logs: [{ id: 'l1', text: 'before' }] }],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invoke('sessions:setMany', [
@@ -7972,6 +8028,7 @@ describe('persistence IPC handlers', () => {
 					aiTabs: [
 						{
 							id: 't1',
+							state: 'idle',
 							logs: [
 								{ id: 'l1', text: 'before' },
 								{ id: 'l2', text: 'streamed-only' },
@@ -7993,7 +8050,9 @@ describe('persistence IPC handlers', () => {
 				createdAt: 1,
 				id: 'sparse-agent',
 				name: 'Before',
-				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] }],
+				aiTabs: [
+					{ id: 't1', state: 'idle', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] },
+				],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invoke('sessions:setMany', [{ ...existing, name: 'After' }]);
@@ -8048,7 +8107,9 @@ describe('persistence IPC handlers', () => {
 			const existing = makeSession({
 				id: 'desktop-sparse',
 				name: 'Before',
-				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] }],
+				aiTabs: [
+					{ id: 't1', state: 'idle', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] },
+				],
 			});
 			mockSessionsStore.get.mockReturnValue([existing]);
 			await invokeWith('sessions:setMany', { sender: sender.webContents }, [
@@ -8728,6 +8789,7 @@ describe('persistence IPC handlers', () => {
 					aiTabs: [
 						{
 							id: 'one',
+							state: 'idle',
 							logs: [{ id: 'log', text: 'old' }],
 							hasUnread: true,
 							inputValue: 'host draft',
@@ -8748,7 +8810,7 @@ describe('persistence IPC handlers', () => {
 									],
 									hasUnread: false,
 								},
-								{ id: 'host-new-tab', logs: [] },
+								{ id: 'host-new-tab', state: 'idle', logs: [] },
 							],
 							executionQueue: [],
 						},
@@ -8774,7 +8836,7 @@ describe('persistence IPC handlers', () => {
 						],
 						hasUnread: false,
 					},
-					{ id: 'host-new-tab', logs: [] },
+					{ id: 'host-new-tab', state: 'idle', logs: [] },
 				]);
 			}
 		);

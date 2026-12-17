@@ -170,6 +170,30 @@ export function listUncheckedTaskTexts(content: string): string[] {
 	return texts;
 }
 
+const ATX_HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+
+/**
+ * The document's title as its author wrote it: the first `# Heading`, else the
+ * first heading of any level, fenced code skipped. Markdown inside the heading
+ * is left as written. `undefined` when the document has no heading.
+ */
+export function firstMarkdownHeading(content: string): string | undefined {
+	let first: string | undefined;
+	let topLevel: string | undefined;
+	forEachMarkdownLine(content, (line) => {
+		const match = ATX_HEADING.exec(line);
+		if (!match) return;
+		const text = match[2].trim();
+		if (!text) return;
+		first ??= text;
+		if (match[1].length === 1) {
+			topLevel = text;
+			return false;
+		}
+	});
+	return topLevel ?? first;
+}
+
 // Same markers as CHECKED_TASK_COUNT_REGEX above (x, X, U+2713, U+2714).
 const CHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[[xX\u2713\u2714]\](\s*)(.*)$/;
 

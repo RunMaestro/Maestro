@@ -48,6 +48,7 @@ import {
 } from '../../../renderer/services/chatSteering';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
+import { beginImeComposition } from '../../helpers/ime';
 
 // The empty-draft steer is a service; assert the routing, not the steer.
 vi.mock('../../../renderer/services/chatSteering', async (importOriginal) => ({
@@ -727,6 +728,7 @@ describe('Forced parallel send shortcut', () => {
 	});
 
 	it('leaves the chord to the IME mid-composition (Safari keyCode 229)', () => {
+		beginImeComposition();
 		setActiveSession({ inputMode: 'ai' });
 		setForcedParallelConfig(true);
 		const { deps, e } = pressKey(
@@ -1318,6 +1320,7 @@ describe('General edge cases - additional', () => {
 		it.each(['Escape', 'Backspace'])(
 			'does NOT exit on composing %s when the line is empty',
 			(key) => {
+				beginImeComposition();
 				for (const ime of [
 					{ nativeEvent: { isComposing: true }, keyCode: 229 },
 					{ nativeEvent: { isComposing: false }, keyCode: 229 },
@@ -1535,6 +1538,11 @@ describe('IME composition leaves the AI composer branches alone', () => {
 		['isComposing', { nativeEvent: { isComposing: true } }],
 		['keyCode 229', { keyCode: 229, nativeEvent: { isComposing: false } }],
 	] as const;
+
+	// keyCode 229 counts as IME only while a composition is tracked.
+	beforeEach(() => {
+		beginImeComposition();
+	});
 
 	describe('command proposal card', () => {
 		const ENTRY_KEY = 'session-1:tab-1';

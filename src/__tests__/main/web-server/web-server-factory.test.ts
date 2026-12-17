@@ -2751,6 +2751,12 @@ describe('web-server/web-server-factory', () => {
 			'remote:autoRunProgrammeCommand',
 			{ action: 'render', sessionId: 'session-1', entryId: 'entry-1' },
 		],
+		[
+			'achievementCard callback',
+			'achievementCardCommand',
+			'remote:achievementCardCommand',
+			{ action: 'render' },
+		],
 	] as const)('%s', (_suiteName, callbackKey, channel, request) => {
 		it('forwards the request to the renderer and waits on a response channel', () => {
 			void callbackOf(callbackKey)(request);

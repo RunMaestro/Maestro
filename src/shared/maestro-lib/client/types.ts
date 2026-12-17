@@ -58,6 +58,8 @@ export type ClientErrorCode =
 	| 'host-lost'
 	/** The host refused this client (Web Login gate, a secret from an earlier boot). */
 	| 'unauthorized'
+	/** The paired device credential was revoked or is not authorized for Federation. */
+	| 'pairing-revoked'
 	/** The host did not answer in time. It may or may not have been applied. */
 	| 'timeout'
 	/** The agent, tab, group, or queued item does not exist. */
@@ -391,7 +393,10 @@ export interface AgentsApi {
 	list(): Promise<ClientResult<AgentRecord[]>>;
 	/** One agent, read fresh from the host. An edit form opens on this. */
 	get(agentId: string): Promise<ClientResult<AgentRecord>>;
-	create(input: AgentCreateInput): Promise<ClientResult<{ agentId: string }>>;
+	create(
+		input: AgentCreateInput,
+		options?: { timeoutMs?: number }
+	): Promise<ClientResult<{ agentId: string }>>;
 	/**
 	 * Create an agent from one another Maestro hands over, with its tabs, transcripts, provider
 	 * session ids, and queued messages (Federation lift). Same checks as `create`.
@@ -1243,7 +1248,7 @@ export interface ProvidersApi {
 
 export type MaestroEvent =
 	| { type: 'host.connected'; host: HostInfo; resumed: boolean }
-	| { type: 'host.lost'; reason: string }
+	| { type: 'host.lost'; reason: string; code?: ClientErrorCode }
 	| { type: 'host.reconnecting'; attempt: number; delayMs: number }
 	/** The whole state. Follows every `host.connected` with `resumed: false`, before any delta. */
 	| { type: 'snapshot'; agents: AgentRecord[]; groups: GroupRecord[] }

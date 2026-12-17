@@ -24,8 +24,14 @@ import { spawnWorktreeAgentAndDispatch } from '../../../renderer/utils/worktreeS
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { captureException } from '../../../renderer/utils/sentry';
 
-const parent = () =>
-	createMockSession({ id: 'parent', name: 'Parent', cwd: '/repo', state: 'idle' }) as Session;
+const parent = (over: Partial<Session> = {}) =>
+	createMockSession({
+		id: 'parent',
+		name: 'Parent',
+		cwd: '/repo',
+		state: 'idle',
+		...over,
+	}) as Session;
 
 const child = (over: Partial<Session> = {}) =>
 	createMockSession({
@@ -190,6 +196,38 @@ describe('resolveAutoRunDispatchTarget', () => {
 				expect.objectContaining({ title: 'Worktree Error', message: 'git exploded' })
 			);
 			expect(captureException).toHaveBeenCalled();
+		});
+
+		it('allows ordinary paired Auto Run without worktreeTarget and refuses worktree dispatch on paired sessions', async () => {
+			const pairedParent = parent({
+				liftedTo: {
+					peer: 'studio',
+					agentId: 'remote-a1',
+					stationRemoteId: 'paired:studio',
+					at: 1,
+				},
+			});
+
+			// Non-worktree Auto Run must still reach startHostedAutoRun via launchingSession.id.
+			expect(await resolveAutoRunDispatchTarget(pairedParent, runConfig())).toEqual({
+				ok: true,
+				sessionId: 'parent',
+			});
+
+			const result = await resolveAutoRunDispatchTarget(
+				pairedParent,
+				runConfig({ worktreeTarget: target })
+			);
+
+			expect(result).toEqual({
+				ok: false,
+				reason: 'spawn-failed',
+				message: expect.stringContaining('unavailable for paired Zero-SSH'),
+			});
+			expect(spawnWorktreeAgentAndDispatch).not.toHaveBeenCalled();
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Unavailable for paired station' })
+			);
 		});
 	});
 });

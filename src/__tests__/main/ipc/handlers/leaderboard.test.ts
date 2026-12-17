@@ -186,6 +186,23 @@ describe('Leaderboard IPC Handlers', () => {
 			expect(body.installId).toBe('auto-injected-id');
 		});
 
+		it('never sends a cost, so the lifetime cost adjustment stays off the leaderboard', async () => {
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'lifetimeCostAdjustmentUsd' ? 50_000 : undefined
+			);
+			mockFetch.mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ success: true, message: 'OK' }),
+			});
+
+			const handler = handlers.get('leaderboard:submit')!;
+			await handler({}, mockSubmitData);
+
+			const body = String(mockFetch.mock.calls[0][1].body);
+			expect(body).not.toMatch(/cost/i);
+			expect(body).not.toContain('50000');
+		});
+
 		describe('delegation time', () => {
 			const delegationTotals = {
 				interactive: { count: 10, durationMs: 300_000 },

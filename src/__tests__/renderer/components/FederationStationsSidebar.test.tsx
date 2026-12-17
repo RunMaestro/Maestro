@@ -231,11 +231,12 @@ function press(key: string) {
 	fireEvent.keyDown(document.activeElement ?? document.body, { key });
 }
 
-it('reaches and operates both controls on an empty station using the sidebar cursor', async () => {
+it('reaches and operates all controls on an empty connected station using the sidebar cursor', async () => {
 	const { empty, local, earlyLocal } = renderStationSidebar();
 	await act(async () => expect(linkFederationStation(empty.remoteId)).toBe(true));
 	const sidebar = screen.getByText(local.name).closest<HTMLElement>('[data-panel="left"]')!;
 	const header = within(sidebar).getByLabelText('Lab, Connected');
+	const newAgent = within(sidebar).getByLabelText('New Agent on Lab');
 	const unlink = within(sidebar).getByLabelText('Unlink Station: Lab');
 	const mainInput = screen.getByLabelText('Main input');
 	vi.useFakeTimers({
@@ -259,6 +260,9 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	press(' ');
 	expect(header).toHaveAttribute('aria-expanded', 'true');
 	press('ArrowDown');
+	expect(newAgent).toHaveFocus();
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+	press('ArrowDown');
 	expect(unlink).toHaveFocus();
 	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
 
@@ -268,6 +272,8 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	act(focusBeforeStation);
 	press('ArrowDown');
 	press('ArrowDown');
+	expect(newAgent).toHaveFocus();
+	press('ArrowDown');
 	expect(unlink).toHaveFocus();
 	press('Tab');
 	act(() => vi.advanceTimersByTime(0));
@@ -275,6 +281,7 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	expect(useUIStore.getState().activeFocus).toBe('main');
 
 	act(focusBeforeStation);
+	press('ArrowDown');
 	press('ArrowDown');
 	press('ArrowDown');
 	expect(unlink).toHaveFocus();
@@ -363,22 +370,6 @@ it('reaches a collapsed Groups+ parent whose only agent is in a subgroup', async
 	expect(sidebar).toHaveFocus();
 	await act(async () => press('Enter'));
 	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
-});
-
-it('links a station from the sidebar menu', async () => {
-	const { first } = renderStationSidebar();
-	fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
-	fireEvent.click(screen.getByRole('button', { name: /Link Station/ }));
-	fireEvent.click(screen.getByLabelText('Federation host'));
-	fireEvent.click(screen.getByRole('option', { name: /ssh-one/ }));
-	await act(async () =>
-		fireEvent.click(
-			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
-		)
-	);
-	expect(useFederationStationStore.getState().links).toContainEqual(
-		expect.objectContaining({ remoteId: first.remoteId, linked: true })
-	);
 });
 
 it('offers the configured shortcut and opens Link Station from the palette', async () => {
@@ -534,6 +525,7 @@ it('navigates stations and only visible virtual group rows', async () => {
 	expect(selectedId()).toBe(saved.id);
 	fireEvent.keyDown(localRow, { key: 'ArrowDown' });
 	expect(firstHeader).toHaveFocus();
+	press('ArrowDown');
 	press('ArrowDown');
 	press('ArrowDown');
 	expect(selectedId()).toBe(secondRow.id);

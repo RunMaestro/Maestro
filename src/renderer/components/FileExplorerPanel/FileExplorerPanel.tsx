@@ -35,6 +35,11 @@ import { formatShortcutKeys, formatKey, formatAltKeyName } from '../../utils/sho
 import { dragHasOsFiles } from '../../utils/osFileDrop';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { isBrowsingAdditionalDirectory, resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../utils/sessionHelpers';
 
 import type { Session } from '../../types';
 import type { FileExplorerPanelProps } from './types';
@@ -148,6 +153,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		};
 	}, []);
 
+	const isPairedStation = isPairedStationSession(session);
 	// Live git status comes from GitStatusProvider, which polls per session via
 	// useGitStatusPolling. The legacy session.changedFiles field is never
 	// populated, so consume the context directly here (#611).
@@ -158,7 +164,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// Git status describes the working directory's repo. Its paths would mark
 	// the wrong files in an additional directory, so none are shown there.
 	const browsingAdditional = isBrowsingAdditionalDirectory(session);
-	const fileChanges = browsingAdditional ? undefined : getFileDetails(session.id)?.fileChanges;
+	const fileChanges =
+		isPairedStation || browsingAdditional ? undefined : getFileDetails(session.id)?.fileChanges;
 	const handleSelectRoot = useCallback(
 		(root: string | null) => {
 			setSessions((prev) => prev.map((s) => (s.id === session.id ? withFileTreeRoot(s, root) : s)));
@@ -209,10 +216,9 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		sessionIdRef.current = session.id;
 	}, [session.id]);
 
-	// SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to
-	// sessionSshRemoteConfig (set before spawn). Ensures file ops work for both
-	// AI and terminal-only SSH sessions.
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	// SSH remote ID - use getSessionSshRemoteId so paired Zero-SSH stations
+	// and disabled SSH configs never fall back to stale or invalid remote IDs.
+	const sshRemoteId = getSessionSshRemoteId(session);
 
 	// Narrow memoized session slice for FileTreeRow so unrelated session updates
 	// (state, autoRun, changedFiles, stats, other tabs) keep the same reference
@@ -247,8 +253,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		]
 	);
 
-	// Current auto-refresh interval (180s default for unmigrated sessions), the same rule in every mode
-	const autoRefreshInterval = fileTreeAutoRefreshSeconds(session);
+	// Current auto-refresh interval (180s default for unmigrated sessions), disabled for paired Zero-SSH stations
+	const autoRefreshInterval = isPairedStation ? 0 : fileTreeAutoRefreshSeconds(session);
 
 	// ── Flatten + Selection ────────────────────────────────────────────────────
 
@@ -548,6 +554,23 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	};
 
 	// ── Render ────────────────────────────────────────────────────────────────
+
+	if (isPairedStation) {
+		return (
+			<div
+				className="flex flex-col h-full relative"
+				data-file-explorer
+				data-paired-station-unavailable="true"
+			>
+				<div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+					<Folder className="w-8 h-8 opacity-30" style={{ color: theme.colors.textDim }} />
+					<div className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+						{PAIRED_STATION_LOCAL_OP_UNAVAILABLE}
+					</div>
+				</div>
+			</div>
+		);
+	}
 
 	// Panel-root drop zone: OS files dropped on empty space or a file row (i.e.
 	// not on a folder row, which stops propagation) import into the tree root.

@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import type { LocalRequest } from './protocol';
+import type { LocalRequest, PairedDevicePurpose } from './protocol';
 import type { DirectAccessState } from './direct-tailnet';
 interface CloudflareAccessState {
 	enabled: boolean;
@@ -21,7 +21,7 @@ interface State {
 	cloudflare?: CloudflareAccessState;
 	advertising: boolean;
 	requests: LocalRequest[];
-	devices: Array<{ id: string; name: string; createdAt: number }>;
+	devices: Array<{ id: string; name: string; createdAt: number; purpose?: PairedDevicePurpose }>;
 	focusRequestId?: string;
 	error?: string;
 	interfaces: Array<{ name: string; address: string }>;
@@ -499,13 +499,22 @@ window.addEventListener('DOMContentLoaded', () => {
 	function requestCard(row: LocalRequest): HTMLElement {
 		const card = document.createElement('article'),
 			title = document.createElement('h3'),
-			name = row.clientName;
+			name = row.clientName,
+			isFederation = row.purpose === 'federation';
 		card.className = 'request';
 		card.dataset.requestId = row.requestId;
 		card.setAttribute('aria-labelledby', 'request-title-' + row.requestId);
 		title.id = 'request-title-' + row.requestId;
 		title.tabIndex = -1;
-		card.append(title);
+		if (isFederation) {
+			const badge = document.createElement('span');
+			badge.className = 'badge';
+			badge.dataset.tone = 'federation';
+			badge.textContent = 'Federation';
+			card.append(badge, title);
+		} else {
+			card.append(title);
+		}
 		const paragraph = (text: string, className = '') => {
 			const p = document.createElement('p');
 			p.textContent = text;
@@ -531,12 +540,18 @@ window.addEventListener('DOMContentLoaded', () => {
 			card.append(p);
 		};
 		if (row.state === 'awaiting-host') {
-			title.textContent = name + ' wants to connect';
+			title.textContent = isFederation
+				? name + ' wants to link this computer as a Federation station'
+				: name + ' wants to connect';
 			paragraph(
-				"If you started this on that device, choose Show code. You'll approve access in a separate step."
+				isFederation
+					? "If you started this on that computer, choose Show code. You'll approve Federation station access in a separate step."
+					: "If you started this on that device, choose Show code. You'll approve access in a separate step."
 			);
 			paragraph(
-				"The name comes from the device itself. If you didn't start this, choose Decline.",
+				isFederation
+					? "The name comes from the other computer. If you didn't start this, choose Decline."
+					: "The name comes from the device itself. If you didn't start this, choose Decline.",
 				'muted'
 			);
 			add('Show code', 'approve', true);
@@ -561,22 +576,37 @@ window.addEventListener('DOMContentLoaded', () => {
 			add('Decline', 'revoke');
 		} else if (row.state === 'awaiting-confirmation') {
 			card.classList.add('final');
-			title.textContent = 'Allow ' + name + ' to control this computer?';
+			title.textContent = isFederation
+				? 'Link this computer to ' + name + ' as a Federation station?'
+				: 'Allow ' + name + ' to control this computer?';
 			paragraph('The code was entered correctly on ' + name + '.');
 			const risk = document.createElement('p');
 			risk.className = 'risk';
-			risk.textContent =
-				name +
-				' will be able to use your chats, run agents and terminals, and read and change files on this computer. Access lasts until you remove the device under Paired devices.';
+			risk.textContent = isFederation
+				? name +
+					' will be able to link this computer as a Federation station, list and run your agents and terminals, use your chats, and read and change files on this computer. Access lasts until you remove the device under Paired devices.'
+				: name +
+					' will be able to use your chats, run agents and terminals, and read and change files on this computer. Access lasts until you remove the device under Paired devices.';
 			card.append(risk);
-			paragraph('Approve only if you started this request on that device.', 'muted');
+			paragraph(
+				isFederation
+					? 'Approve only if you started this Federation station link on that computer.'
+					: 'Approve only if you started this request on that device.',
+				'muted'
+			);
 			expiry();
-			add('Pair device and allow control', 'confirm', true);
+			add(
+				isFederation ? 'Link Federation station' : 'Pair device and allow control',
+				'confirm',
+				true
+			);
 			add('Decline', 'revoke');
 		} else if (row.state === 'paired' || ['cancelled', 'expired', 'locked'].includes(row.state)) {
 			title.textContent =
 				row.state === 'paired'
-					? name + ' is paired'
+					? isFederation
+						? name + ' is linked as a Federation station'
+						: name + ' is paired'
 					: row.state === 'expired'
 						? 'The pairing code expired'
 						: row.state === 'locked'
@@ -584,8 +614,14 @@ window.addEventListener('DOMContentLoaded', () => {
 							: 'This request was closed';
 			paragraph(
 				row.state === 'paired'
-					? 'Continue in Lite on ' + name + '. Next time it can reconnect without a code.'
-					: 'Start a new request in Lite on ' + name + ' when you are ready.'
+					? isFederation
+						? 'Continue on ' +
+							name +
+							'. Next time it can reconnect as a Federation station without a code.'
+						: 'Continue in Lite on ' + name + '. Next time it can reconnect without a code.'
+					: isFederation
+						? 'Start a new Federation link request on ' + name + ' when you are ready.'
+						: 'Start a new request in Lite on ' + name + ' when you are ready.'
 			);
 			const done = document.createElement('button');
 			done.type = 'button';
@@ -601,7 +637,9 @@ window.addEventListener('DOMContentLoaded', () => {
 			};
 			buttons.append(done);
 		} else {
-			title.textContent = 'Finishing pairing with ' + name + '…';
+			title.textContent = isFederation
+				? 'Finishing Federation link with ' + name + '...'
+				: 'Finishing pairing with ' + name + '…';
 			paragraph(name + ' is saving its access.', 'muted');
 			add('Cancel', 'revoke');
 		}
@@ -717,7 +755,18 @@ window.addEventListener('DOMContentLoaded', () => {
 						'',
 						'Remove ' + device.name
 					);
-				text.append(title, meta);
+				if (device.purpose === 'federation') {
+					const heading = document.createElement('div'),
+						badge = document.createElement('span');
+					heading.className = 'row';
+					badge.className = 'badge';
+					badge.dataset.tone = 'federation';
+					badge.textContent = 'Federation';
+					heading.append(title, badge);
+					text.append(heading, meta);
+				} else {
+					text.append(title, meta);
+				}
 				item.append(text, buttons);
 				return item;
 			})

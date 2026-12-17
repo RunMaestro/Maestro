@@ -431,18 +431,19 @@ Each completed task is logged to the History panel with:
 
 ## The Programme
 
-A finished Auto Run can be shown as a printed theatre programme. The title is the playbook or folder name, each document is one act with its running time and how many of its tasks were done, and one line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
 
 The programme never opens by itself. Open it in one of these ways:
 
 - **View programme** on the Auto Run finished notification (also in the Notification Center).
 - **View programme** on the run's final entry in the History panel.
-- **Show last Auto Run programme** in the command palette (`Cmd+K`), or **Auto Run Programme** in the Left Bar hamburger menu. Both open the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+- **Show last Auto Run programme** in the command palette (`Cmd+K`). It opens the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
 
 In the programme:
 
 - **Save as image** writes the programme as a PNG.
 - **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain.
+- The **X** in the top corner, or `Esc`, closes it.
 
 A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
 

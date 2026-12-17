@@ -1415,6 +1415,38 @@ export function createMockMaestro() {
 			onAuto: vi.fn(() => () => {}),
 			onEvent: vi.fn(() => () => {}),
 			onReset: vi.fn(() => () => {}),
+			onStationsChanged: vi.fn(() => () => {}),
+			createAgent: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
+			listProviders: vi.fn().mockResolvedValue({ ok: true, providers: [] }),
+			listModels: vi.fn().mockResolvedValue({ ok: true, models: [] }),
+			listPairedStations: vi.fn().mockResolvedValue([]),
+			removePairedStation: vi.fn().mockResolvedValue(false),
+			pairStatus: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairStart: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairStop: vi.fn().mockResolvedValue(undefined),
+			pairImport: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairRequest: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairSubmit: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			pairCancel: vi.fn().mockResolvedValue({
+				discovery: { running: false, generation: 0, candidates: [], errors: [], sources: {} },
+				pairing: { phase: 'idle' },
+			}),
+			onPairState: vi.fn(() => () => {}),
 		},
 		// Synchronous platform string (replaces async os.getPlatform IPC)
 		platform: 'darwin',

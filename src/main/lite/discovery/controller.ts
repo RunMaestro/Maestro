@@ -2,6 +2,7 @@ import { DiscoveryManager } from './manager';
 import type { DiscoveryConfig } from './types';
 import type { Candidate } from '../../../shared/lite-discovery';
 import { PairingClient } from '../pairing/client';
+import type { PairedDevicePurpose } from '../pairing/protocol';
 import { pairingTransport, resolvePrivateRoute } from '../pairing/transport';
 import type { LiteProfile } from '../../../shared/lite-control';
 import type { DeviceCredentials } from '../device-credentials';
@@ -39,7 +40,9 @@ export class DiscoveryController {
 		private profiles: () => LiteProfile[],
 		private connect: (connection: DiscoveredConnection) => void,
 		private revoked: (reason: string) => void,
-		private credentials: DeviceCredentials
+		private credentials: DeviceCredentials,
+		private purpose?: PairedDevicePurpose,
+		private selfInstanceId?: () => string | undefined
 	) {
 		this.discovery = new DiscoveryManager(changed, () => {
 			void this.cancel('network-changed');
@@ -67,6 +70,10 @@ export class DiscoveryController {
 	/** Hand a compatible paired host to the native connector, preserving LAN/Tailscale transport provenance. */
 	private deliver(row: Candidate, credential: string): void {
 		if (!row.connection) throw new Error('No compatible host connection.');
+		const selfId = this.selfInstanceId?.();
+		if (selfId && row.id === selfId) {
+			throw new Error('Cannot pair this Maestro instance with itself.');
+		}
 		this.delivered = true;
 		this.connect({
 			profile: {
@@ -107,11 +114,25 @@ export class DiscoveryController {
 					? (payload as { origin: string }).origin
 					: this.selected?.endpoint;
 			await this.cancel();
-			if (origin) await this.credentials.forget(origin);
+			if (origin) {
+				await (this.purpose
+					? this.credentials.forget(origin, undefined, this.purpose)
+					: this.credentials.forget(origin));
+			}
 			this.client = undefined;
 		} else if (action === 'pair-request') {
-			const p = payload as { key: string; generation: number; name: string; silent?: boolean };
+			const p = payload as {
+				key: string;
+				generation: number;
+				name: string;
+				silent?: boolean;
+				skipSavedCredential?: boolean;
+			};
 			const row = this.discovery.select(p.key, p.generation);
+			const selfId = this.selfInstanceId?.();
+			if (selfId && row.id === selfId) {
+				throw new Error('Cannot pair this Maestro instance with itself.');
+			}
 			await this.cancel();
 			this.lastError = undefined;
 			this.client = undefined;
@@ -135,7 +156,11 @@ export class DiscoveryController {
 				signal: AbortSignal.timeout(5000),
 				peerMismatchError: 'Tailscale node identity changed. Refresh and verify this host.',
 			});
-			const credential = await this.credentials.get(row.id, row.endpoint, row.peerId);
+			const credential = p.skipSavedCredential
+				? undefined
+				: await (this.purpose
+						? this.credentials.get(row.id, row.endpoint, row.peerId, this.purpose)
+						: this.credentials.get(row.id, row.endpoint, row.peerId));
 			if (revision !== this.revision) return;
 			if (credential) {
 				this.deliver(row, credential);
@@ -149,8 +174,14 @@ export class DiscoveryController {
 				hostname()
 					.replace(/[\x00-\x1f\x7f]/g, '')
 					.trim()
-					.slice(0, 64) || 'Maestro Lite';
-			const client = new PairingClient(pairingTransport(row), row, computerName);
+					.slice(0, 64) || (this.purpose === 'federation' ? 'Maestro' : 'Maestro Lite');
+			const client = new PairingClient(
+				pairingTransport(row),
+				row,
+				computerName,
+				Date.now,
+				this.purpose
+			);
 			this.client = client;
 			try {
 				await client.begin(saved[0]?.instanceId ?? row.id);
@@ -193,9 +224,13 @@ export class DiscoveryController {
 			if (metadata.instanceId !== row.id || metadata.connection.path !== row.connection?.path)
 				throw new Error('Host identity or connection changed');
 			const credential = client.connectionAdmission();
-			await this.credentials.save(row.id, row.endpoint, credential, row.peerId);
+			await (this.purpose
+				? this.credentials.save(row.id, row.endpoint, credential, row.peerId, this.purpose)
+				: this.credentials.save(row.id, row.endpoint, credential, row.peerId));
 			if (this.client !== client || revision !== this.revision) {
-				await this.credentials.forget(row.endpoint, credential);
+				await (this.purpose
+					? this.credentials.forget(row.endpoint, credential, this.purpose)
+					: this.credentials.forget(row.endpoint, credential));
 				await client.cancel();
 				return;
 			}

@@ -5,14 +5,30 @@
  * Shared by the AI composer and the Group Chat composer, so it knows nothing
  * about sessions, tabs or rooms. Each surface says what Send means through
  * props: the title, whether it is disabled, its tint, and (AI only) a menu that
- * a click opens instead of sending. A right-click opens that menu at any time,
- * whatever `shouldOpen` says.
+ * a click opens instead of sending. A right-click, or a long-press on a touch
+ * screen, opens that menu at any time, whatever `shouldOpen` says.
+ *
+ * A finger's tap never asks `shouldOpen`: it sends at once, the same as Enter.
+ * On a tablet the tap is the only way to send, so a menu on every tap while the
+ * agent works would make every send cost two taps. The rule lives here, not in
+ * each surface's `shouldOpen`, so every composer that uses this column agrees.
  */
 
-import { memo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import {
+	memo,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	type MouseEvent,
+	type ReactNode,
+	type RefObject,
+} from 'react';
 import { ArrowUp, Bell, Square } from 'lucide-react';
 import type { Theme } from '../../types';
 import { NotificationPopover } from '../NotificationPopover';
+import { useLongPress } from '../../hooks/utils/useLongPress';
+import { installPointerTypeTracking, isTouchEmulatedMouseEvent } from '../../utils/touch';
 
 export interface ComposerSendMenu {
 	/**
@@ -20,7 +36,10 @@ export interface ComposerSendMenu {
 	 * and `aria-expanded`; with it false the button is a plain Send button.
 	 */
 	available: boolean;
-	/** Read at click time: true opens the menu instead of sending. */
+	/**
+	 * Read at mouse-click time: true opens the menu instead of sending. A touch
+	 * tap never reads it; it always sends.
+	 */
 	shouldOpen: () => boolean;
 	/** The menu itself, anchored to the Send button. */
 	render: (anchorRef: RefObject<HTMLButtonElement>, onClose: () => void) => ReactNode;
@@ -65,29 +84,62 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	const [notificationPopoverOpen, setNotificationPopoverOpen] = useState(false);
 	const [sendMenuOpen, setSendMenuOpen] = useState(false);
 	const notificationBtnRef = useRef<HTMLButtonElement>(null);
-	const sendBtnRef = useRef<HTMLButtonElement>(null);
+	const sendBtnRef = useRef<HTMLButtonElement | null>(null);
+	// Set when a long-press opened the menu, so the click a browser may still
+	// synthesize when that finger lifts does not close it again. Cleared by the
+	// next pointerdown, so it can never swallow a later press.
+	const longPressOpenedRef = useRef(false);
+
+	// Judging a click as touch or mouse needs the pointer type of the event that
+	// produced it (an iPad with a trackpad has both). Idempotent.
+	useEffect(() => {
+		installPointerTypeTracking();
+	}, []);
+
+	const menuAvailable = !!sendMenu?.available;
 
 	const handleSendClick = () => {
+		if (longPressOpenedRef.current) {
+			longPressOpenedRef.current = false;
+			return;
+		}
 		if (sendMenuOpen) {
 			setSendMenuOpen(false);
 			return;
 		}
-		if (sendMenu?.shouldOpen()) {
+		if (!isTouchEmulatedMouseEvent() && sendMenu?.shouldOpen()) {
 			setSendMenuOpen(true);
 			return;
 		}
 		onSend();
 	};
 
-	// Right-click is the explicit ask for the menu, so it skips `shouldOpen`
-	// (the Send Button Menu setting, an idle agent, an empty draft).
-	const handleSendContextMenu = (e: MouseEvent) => {
-		if (!sendMenu?.available || sendDisabled) return;
-		e.preventDefault();
+	// Right-click and long-press are the explicit ask for the menu, so they skip
+	// `shouldOpen` (the Send Button Menu setting, an idle agent, an empty draft).
+	const openMenuOnRequest = useCallback(() => {
+		if (!menuAvailable || sendDisabled) return false;
 		setSendMenuOpen(true);
+		return true;
+	}, [menuAvailable, sendDisabled]);
+
+	const handleSendContextMenu = (e: MouseEvent) => {
+		if (openMenuOnRequest()) e.preventDefault();
 	};
 
-	const menuAvailable = !!sendMenu?.available;
+	const sendLongPress = useLongPress({
+		onLongPress: useCallback(() => {
+			if (openMenuOnRequest()) longPressOpenedRef.current = true;
+		}, [openMenuOnRequest]),
+	});
+
+	const setSendButtonRef = useCallback(
+		(el: HTMLButtonElement | null) => {
+			sendBtnRef.current = el;
+			sendLongPress.elementRef.current = el;
+		},
+		[sendLongPress.elementRef]
+	);
+
 	const showStop = sendStop && !!onInterrupt;
 
 	return (
@@ -134,14 +186,20 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 			)}
 			{sendVisible && (
 				<button
-					ref={sendBtnRef}
+					ref={setSendButtonRef}
 					type="button"
 					onClick={handleSendClick}
 					onContextMenu={handleSendContextMenu}
+					onPointerDown={() => {
+						longPressOpenedRef.current = false;
+					}}
+					{...(menuAvailable ? sendLongPress.handlers : undefined)}
 					disabled={sendDisabled}
-					className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
+					className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer select-none"
 					data-composer-send
 					style={{
+						// A long-press opens the Send menu; keep iOS from raising its own callout.
+						WebkitTouchCallout: 'none',
 						backgroundColor: sendDisabled
 							? theme.colors.border
 							: sendTone === 'warning'

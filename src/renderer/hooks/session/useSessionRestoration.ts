@@ -32,6 +32,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
@@ -857,9 +858,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// session to still match the exact queried `(cwd, sshRemoteId)` even if it
 			// changed while waiting in the worker queue. For direct callers/tests, snapshot
 			// the session's current target before the read so in-flight changes are rejected.
+			if (isPairedStationRemoteId(sshRemoteId)) return;
 			const initialSession = requireExactTarget
 				? undefined
 				: useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			if (initialSession && isPairedStationSession(initialSession)) return;
 			const expectedCwd = initialSession ? initialSession.cwd : cwd;
 			const expectedSshRemoteId = initialSession
 				? resolveSessionSshRemoteId(initialSession)
@@ -1699,7 +1702,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					// from the browser during cold boot.
 					if (!isWebDesktop()) {
 						for (const session of restoredSessions) {
-							if (isAgentDormant(session, encoreFeatures)) continue;
+							if (isAgentDormant(session, encoreFeatures) || isPairedStationSession(session)) {
+								continue;
+							}
 							const sshRemoteId =
 								session.sshRemoteId ||
 								(session.sessionSshRemoteConfig?.enabled

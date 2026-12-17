@@ -10,7 +10,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useWindowSettingsSync } from '../../../renderer/hooks/settings/useWindowSettingsSync';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { headingFontVar, headingSizeVar } from '../../../shared/typography';
+
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/utils/runtimeContext')>()),
+	isWebDesktop: vi.fn(() => false),
+}));
 
 const SANS = 'Inter, sans-serif';
 
@@ -26,6 +32,7 @@ describe('useWindowSettingsSync', () => {
 			headingTypography: {},
 		});
 		vi.clearAllMocks();
+		vi.mocked(isWebDesktop).mockReturnValue(false);
 		originalFontSize = document.documentElement.style.fontSize;
 		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({ fontFamily: SANS, fontSize: 16 });
 		vi.mocked(window.maestro.settings.get).mockResolvedValue(undefined);
@@ -119,6 +126,32 @@ describe('useWindowSettingsSync', () => {
 
 		expect(useSettingsStore.getState().fontSize).toBe(22);
 		expect(document.documentElement.style.fontSize).toBe('22px');
+		expect(window.maestro.settings.getAll).not.toHaveBeenCalled();
+	});
+
+	// Main pushes every settings write to every client. A browser keeps its own
+	// layout values, so the desktop's sidebar drag must not move the browser's.
+	it.each([
+		['a browser keeps its own', true, 300],
+		['a desktop window follows', false, 512],
+	])('%s panel width when another client changes one', async (_label, web, expected) => {
+		vi.mocked(isWebDesktop).mockReturnValue(web);
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+		vi.mocked(window.maestro.settings.getAll).mockClear();
+		act(() => useSettingsStore.setState({ leftSidebarWidth: 300 }));
+
+		act(() => notify?.({ key: 'leftSidebarWidth', value: 512 }));
+
+		expect(useSettingsStore.getState().leftSidebarWidth).toBe(expected);
 		expect(window.maestro.settings.getAll).not.toHaveBeenCalled();
 	});
 

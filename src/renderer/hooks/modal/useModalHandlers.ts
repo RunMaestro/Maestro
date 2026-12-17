@@ -37,12 +37,8 @@ import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
 import { cueService } from '../../services/cue';
 import { resumeSelectionKey } from '../../services/resumableSession';
-import { saveAutoRunsForRestart } from '../../services/autoRunRestartResume';
-import { keepTurnsCutByQuit } from '../../services/turnInterrupt';
-import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
+import { quitApp } from '../../services/appQuit';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
-import { logger } from '../../utils/logger';
-import { captureException } from '../../utils/sentry';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { useEventListener } from '../utils/useEventListener';
@@ -67,7 +63,7 @@ export interface ModalHandlersReturn {
 	// Quit handlers
 	handleConfirmQuit: (options?: QuitConfirmOptions) => Promise<void>;
 	handleCancelQuit: () => void;
-	handleQuitWhenIdle: () => void;
+	handleQuitWhenIdle: (options?: QuitConfirmOptions) => void;
 
 	// Celebration handlers
 	onKeyboardMasteryLevelUp: (level: number) => void;
@@ -75,7 +71,6 @@ export interface ModalHandlersReturn {
 	handleStandingOvationClose: () => void;
 
 	// Leaderboard handlers
-	handleOpenLeaderboardRegistrationFromAbout: () => void;
 	handleSaveLeaderboardRegistration: (registration: LeaderboardRegistration) => void;
 	handleLeaderboardOptOut: () => void;
 
@@ -191,28 +186,8 @@ export function useModalHandlers(
 		useModalStore.getState().closeModal('quitConfirm');
 		// Save each running Auto Run's place so the next launch continues it,
 		// unless the user unchecked the option: then the quit is an emergency
-		// stop and nothing is saved. The user already chose to quit, so a failed
-		// save is logged and the quit still goes ahead.
-		if (options?.resumeAutoRuns ?? true) {
-			try {
-				await saveAutoRunsForRestart('quit');
-			} catch (error) {
-				logger.error('[Quit] Could not save Auto Runs to resume', undefined, {
-					error: String(error),
-				});
-			}
-		}
-		// Every running turn ends with the quit: keep what each one streamed, end it on the cut-turn
-		// note, and save that before main kills the processes (F-H6-4).
-		try {
-			await keepTurnsCutByQuit();
-		} catch (error) {
-			logger.error('[Quit] Could not keep the turns the quit cuts', undefined, {
-				error: String(error),
-			});
-			captureException(error, { extra: { context: 'handleConfirmQuit.keepTurnsCutByQuit' } });
-		}
-		await saveSessionsAndConfirmQuit();
+		// stop and nothing is saved.
+		await quitApp({ resumeAutoRuns: options?.resumeAutoRuns ?? true });
 	}, []);
 
 	const handleCancelQuit = useCallback(() => {
@@ -222,10 +197,11 @@ export function useModalHandlers(
 
 	// Defer the quit: close the modal, release this quit attempt so the app keeps
 	// running, and arm the idle watcher (useQuitWhenIdle) to quit once everything
-	// finishes.
-	const handleQuitWhenIdle = useCallback(() => {
+	// finishes. With resumeAutoRuns on, Auto Runs do not hold the quit up: they
+	// are saved at quit time and continue on the next launch.
+	const handleQuitWhenIdle = useCallback((options?: QuitConfirmOptions) => {
 		useModalStore.getState().closeModal('quitConfirm');
-		useQuitWhenIdleStore.getState().arm();
+		useQuitWhenIdleStore.getState().arm({ resumeAutoRuns: options?.resumeAutoRuns ?? false });
 		window.maestro.app.cancelQuit();
 	}, []);
 
@@ -269,12 +245,6 @@ export function useModalHandlers(
 	// ====================================================================
 	// Leaderboard Handlers
 	// ====================================================================
-
-	const handleOpenLeaderboardRegistrationFromAbout = useCallback(() => {
-		const store = useModalStore.getState();
-		store.closeModal('about');
-		store.openModal('leaderboard');
-	}, []);
 
 	const handleSaveLeaderboardRegistration = useCallback((registration: LeaderboardRegistration) => {
 		useSettingsStore.getState().setLeaderboardRegistration(registration);
@@ -887,7 +857,6 @@ export function useModalHandlers(
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleOpenLeaderboardRegistrationFromAbout,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
 		handleShowAgentErrorModal,

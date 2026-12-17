@@ -22,6 +22,7 @@ import { ContextTransferFooter } from './shared/ContextTransferFooter';
 import type { Theme, Session } from '../types';
 import type { MergeResult } from '../types/contextMerge';
 import { fuzzyMatchWithScore } from '../utils/search';
+import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatTokensCompact } from '../utils/formatters';
@@ -35,6 +36,8 @@ import { isImeComposing } from '../utils/ime';
  * View modes for the modal
  */
 type ViewMode = 'paste' | 'search';
+/** Tab strip order, walked by Tab / Shift+Tab and Cmd/Ctrl+Shift+[ / ]. */
+const VIEW_MODES: readonly ViewMode[] = ['paste', 'search'];
 
 /**
  * Merge options that can be configured by the user
@@ -331,6 +334,12 @@ export function MergeSessionModal({
 		},
 		[setSelectedIndex]
 	);
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: VIEW_MODES,
+		active: viewMode,
+		onChange: handleViewModeChange,
+	});
 
 	const handleSearchChange = useCallback(
 		(value: string) => {
@@ -414,9 +423,7 @@ export function MergeSessionModal({
 			if (e.key === 'Tab' && !e.shiftKey) {
 				e.preventDefault();
 				e.stopPropagation();
-				const modes: ViewMode[] = ['paste', 'search'];
-				const currentIndex = modes.indexOf(viewMode);
-				handleViewModeChange(modes[(currentIndex + 1) % modes.length]);
+				handleViewModeChange(VIEW_MODES[(VIEW_MODES.indexOf(viewMode) + 1) % VIEW_MODES.length]);
 				return;
 			}
 
@@ -424,9 +431,9 @@ export function MergeSessionModal({
 			if (e.key === 'Tab' && e.shiftKey) {
 				e.preventDefault();
 				e.stopPropagation();
-				const modes: ViewMode[] = ['paste', 'search'];
-				const currentIndex = modes.indexOf(viewMode);
-				handleViewModeChange(modes[(currentIndex - 1 + modes.length) % modes.length]);
+				handleViewModeChange(
+					VIEW_MODES[(VIEW_MODES.indexOf(viewMode) - 1 + VIEW_MODES.length) % VIEW_MODES.length]
+				);
 				return;
 			}
 

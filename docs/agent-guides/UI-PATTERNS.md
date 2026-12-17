@@ -263,15 +263,26 @@ sixty.
 
 Who persists the width depends on where the pane lives:
 
-- **A top-level chrome pane** (Left Bar, Right Bar) is a real setting. Pass
-  `settingsKey` and back it with a `settingsStore` field, so it round-trips
-  through settings like any other preference.
+The hook never writes a setting itself. The `setWidth` it is handed commits the
+width AND owns persistence:
+
+- **A top-level chrome pane** (Left Bar, Right Bar) is backed by a
+  `settingsStore` action (`setLeftSidebarWidth`, `setRightPanelWidth`), which
+  persists through `persistSidePanelWidth()` in
+  `src/renderer/utils/sidePanelWidth.ts`. That is per client: the desktop keeps
+  the width in the shared settings, a web-desktop browser keeps its own in
+  `localStorage`, and neither moves the other's panels.
 - **A pane inside another surface** (a preview inside a modal, a split inside a
   panel) is a view preference, not a setting. Pair the hook with
   `usePersistedPanelWidth(storageKey, { defaultWidth, minWidth, maxWidth })`
   from `src/renderer/hooks/ui/usePersistedPanelWidth.ts` - the numeric
-  counterpart to `usePersistedToggle` - and **omit `settingsKey`**, or the hook
-  writes the same number a second time under a key nothing reads back.
+  counterpart to `usePersistedToggle`.
+
+A drag starts from the width the pane HAS and commits the width it ended at on
+screen, not the number the pointer asked for. A pane the layout is squeezing
+(two wide panels on a small screen) otherwise has a dead grip: the stored width
+is larger than the rendered one, so nothing moves until the pointer has crossed
+the whole difference.
 
 Stored bounds and the live clamp are two different questions, and conflating
 them is what lets a pane swallow its own container. The stored bounds decide
@@ -2763,7 +2774,7 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
 
-## Commonly-reimplemented functions: UI components and settings forms
+## Commonly-reimplemented functions: UI components, theatre surfaces and settings forms
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
@@ -2777,11 +2788,21 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Notifications, modals, and surfaces
 
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `useAchievementShareImage()` in `src/renderer/hooks/ui/useAchievementShareImage.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
 - **Chatting with a document:** `sendDocumentChatMessage()` / `resetDocumentChat()` / `popOutDocumentChat()` / `readDocumentChatView()` in `src/renderer/services/documentChat.ts`, bound to the panel by `useDocumentChat()` and drawn by `components/DocumentChat/`
 - **Open in Default App / Reveal in Finder from any client:** `openFileForUser()`, `openFileForUserLabel()`, `canRevealOnHost()`, `hostShellAvailable()` in `src/renderer/services/hostShell.ts` (never `shell.openPath` / `showItemInFolder` directly)
 
 #### UI components and widgets
 
+- **A painting on an empty state:** `art` on `<EmptyStatePlaceholder>`, `<EmptyStateArt>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`; `PATRON_ART` in `src/renderer/constants/patronArt.ts`
+- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`
+- **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
+- **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
+- **The house's velvet and gilt buttons:** `<TheatreButton tone>` in `src/renderer/components/ui/TheatreButton.tsx`
+- **A celebration dressed as an Opening Night playbill:** `playbill` on `<CelebrationOverlay>`, `<PlaybillProgramme>`, `<PlaybillActions>` in `src/renderer/components/ui/CelebrationPlaybill.tsx`
+- **The runmaestro.ai bulb marquee (chasing bulbs, crest, sway):** `<MarqueeSign>`, `layoutMarqueeBulbs()` in `src/renderer/components/ui/MarqueeSign.tsx`
+- **Theatre colours (velvet, gold, ticket stock):** `THEATRE_COLORS`, `theatreGoldOn(bg)` in `src/renderer/utils/theatrePalette.ts`
+- **A conductor level's portrait (painting, or the silhouette fallback):** `<ConductorPortrait>` in `src/renderer/components/ConductorPortrait.tsx`, `getConductorPortraitSrc()` in `src/renderer/utils/conductorPortraits.ts`
 - **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
 - **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
 - **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`

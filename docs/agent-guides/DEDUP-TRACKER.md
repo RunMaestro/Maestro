@@ -8,7 +8,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 
 > **Note:** This `agent-guides` branch does not include the underlying `SCAN-*.md` evidence files (they live on the companion `docs/codebase-dedup-guides` branch). The tracker below references them by name for cross-reference; counts here were grep-verified as of the "Refreshed" date at the top. To re-verify against current code, grep the patterns described in each finding.
 
-**Status markers (as of 2026-12-14 verification against rc 51f5092cef):**
+**Status markers (as of 2026-12-14 verification against rc 51f5092cef, plus the removals in #2303):**
 
 - Re-grepped all open findings (P0 to P3) after dedup rounds #2319 (`a3a8c990d5`), #2320, and #2323 (`d6087e9dd1`, `b092053226`). Findings that could not be re-verified from grep alone are explicitly marked "not re-verified".
 - Component decomposition PARTIALLY RESOLVED: `MainPanel/`, `TabBar/`, `FilePreview/`, `AutoRun/`, `NewInstanceModal/`, `CueModal/` all exist as decomposed directories. Over-800-line files have grown since April: `AutoRun/AutoRun.tsx` (1,064), `NewInstanceModal/NewInstanceModal.tsx` (1,250), `FilePreview/FilePreview.tsx` (2,622). `DocumentGraphView.tsx` is 2,239.
@@ -166,9 +166,9 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
   - **Managers (base extracted):** `src/main/spec-command-manager.ts` (`createSpecCommandManager`) provides the shared manager base; `speckit-manager.ts` and `openspec-manager.ts` wrap it with separate refresh logic.
   - **Settings panel (DONE via PR #2284, `0a0ea84b06`):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx`; `SpecKitCommandsPanel.tsx` and `OpenSpecCommandsPanel.tsx` are thin config wrappers.
   - **IPC handlers and renderer services (DONE via `b1aaacade9`, superseding closed PR #2302):** `src/main/ipc/handlers/specCommandHandler.ts` and `src/renderer/services/specCommandService.ts` now exist on `51f5092cef` (with thin `speckit.ts` / `openspec.ts` entry files).
-  - **EditingCommand:** Down from 3 definitions to 2 (`src/renderer/components/AICommandsPanel.tsx:33` and `src/renderer/components/SpecCommandsPanel.tsx:17`).
+  - **EditingCommand (not a duplicate, checked 2026-12-15):** Down from 3 definitions to 2 (`src/renderer/components/AICommandsPanel.tsx:34` has `{ id, command, description, prompt }`; `src/renderer/components/SpecCommandsPanel.tsx:17` has `{ id, prompt }`). Different fields, so not duplicates.
 - **KEEP:** `src/main/spec-command-manager.ts`, `src/main/ipc/handlers/specCommandHandler.ts`, `src/renderer/services/specCommandService.ts`, and `src/renderer/components/SpecCommandsPanel.tsx`
-- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `prompts/speckit/` / `prompts/openspec/`, and the 2 `EditingCommand` definitions.
+- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers and `prompts/speckit/` / `prompts/openspec/`.
 
 ### 14. Duplicate Type/Interface Definitions (top offenders reduced; full 28-interface list not re-scanned)
 
@@ -286,10 +286,10 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 ### 24. formatNumber Re-definitions (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatNumber / formatSize / formatFileSize definitions"
-- **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. 1 local `formatNumber` remains (`src/main/ipc/handlers/symphony/lifecycle.ts:83`), which uses `n.toLocaleString('en-US')`.
-- **RESOLVED 2026-12-10:** Kept as intentional; `src/main/ipc/handlers/symphony/lifecycle.ts:83` formats token counts in a GitHub PR comment body (`gh pr comment ... --body`) where locale-invariant `en-US` grouping is required, whereas `formatCount()` uses the user's locale.
-- **KEEP:** `src/shared/formatters.ts:138` (`formatNumber`) and `src/shared/formatters.ts:157` (`formatCount`)
-- **Estimated savings:** 0 lines (remaining 1 is intentional; ~38 lines already realized)
+- **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. No local `formatNumber` remains.
+- **RESOLVED 2026-12-10:** `src/main/ipc/handlers/symphony/lifecycle.ts` no longer has its own `formatNumber`. Its GitHub PR comment body formats token counts with `formatCount()`, so the grouping follows the user's locale.
+- **KEEP:** `src/shared/formatters.ts:139` (`formatNumber`) and `src/shared/formatters.ts:158` (`formatCount`)
+- **Estimated savings:** ~38 lines (realized)
 
 ### 25. Catch-Console.error Without Sentry (252 blocks, 118 files)
 
@@ -313,19 +313,17 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** 6 local copies across the stores listed above
 - **Estimated savings:** ~24 lines
 
-### 41. Inline "is the caret in a text field" Guards (PARTIAL: 6 original resolved, 4 newer open)
+### 41. Inline "is the caret in a text field" Guards (RESOLVED 2026-12-16)
 
 Numbered out of document order: this came from a targeted 2026-09-14 grep, not the original scan, and inserting it here keeps it under P2 without renumbering #28-40.
 
-- **Evidence:** grep-verified 2026-12-14 on `51f5092cef` for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
-- **PARTIAL 2026-12-14:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) now use the shared helpers on `51f5092cef` (superseding closed PR #2313). 4 newer inline sites added after the original scan remain open below.
+- **Evidence:** grep-verified 2026-12-16 against rc `63109fe0bf` (plus `231ac40a4e`) for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
+- **RESOLVED 2026-12-16:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) were consolidated on `51f5092cef` (superseding closed PR #2313). The 2 redundant newer sites (`src/renderer/components/Crew/CrewUmlDiagram.tsx` and `src/renderer/components/OmpWorkbench/OmpBackgroundJobsModal.tsx`) now use `isTextInputTarget()` in `231ac40a4e` (also fixing missing `contentEditable` coverage in `OmpBackgroundJobsModal`).
 - **KEEP:** `isTextInputTarget()` / `isTextEntryTarget()` in `renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()` / `isEditingTextFocused()` in `renderer/utils/editableTarget.ts`. See [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) for which to pick.
-- **OPEN (4 newer sites found 2026-12-14 on `51f5092cef`):**
-  - `src/renderer/components/Crew/CrewUmlDiagram.tsx:241` (arrow-key guard checking `INPUT`/`TEXTAREA`/`isContentEditable`): use `isTextInputTarget()`.
-  - `src/renderer/components/OmpWorkbench/OmpBackgroundJobsModal.tsx:121` (arrow-key and `x`/`X` guard checking `INPUT`/`TEXTAREA` only, missing `isContentEditable`): use `isTextInputTarget()`.
-  - `src/renderer/components/Crew/CrewModal.tsx:362` (Escape handler checking `activeEl.tagName === 'INPUT'` plus `boardFilterInputRef.current` or `aria-label` containing `'filter'` to blur a focused filter input): may differ on purpose because it blurs a specific filter `<input>` rather than guarding a generic text-entry surface.
-  - `src/renderer/hooks/usePluginKeybindings.ts:107` (`isEditableTarget` checking `INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`): may differ on purpose because it also excludes `SELECT` (neither `isTextInputTarget()` nor `isEditingTextTarget()` checks `SELECT`); can compose `isTextInputTarget(el) || el.tagName === 'SELECT'` if consolidated.
-- **DO NOT TOUCH (3 original sites that differ on purpose):** `usePipelineKeyboard.ts:86`, `GitDiffViewer.tsx:93`, `MediaViewer.tsx:561`.
+- **DO NOT TOUCH (5 sites that differ on purpose):**
+  - `src/renderer/hooks/cue/usePipelineKeyboard.ts:86`, `src/renderer/components/GitDiffViewer.tsx:94`, `src/renderer/components/FilePreview/MediaViewer.tsx:564` (3 original sites).
+  - `src/renderer/components/Crew/CrewModal.tsx:362`: Escape rung 2 blurs a specific focused filter `<input>` (matched by `boardFilterInputRef.current` or `aria-label` containing `'filter'`), not a generic text-entry guard.
+  - `src/renderer/hooks/usePluginKeybindings.ts:107`: `isEditableTarget` also excludes `SELECT` (native select typeahead), which neither `isTextInputTarget()` nor `isEditingTextTarget()` checks.
 
 ### 42. Per-character Text Width Estimates (3 inline copies, 3 different constants)
 
@@ -383,7 +381,7 @@ Numbered out of document order like #41: found while back-merging main into rc o
 ### 32. stripAnsi Duplication (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "stripAnsi definitions"
-- **RESOLVED 2026-12-10:** Removed the main-process `stripAnsi` wrapper and its test file (all 12 cases already covered in `src/__tests__/shared/stringUtils.test.ts`). Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`, and dropped the pass-through mock in `agents.test.ts`.
+- **RESOLVED 2026-12-10:** Removed the main-process `stripAnsi` wrapper. Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`. Kept `src/__tests__/main/utils/stripAnsi.test.ts`, which now tests `stripAnsiCodes` directly. The pass-through `stripAnsiCodes` mock in `src/__tests__/main/ipc/handlers/agents.test.ts` remains.
 - **KEEP:** `src/shared/stringUtils.ts` (`stripAnsiCodes`)
 - **Estimated savings:** ~30 lines (realized)
 
@@ -471,13 +469,13 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                                          |
-| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------------------- |
-| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                                     |
-| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified            |
-| P2        | 10     | 6        | ~1,000                | #16, #21, #22, #23, #24, #26 resolved; #41 (P2) partial (4 newer open); #42/#43 and hooks/UI remain |
-| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                                     |
-| **Total** | **27** | **17**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)             |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                               |
+| --------- | ------ | -------- | --------------------- | ---------------------------------------------------------------------------------------- |
+| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                          |
+| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified |
+| P2        | 9      | 7        | ~1,000                | #16, #21, #22, #23, #24, #26, #41 resolved; #42/#43 and hooks/UI remain                  |
+| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                          |
+| **Total** | **26** | **18**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)  |
 
 ---
 
@@ -489,7 +487,7 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 
 3. **Delete remaining formatter wrappers (P3 #30)** - #12 (`formatDuration`), #22 (`formatElapsedTime`), #23 (`formatTime`/`formatTimestamp`), #24 (`formatNumber`), #31 (`estimateTokens`), #32 (`stripAnsi`), and #33 (`formatFileSize`) are resolved. Remaining work is checking `src/shared/maestro-lib/stats/utils.ts` `generateId` (#30).
 
-4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager`, `SpecCommandsPanel.tsx` (#2284), `specCommandHandler.ts`, and `specCommandService.ts` (`b1aaacade9`) are done. Remaining work is the manager refresh wrappers, `prompts/speckit/` / `prompts/openspec/`, and the 2 `EditingCommand` definitions.
+4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager`, `SpecCommandsPanel.tsx` (#2284), `specCommandHandler.ts`, and `specCommandService.ts` (`b1aaacade9`) are done. Remaining work is the manager refresh wrappers and `prompts/speckit/` / `prompts/openspec/` (the 2 `EditingCommand` definitions are not duplicates, see #13).
 
 5. **Fix remaining type duplication (P1 #14)** - Top offenders (`AgentCapabilities`, `SessionInfo`, `AgentConfigsData`, `UsageStats`, `AgentConfig`) are consolidated or intentional; audit remaining interfaces from the 28-interface list.
 

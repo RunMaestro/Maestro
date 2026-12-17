@@ -64,6 +64,7 @@ We appreciate security researchers who help improve Maestro. Contributors who re
 
 **Security Contributors:**
 
+- [Qedix by Qohere](https://qedix.qohere.ai) ([@qedix](https://github.com/qedix)) - Web Login administration from web clients and update feed validation (December 2026)
 - [CopperKoi](https://github.com/CopperKoi) - web control server exposure and cross-origin access (October 2026), with thanks to their mentor [notwo1f](https://github.com/notwo1f), who guided the audit
 - [YoAm](https://github.com/YoAm) - web control server exposure and token file permissions (August 2026)
 
@@ -93,6 +94,7 @@ Maestro always runs a local web server so `maestro-cli` can control the app. Eve
 - Turning Live Mode on restarts the server on every interface so a phone on your LAN can connect. The LAN URL is plain HTTP, so anyone who can watch your network traffic while Live Mode is on can read the token.
 - Browser requests from a page the server did not serve are refused, so a web page that learns the URL cannot use it.
 - The Cloudflare tunnel feature publishes the same server on a public HTTPS URL.
+- Web Login (an Encore Feature) adds a sign-in on top of the token. A signed-in account has the same full control, so give accounts only to people you would trust at your keyboard. Only the desktop app or `maestro-cli` can manage accounts or switch Web Login on or off.
 
 Users should:
 

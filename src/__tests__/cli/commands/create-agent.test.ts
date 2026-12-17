@@ -1505,4 +1505,45 @@ describe('create-agent --control-mode', () => {
 		expect(sentPayload.harnessControlMode).toBe('native');
 		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
 	});
+
+	it.each([
+		['--cyber-access-program', { cyberAccessProgram: 'standard' }],
+		['--codex-transport', { codexTransport: 'app-server' }],
+		['--provider-path', { providerPath: '/custom/bin/codex' }],
+		['--focus', { focus: true }],
+		['--gateway-url', { gatewayUrl: 'http://127.0.0.1:8080' }],
+		['--model-source', { modelSource: 'maestro-server:qwen' }],
+		['peer flags', { peer: ['Reviewer:r'] }],
+	])('refuses %s when creating an agent on a --station', async (flag, extra) => {
+		await createAgent('Station Agent', {
+			cwd: '/srv/project',
+			type: 'codex',
+			station: 'paired:office-mac',
+			json: true,
+			...extra,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(lastJson().success).toBe(false);
+		expect(lastJson().error).toContain('--station');
+		expect(lastJson().error).toContain(flag);
+	});
+
+	it('sends a --station group as typed, without resolving it or seeding from it here', async () => {
+		await createAgent('Station Agent', {
+			cwd: '/srv/project',
+			type: 'codex',
+			station: 'paired:office-mac',
+			group: 'host-group-id',
+			json: true,
+		});
+
+		expect(resolveGroupId).not.toHaveBeenCalled();
+		expect(sentPayload).toMatchObject({
+			action: 'create-agent',
+			peer: 'paired:office-mac',
+			createInput: { groupId: 'host-group-id', cwd: '/srv/project' },
+		});
+	});
 });

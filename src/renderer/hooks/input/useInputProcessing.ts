@@ -48,6 +48,7 @@ import {
 } from '../../utils/studioThreads';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 import { captureException } from '../../utils/sentry';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -1761,7 +1762,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				};
 			});
 
-			if (cwdChanged || remoteCwdChanged) {
+			if ((cwdChanged || remoteCwdChanged) && !isPairedStationSession(activeSession)) {
 				(async () => {
 					const cwdToCheck = remoteCwdChanged && newRemoteCwd ? newRemoteCwd : newShellCwd;
 					const isGitRepo = await gitService.isRepo(cwdToCheck, getSessionSshId(activeSession));

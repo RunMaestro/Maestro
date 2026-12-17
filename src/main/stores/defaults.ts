@@ -137,6 +137,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	wakatimeDetailedTracking: false,
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
+	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
 	modalSizes: {},
 	// Delegation Graph: the layout and agent positions the user left, per scope.

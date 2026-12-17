@@ -1060,6 +1060,25 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'crew models profile-reset': ['maestro-cli crew models profile-reset <model-key>'],
 	'leaderboard-standing': ['maestro-cli leaderboard-standing --json'],
+	'achievement-card': ['maestro-cli achievement-card --output ~/Desktop/achievements.png'],
+	'federation paired': ['maestro-cli federation paired --json'],
+	'federation unpair': ['maestro-cli federation unpair <station-id>'],
+	'federation providers': ['maestro-cli federation providers <peer>'],
+	'federation models': ['maestro-cli federation models <peer> claude-code'],
+	'federation pair status': ['maestro-cli federation pair status --json'],
+	'federation pair start': ['maestro-cli federation pair start --lan'],
+	'federation pair stop': ['maestro-cli federation pair stop'],
+	'federation pair import': ['maestro-cli federation pair import <invitation>'],
+	'federation pair request': [
+		'maestro-cli federation pair request <candidate-key> --name "Office Mac"',
+	],
+	'federation pair submit': ['maestro-cli federation pair submit <pin>'],
+	'federation pair cancel': ['maestro-cli federation pair cancel'],
+	'live tunnel-config': [
+		'maestro-cli live tunnel-config --hostname maestro.example.com --token-file ./tunnel-token',
+		'maestro-cli live tunnel-config --clear',
+	],
+	'live stable-link': ['maestro-cli live stable-link on'],
 };
 
 /** The command's path without the program name: `models server start`. */

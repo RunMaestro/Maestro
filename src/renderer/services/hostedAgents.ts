@@ -22,6 +22,7 @@ import type {
 import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import { findLiftedAgent } from '../../shared/maestro-lib/agents/lift-pointer';
+import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import {
 	applyLiftSyncPull,
 	hostSettingsPull,
@@ -186,6 +187,7 @@ export function buildHostedAgentSession(
 ): Session {
 	const settings = useSettingsStore.getState();
 	const toolType = agent.toolType as ToolType;
+	const paired = isPairedStationRemoteId(peer.remoteId);
 	const skeleton: Session = {
 		...buildNewAgentRecord(
 			{
@@ -202,14 +204,15 @@ export function buildHostedAgentSession(
 		toolType,
 		// The host owns the checkout; nothing here probes it.
 		isGitRepo: false,
-		// The record a lift leaves behind: the pointer, and the SSH remote the host is reached over.
+		// The record a lift leaves behind: the pointer, and (for SSH peers) the SSH remote
+		// the host is reached over. Paired Zero-SSH stations do not attach an SSH config.
 		liftedTo: {
 			peer: peer.peerId,
 			agentId: agent.id,
 			at: Date.now(),
 			...(station ? { stationRemoteId: peer.remoteId } : { hostRemoteId: peer.remoteId }),
 		},
-		sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId },
+		...(!paired ? { sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId } } : {}),
 		claudeInteractive: newAgentClaudeInteractive(toolType),
 	};
 	// The host's shared settings (name, model, env, ...), so the settings sync starts in step.

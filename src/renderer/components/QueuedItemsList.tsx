@@ -125,7 +125,7 @@ interface QueuedItemsListProps {
 	// the images are read-only (navigable, no delete).
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
-	waitingNote?: string;
+	waitingNote?: React.ReactNode;
 	// Open the context translation review a held item waits on (`QueuedItem.translationHold`).
 	// The card's button is the toast-free way to it.
 	onReviewTranslation?: (item: QueuedItem) => void;

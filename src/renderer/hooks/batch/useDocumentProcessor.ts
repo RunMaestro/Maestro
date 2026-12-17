@@ -43,6 +43,11 @@ import { tierNeedsOfferedModels, type TierRouting } from '../../../shared/modelT
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 import { useSettingsStore } from '../../stores/settingsStore';
 import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
+import {
 	formatSteeringNotesBlock,
 	joinAutoRunPromptBlocks,
 	type AutoRunSteeringNote,
@@ -357,6 +362,9 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			filename: string,
 			sshRemoteId?: string
 		): Promise<DocumentReadResult> => {
+			if (isPairedStationRemoteId(sshRemoteId)) {
+				return { content: '', taskCount: 0, checkedCount: 0 };
+			}
 			const result = await window.maestro.autorun.readDoc(
 				folderPath,
 				filename + '.md',
@@ -406,6 +414,23 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			} = config;
 
 			const docFilePath = `${folderPath}/${filename}.md`;
+
+			if (isPairedStationSession(session) || isPairedStationRemoteId(sshRemoteId)) {
+				return {
+					success: false,
+					elapsedTimeMs: 0,
+					tasksCompletedThisRun: 0,
+					newRemainingTasks: previousRemainingTasks,
+					shortSummary: `[${filename}] Task failed`,
+					fullSynopsis: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+					documentChanged: false,
+					contentAfterTask: contentBeforeTask,
+					newCheckedCount: previousCheckedCount,
+					addedUncheckedTasks: 0,
+					totalTasksChange: 0,
+					errorMessage: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+				};
+			}
 
 			// Read document content (passes sshRemoteId for remote file operations)
 			const docReadResult = await window.maestro.autorun.readDoc(

@@ -22,11 +22,12 @@ import { ToggleSwitchTrack } from '../../ui/ToggleSwitch';
 import { FirstPartyEnableModal } from './FirstPartyEnableModal';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 import {
-	CATEGORY_FILTERS,
 	EXTENSION_SORT_STORAGE_KEY,
 	EXTENSION_SORT_VALUES,
 	SORT_OPTIONS,
 	builtinExtensionKey,
+	availableCategoryFilters,
+	countByCategoryFilter,
 	filterExtensions,
 	filterLabel,
 	sortExtensions,
@@ -79,9 +80,23 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 		'name'
 	);
 
+	// Empty categories get no pill. If the selected one empties (its last plugin
+	// was uninstalled), fall back to All rather than strand the user on a pill
+	// that is no longer drawn.
+	const filters = useMemo(() => availableCategoryFilters(extensions), [extensions]);
+	const activeCategory: CategoryFilter = filters.includes(category) ? category : 'all';
+	const filterCounts = useMemo(
+		() => countByCategoryFilter(extensions, { onlyInstalled, query }),
+		[extensions, onlyInstalled, query]
+	);
+
 	const visible = useMemo(
-		() => sortExtensions(filterExtensions(extensions, { category, onlyInstalled, query }), sort),
-		[extensions, category, onlyInstalled, query, sort]
+		() =>
+			sortExtensions(
+				filterExtensions(extensions, { category: activeCategory, onlyInstalled, query }),
+				sort
+			),
+		[extensions, activeCategory, onlyInstalled, query, sort]
 	);
 
 	// The selected tile, resolved against the live list so it stays fresh after
@@ -254,8 +269,8 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 				<>
 					{/* Filter bar */}
 					<div className="flex items-center gap-1.5 flex-wrap mb-3">
-						{CATEGORY_FILTERS.map((cat) => {
-							const active = category === cat;
+						{filters.map((cat) => {
+							const active = activeCategory === cat;
 							return (
 								<button
 									key={cat}
@@ -271,6 +286,12 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 									}}
 								>
 									{filterLabel(cat)}
+									<span
+										data-testid="extensions-filter-count"
+										className="ml-1.5 tabular-nums opacity-70"
+									>
+										{filterCounts[cat]}
+									</span>
 								</button>
 							);
 						})}

@@ -2,7 +2,8 @@
  * QuitWhenIdleIndicator.tsx
  *
  * Small pill shown while a "Quit when idle" is armed. Reassures the user the app
- * will quit once all operations finish, and gives them a Cancel button to back
+ * will quit once all operations finish (or, with "Resume Auto Runs" chosen,
+ * once everything but the Auto Runs finishes), and gives them a Cancel button to back
  * out. Renders in normal flow at the top of the input area, above the thinking
  * pill, so the two stack without overlap. Renders nothing when not armed.
  */
@@ -18,10 +19,19 @@ interface QuitWhenIdleIndicatorProps {
 export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JSX.Element | null {
 	const armed = useQuitWhenIdleStore((s) => s.armed);
 	const cancel = useQuitWhenIdleStore((s) => s.cancel);
+	const resumeAutoRuns = useQuitWhenIdleStore((s) => s.resumeAutoRuns);
 
 	if (!armed) {
 		return null;
 	}
+
+	// With "Resume Auto Runs" chosen, the quit waits only for the other work.
+	const label = resumeAutoRuns
+		? 'Quitting When Interactive Work Finishes'
+		: 'Quitting When All Operations Finish';
+	const hint = resumeAutoRuns
+		? `${label}. Auto Runs are saved and resume on the next launch.`
+		: `${label}, Auto Runs included.`;
 
 	return (
 		// Centered container with negative top margin to offset parent padding
@@ -44,9 +54,9 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 				<span
 					className="text-xs font-medium truncate min-w-0"
 					style={{ color: theme.colors.textMain }}
-					title="Quitting When All Operations Finish"
+					title={hint}
 				>
-					Quitting When All Operations Finish
+					{label}
 				</span>
 				<button
 					onClick={cancel}

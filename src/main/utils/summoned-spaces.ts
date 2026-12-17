@@ -4,25 +4,21 @@
  *
  * A floating window follows the user across ordinary desktops, but enters a
  * full-screen app's space only when it is summoned there (a hotkey, a widget
- * shown, a cadenza delivered). Once the user moves to another space it leaves
- * full-screen spaces again, so a window left open does not follow them into
- * every full-screen app.
+ * shown, a cadenza delivered). Full-screen visibility is on only for the show
+ * itself: macOS places the window in the active space as it orders in, and the
+ * window stays there after the flag drops. A window left open therefore never
+ * follows the user into a full-screen app they enter later.
  *
- * Every window shares one `NSWorkspaceActiveSpaceDidChangeNotification`
- * subscription, taken with the first window and dropped with the last.
+ * The flag must not stay on until the next active-space change: entering a
+ * full-screen app IS that change, and macOS carries a full-screen-auxiliary
+ * window into the new space before the notification arrives, so a late drop
+ * cannot pull it back out.
  *
  * Off macOS there are no full-screen spaces: the window is simply put on every
- * workspace, and nothing is subscribed.
+ * workspace.
  */
 
-import { systemPreferences, type BrowserWindow } from 'electron';
-import { isMacOS } from '../../shared/platformDetection';
-
-const ACTIVE_SPACE_CHANGED = 'NSWorkspaceActiveSpaceDidChangeNotification';
-
-/** Windows that leave full-screen spaces on the next active-space change. */
-const followers = new Set<BrowserWindow>();
-let subscription: number | null = null;
+import type { BrowserWindow } from 'electron';
 
 /**
  * Put the window on every ordinary desktop, and into full-screen spaces only
@@ -38,39 +34,29 @@ function joinSpaces(win: BrowserWindow, fullScreen: boolean): void {
 	});
 }
 
-function onActiveSpaceChanged(): void {
-	for (const win of followers) joinSpaces(win, false);
-}
-
-function stopFollowing(win: BrowserWindow): void {
-	followers.delete(win);
-	if (followers.size === 0 && subscription !== null) {
-		systemPreferences.unsubscribeWorkspaceNotification(subscription);
-		subscription = null;
-	}
-}
-
 export interface SummonedSpaces {
-	/** Let the window into the current space, full screen or not. Call it right before a show. */
-	summon(): void;
+	/**
+	 * Run `show` (a `show()` or `showInactive()` of the window) so the window
+	 * appears in the current space, full screen or not, and stays out of every
+	 * full-screen space the user enters afterwards.
+	 */
+	summon(show: () => void): void;
 }
 
 /**
- * Start a floating window on ordinary desktops only, and drop it out of
- * full-screen spaces whenever the active space changes. Call once, right after
- * the window is created; the window's `closed` event ends it.
+ * Start a floating window on ordinary desktops only. Call once, right after the
+ * window is created, and show it through `summon` from then on.
  */
 export function followSpacesWhenSummoned(win: BrowserWindow): SummonedSpaces {
 	joinSpaces(win, false);
-	if (isMacOS() && !followers.has(win)) {
-		followers.add(win);
-		if (subscription === null) {
-			subscription = systemPreferences.subscribeWorkspaceNotification(
-				ACTIVE_SPACE_CHANGED,
-				onActiveSpaceChanged
-			);
-		}
-		win.once('closed', () => stopFollowing(win));
-	}
-	return { summon: () => joinSpaces(win, true) };
+	return {
+		summon: (show) => {
+			joinSpaces(win, true);
+			try {
+				show();
+			} finally {
+				joinSpaces(win, false);
+			}
+		},
+	};
 }

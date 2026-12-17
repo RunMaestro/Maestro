@@ -24,11 +24,14 @@ import {
 	type FederationStationRequest,
 	type HostedAgentListing,
 	type HostedSettingsConflictSummary,
+	type PairedStationConfig,
 } from '../../shared/federationCommands';
 import type {
 	MirrorPeerSummary,
 	PeerMirrorConnection,
 } from '../../shared/maestro-lib/client/peer-mirror';
+import type { ProviderInfo } from '../../shared/maestro-lib/client/types';
+import type { DiscoveryPairingState } from '../../shared/lite-discovery';
 import { formatRelativeTime } from '../../shared/formatters';
 import type { AutoFederationSnapshot } from '../../shared/federationAuto';
 import { summarizeComeHomeReport } from '../../shared/federationComeHome';
@@ -48,10 +51,33 @@ export const FEDERATION_HEADLESS_MESSAGE =
 /** A reload dials SSH and re-reads the host's agent list, one peer after another. */
 export const FEDERATION_RECONNECT_TIMEOUT_MS = 120_000;
 
+/** Pairing discovery/PIN exchanges can cross Tailscale, LAN, or Cloudflare tunnels. */
+export const FEDERATION_PAIR_TIMEOUT_MS = 60_000;
+
+/** Remote provider and model discovery queries on a connected peer. */
+export const FEDERATION_REMOTE_QUERY_TIMEOUT_MS = 30_000;
+
 type FederationCommandExtra = Partial<
 	Pick<
 		FederationCommandRequest,
-		'peer' | 'remoteId' | 'agent' | 'field' | 'take' | 'value' | 'group' | 'background'
+		| 'peer'
+		| 'remoteId'
+		| 'agent'
+		| 'field'
+		| 'take'
+		| 'value'
+		| 'group'
+		| 'background'
+		| 'tailscale'
+		| 'lan'
+		| 'invitation'
+		| 'key'
+		| 'generation'
+		| 'name'
+		| 'silent'
+		| 'pin'
+		| 'provider'
+		| 'refresh'
 	>
 >;
 
@@ -432,4 +458,288 @@ export async function federationAdd(agent: string, options: FederationAddOptions
 	}
 	console.log(formatSuccess(`Added "${added.name}" (${added.ref}) to the Left Bar`));
 	console.log(`  Local agent id: ${added.id}`);
+}
+
+// ---------------------------------------------------------------------------
+// Paired (zero-SSH) Federation stations & pairing session
+// ---------------------------------------------------------------------------
+
+/** Format paired zero-SSH stations for human-readable output. */
+export function formatPairedStations(stations: readonly PairedStationConfig[]): string {
+	if (stations.length === 0) {
+		return 'No paired stations. Pair a remote Maestro with `maestro-cli federation pair start` or `maestro-cli federation pair import <invitation>`.';
+	}
+	const lines: string[] = [];
+	for (const station of stations) {
+		const status = station.enabled ? colorize('green', 'enabled') : colorize('yellow', 'disabled');
+		lines.push(
+			`${colorize('cyan', station.displayName)} (${station.stationId})  ${station.transport.kind}  ${station.transport.origin}  ${status}`
+		);
+	}
+	return lines.join('\n');
+}
+
+/** `maestro-cli federation paired` */
+export async function federationPaired(options: FederationOptions): Promise<void> {
+	const reply = await request('paired-list', options);
+	if (!reply.success) {
+		failCommand(reply.error || 'Could not list paired stations', options.json);
+	}
+	const pairedStations = reply.pairedStations ?? [];
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, pairedStations }, null, 2));
+		return;
+	}
+	console.log(formatPairedStations(pairedStations));
+}
+
+/** `maestro-cli federation unpair <station-id>` */
+export async function federationUnpair(
+	stationId: string,
+	options: FederationOptions
+): Promise<void> {
+	const reply = await request('paired-remove', options, { remoteId: stationId });
+	if (!reply.success) {
+		failCommand(reply.error || `Could not unpair station ${stationId}`, options.json);
+	}
+	const removed = Boolean(reply.removed);
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, stationId, removed }, null, 2));
+		return;
+	}
+	if (removed) {
+		console.log(formatSuccess(`Unpaired station ${stationId}`));
+	} else {
+		console.log(`Paired station not found: ${stationId}`);
+	}
+}
+
+/** Format a discovery + pairing state snapshot for human-readable output. */
+export function formatPairState(state: DiscoveryPairingState): string {
+	const lines: string[] = [];
+	const disc = state.discovery;
+	const runningLabel = disc.running ? colorize('green', 'running') : colorize('yellow', 'stopped');
+	lines.push(`Discovery: ${runningLabel} (generation ${disc.generation})`);
+
+	const sourceEntries = Object.entries(disc.sources);
+	if (sourceEntries.length > 0) {
+		lines.push('Sources:');
+		for (const [source, sourceState] of sourceEntries) {
+			if (!sourceState) continue;
+			lines.push(
+				`  ${source}: ${sourceState.status}${sourceState.message ? ` - ${sourceState.message}` : ''}`
+			);
+		}
+	}
+
+	if (disc.candidates.length > 0) {
+		lines.push('Candidates:');
+		for (const candidate of disc.candidates) {
+			const avail =
+				candidate.availability === 'ready'
+					? colorize('green', candidate.availability)
+					: colorize('yellow', candidate.availability);
+			lines.push(
+				`  ${colorize('cyan', candidate.name)}  key=${candidate.key}  ${candidate.source}  ${avail}  ${candidate.endpoint}`
+			);
+		}
+	}
+
+	if (disc.errors.length > 0) {
+		lines.push('Discovery errors:');
+		for (const err of disc.errors) lines.push(`  ${colorize('red', err)}`);
+	}
+
+	const pairing = state.pairing;
+	const phaseColor =
+		pairing.phase === 'connected'
+			? colorize('green', pairing.phase)
+			: pairing.phase === 'cancelled' || pairing.phase === 'error'
+				? colorize('red', pairing.phase)
+				: colorize('cyan', pairing.phase);
+	const details: string[] = [];
+	if (pairing.instanceId) details.push(`instance=${pairing.instanceId}`);
+	if (pairing.hostKey) details.push(`hostKey=${pairing.hostKey}`);
+	lines.push(`Pairing: ${phaseColor}${details.length > 0 ? ` (${details.join(', ')})` : ''}`);
+	if (pairing.error) {
+		lines.push(`  ${colorize('red', pairing.error)}`);
+	}
+	return lines.join('\n');
+}
+
+function printPairStateReply(
+	reply: FederationCommandResult,
+	options: FederationOptions,
+	fallbackError: string
+): void {
+	if (!reply.success || !reply.pairState) {
+		failCommand(reply.error || fallbackError, options.json);
+	}
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, pairState: reply.pairState }, null, 2));
+		return;
+	}
+	console.log(formatPairState(reply.pairState));
+}
+
+/** `maestro-cli federation pair status` */
+export async function federationPairStatus(options: FederationOptions): Promise<void> {
+	const reply = await request('pair-status', options);
+	printPairStateReply(reply, options, 'Could not read Federation pairing status');
+}
+
+export interface FederationPairStartOptions extends FederationOptions {
+	tailscale?: boolean;
+	lan?: boolean;
+}
+
+/** `maestro-cli federation pair start` */
+export async function federationPairStart(options: FederationPairStartOptions): Promise<void> {
+	const reply = await request(
+		'pair-start',
+		options,
+		{
+			...(options.tailscale !== undefined ? { tailscale: options.tailscale } : {}),
+			...(options.lan !== undefined ? { lan: options.lan } : {}),
+		},
+		FEDERATION_PAIR_TIMEOUT_MS
+	);
+	printPairStateReply(reply, options, 'Could not start Federation pairing discovery');
+}
+
+/** `maestro-cli federation pair stop` */
+export async function federationPairStop(options: FederationOptions): Promise<void> {
+	const reply = await request('pair-stop', options);
+	printPairStateReply(reply, options, 'Could not stop Federation pairing discovery');
+}
+
+/** `maestro-cli federation pair import <invitation>` */
+export async function federationPairImport(
+	invitation: string,
+	options: FederationOptions
+): Promise<void> {
+	const reply = await request('pair-import', options, { invitation }, FEDERATION_PAIR_TIMEOUT_MS);
+	printPairStateReply(reply, options, 'Could not import host invitation');
+}
+
+export interface FederationPairRequestOptions extends FederationOptions {
+	generation?: number | string;
+	name?: string;
+	silent?: boolean;
+}
+
+/** `maestro-cli federation pair request <key> --generation <n> --name <name>` */
+export async function federationPairRequest(
+	key: string,
+	options: FederationPairRequestOptions
+): Promise<void> {
+	const rawGen = options.generation;
+	const generation =
+		typeof rawGen === 'number'
+			? rawGen
+			: typeof rawGen === 'string' && /^\d+$/.test(rawGen.trim())
+				? Number(rawGen.trim())
+				: NaN;
+	if (!Number.isInteger(generation) || generation < 0) {
+		failCommand('--generation must be a non-negative integer', options.json);
+	}
+	const name = typeof options.name === 'string' ? options.name.trim() : '';
+	if (!name) {
+		failCommand('--name is required', options.json);
+	}
+	const reply = await request(
+		'pair-request',
+		options,
+		{
+			key,
+			generation,
+			name,
+			...(options.silent ? { silent: true } : {}),
+		},
+		FEDERATION_PAIR_TIMEOUT_MS
+	);
+	printPairStateReply(reply, options, `Could not request pairing for ${key}`);
+}
+
+/** `maestro-cli federation pair submit <pin>` */
+export async function federationPairSubmit(pin: string, options: FederationOptions): Promise<void> {
+	const reply = await request('pair-submit', options, { pin }, FEDERATION_PAIR_TIMEOUT_MS);
+	printPairStateReply(reply, options, 'Could not submit pairing PIN');
+}
+
+/** `maestro-cli federation pair cancel` */
+export async function federationPairCancel(options: FederationOptions): Promise<void> {
+	const reply = await request('pair-cancel', options);
+	printPairStateReply(reply, options, 'Could not cancel pairing');
+}
+
+// ---------------------------------------------------------------------------
+// Remote peer providers & models
+// ---------------------------------------------------------------------------
+
+/** Format providers reported by a remote Federation peer. */
+export function formatFederationProviders(providers: readonly ProviderInfo[]): string {
+	if (providers.length === 0) {
+		return 'No providers reported.';
+	}
+	const lines: string[] = [];
+	for (const provider of providers) {
+		const status = provider.available
+			? colorize('green', 'available')
+			: colorize('red', 'unavailable');
+		const version = provider.version ? `  v${provider.version}` : '';
+		const reason =
+			!provider.available && provider.unavailableReason ? `  - ${provider.unavailableReason}` : '';
+		lines.push(`${colorize('cyan', provider.id)} (${provider.name})  ${status}${version}${reason}`);
+	}
+	return lines.join('\n');
+}
+
+/** `maestro-cli federation providers <peer>` */
+export async function federationProviders(peer: string, options: FederationOptions): Promise<void> {
+	const reply = await request('providers', options, { peer }, FEDERATION_REMOTE_QUERY_TIMEOUT_MS);
+	if (!reply.success) {
+		failCommand(reply.error || `Could not list providers on ${peer}`, options.json);
+	}
+	const providers = reply.providers ?? [];
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, peer, providers }, null, 2));
+		return;
+	}
+	console.log(formatFederationProviders(providers));
+}
+
+export interface FederationModelsOptions extends FederationOptions {
+	refresh?: boolean;
+}
+
+/** `maestro-cli federation models <peer> <provider>` */
+export async function federationModels(
+	peer: string,
+	provider: string,
+	options: FederationModelsOptions
+): Promise<void> {
+	const reply = await request(
+		'models',
+		options,
+		{
+			peer,
+			provider,
+			...(options.refresh ? { refresh: true } : {}),
+		},
+		FEDERATION_REMOTE_QUERY_TIMEOUT_MS
+	);
+	if (!reply.success) {
+		failCommand(reply.error || `Could not list models for ${provider} on ${peer}`, options.json);
+	}
+	const models = reply.models ?? [];
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, peer, provider, models }, null, 2));
+		return;
+	}
+	if (models.length === 0) {
+		console.log(`No models reported for ${provider} on ${peer}.`);
+		return;
+	}
+	console.log(models.join('\n'));
 }

@@ -279,6 +279,7 @@ const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
+const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
@@ -2680,6 +2681,14 @@ registerSubcommands(
 registerSubcommands(
 	federation,
 	{
+		paired: [
+			'List paired zero-SSH Federation stations with transport and enabled status',
+			(options) => fedCmd.federationPaired(options),
+		],
+		'unpair <station-id>': [
+			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
+			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{
@@ -2700,6 +2709,17 @@ registerSubcommands(
 			'Force the desktop to reconnect to a peer and reload its agent list',
 			(peer: string, options) => fedCmd.federationReconnect(peer, options),
 		],
+		'providers <peer>': [
+			'List AI providers detected on a connected Federation peer or station',
+			(peer: string, options) => fedCmd.federationProviders(peer, options),
+		],
+		'models <peer> <provider>': [
+			'List available models for a provider on a connected Federation peer or station',
+			{
+				'--refresh': 'Bypass the remote provider model cache',
+			},
+			(peer: string, provider: string, options) => fedCmd.federationModels(peer, provider, options),
+		],
 		conflicts: [
 			"List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)",
 			(options) => fedCmd.federationConflicts(options),
@@ -2711,6 +2731,48 @@ registerSubcommands(
 				'--value <text>': 'A merged text to use instead (free-text fields only)',
 			},
 			(agent: string, field: string, options) => fedCmd.federationResolve(agent, field, options),
+		],
+	},
+	{ json: true }
+);
+
+registerGroup(
+	federation,
+	'pair',
+	'Discover and pair zero-SSH Federation stations',
+	{
+		status: [
+			'Show current zero-SSH discovery and pairing status',
+			(options) => fedCmd.federationPairStatus(options),
+		],
+		start: [
+			'Start discovering remote Maestro hosts for zero-SSH pairing',
+			{
+				'--no-tailscale': 'Disable Tailscale discovery',
+				'--lan': 'Enable LAN (mDNS) discovery',
+			},
+			(options) => fedCmd.federationPairStart(options),
+		],
+		stop: ['Stop zero-SSH discovery', (options) => fedCmd.federationPairStop(options)],
+		'import <invitation>': [
+			'Import a host invitation URL or string for zero-SSH pairing',
+			(invitation: string, options) => fedCmd.federationPairImport(invitation, options),
+		],
+		'request <key>': [
+			'Request pairing with a discovered candidate key',
+			{
+				'!--generation <n>': 'Discovery generation number from pair status',
+				'!--name <name>': 'Display name for the paired station',
+			},
+			(key: string, options) => fedCmd.federationPairRequest(key, options),
+		],
+		'submit <pin>': [
+			'Submit the pairing PIN displayed on the remote Maestro host',
+			(pin: string, options) => fedCmd.federationPairSubmit(pin, options),
+		],
+		cancel: [
+			'Cancel an in-progress zero-SSH pairing handshake',
+			(options) => fedCmd.federationPairCancel(options),
 		],
 	},
 	{ json: true }
@@ -2797,6 +2859,8 @@ registerSubcommands(
 				'--ssh-remote <id-or-name>': 'SSH remote (ID or name) for remote execution',
 				'--ssh-cwd <path>':
 					'Working directory on the SSH remote (the agent runs there; defaults to --cwd)',
+				'--station <peer-or-station-id>':
+					'Create the agent on a federated station or peer (peer name, peer ID, or paired station ID)',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)',
 				'--auto-run-folder <path>':
@@ -3231,6 +3295,22 @@ registerGroup(
 		'tunnel <state>': [
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
 			(state, options) => liveCmd.liveTunnel(state, options),
+		],
+		'tunnel-config': [
+			'Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same across restarts. No options shows it.',
+			{
+				'--hostname <host>': 'Public hostname routed to the tunnel (e.g. maestro.example.com)',
+				'--token <token>':
+					'Tunnel token from the Cloudflare dashboard (visible in `ps`; prefer --token-file)',
+				'--token-file <path>': 'Read the tunnel token from a file',
+				'--name <tunnel>': 'Name or UUID of a tunnel made with `cloudflared tunnel create`',
+				'--clear': 'Forget the named tunnel and go back to quick tunnels',
+			},
+			(options) => liveCmd.liveTunnelConfig(options),
+		],
+		'stable-link [action]': [
+			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
+			(action, options) => liveCmd.liveStableLink(action, options),
 		],
 	},
 	{ json: true }
@@ -6063,6 +6143,16 @@ registerSubcommands(program, {
 		undefined,
 		leaderboardCmd.leaderboardStanding,
 		{ json: 'Output the standing object as JSON' },
+	],
+	// Not gated: About Maestro's "Share Your Card", which this mirrors, is not.
+	'achievement-card': [
+		"Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows",
+		{
+			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
+			'--copy': 'Put the card on the clipboard',
+		},
+		achievementCard,
+		{ json: 'Output the result as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",

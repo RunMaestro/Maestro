@@ -6769,7 +6769,7 @@ describe('isAwaitingComeHome (a moved agent on its way home)', () => {
 // A queued item the migration would refuse must stay queued: taken, it was dropped (the
 // dispatcher had already marked its tab running), and its tab read busy for good.
 describe('isQueuedItemTargetBusy while a provider migration is in flight', () => {
-	const sessionWith = (state: 'deferred' | 'staging') =>
+	const sessionWith = (state: 'deferred' | 'staging' | 'committed') =>
 		createMockSession({
 			toolType: 'codex',
 			aiTabs: [
@@ -6799,5 +6799,10 @@ describe('isQueuedItemTargetBusy while a provider migration is in flight', () =>
 
 	it('holds every tab while the migration stages', () => {
 		expect(isQueuedItemTargetBusy(sessionWith('staging'), { tabId: 'plain' })).toBe(true);
+	});
+
+	it('releases the tabs once the migration settles', () => {
+		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'source' })).toBe(false);
+		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'plain' })).toBe(false);
 	});
 });

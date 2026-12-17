@@ -489,4 +489,11 @@ describe('stats-lifetime (About Maestro: Global Statistics)', () => {
 		expect(text).toContain('Not counted (their computer did not answer): Build box');
 		expect(text).not.toContain('Still scanning');
 	});
+
+	it('prints a total with a cost adjustment folded in, and no adjustment line', () => {
+		const text = formatLifetimeUsage({ ...data, totalCostUsd: 335_612.4 });
+		expect(text).toContain('API-equivalent cost: $335,612.40');
+		expect(text).not.toMatch(/adjustment/i);
+		expect(text).not.toContain('$50,000.00');
+	});
 });

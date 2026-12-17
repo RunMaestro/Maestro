@@ -15,6 +15,7 @@ import { shallow } from 'zustand/shallow';
 import { loadAllSettings, useSettingsStore, type SettingsStore } from '../../stores/settingsStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { applyHeadingTypographyVars, applyTypographyVars } from '../../utils/applyTypographyVars';
+import { isOtherClientViewSetting } from '../../utils/clientViewSettings';
 import { logger } from '../../utils/logger';
 
 const selectTypography = (s: SettingsStore) => ({
@@ -177,6 +178,8 @@ export function useReloadSettingsOnExternalChange(): void {
 			// it has loaded: a window that never showed voice has nothing to refresh.
 			const voiceUi = useVoiceUiStore.getState();
 			if (voiceUi.loaded) void voiceUi.refreshWakePhrases();
+			// The desktop's panel widths and modal sizes are not this browser's.
+			if (change && isOtherClientViewSetting(change.key)) return;
 			if (!useSettingsStore.getState().settingsLoaded) {
 				pendingChanges.push(change);
 				return;

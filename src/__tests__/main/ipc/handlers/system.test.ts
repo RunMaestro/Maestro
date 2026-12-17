@@ -119,6 +119,10 @@ describe('system IPC handlers', () => {
 		getStatus: ReturnType<typeof vi.fn>;
 		startRemoteControl: ReturnType<typeof vi.fn>;
 		stopRemoteControl: ReturnType<typeof vi.fn>;
+		getNamedTunnel: ReturnType<typeof vi.fn>;
+		setNamedTunnel: ReturnType<typeof vi.fn>;
+		getStableLink: ReturnType<typeof vi.fn>;
+		setStableLink: ReturnType<typeof vi.fn>;
 	};
 	let deps: SystemHandlerDependencies;
 
@@ -163,6 +167,10 @@ describe('system IPC handlers', () => {
 			getStatus: vi.fn(),
 			startRemoteControl: vi.fn(),
 			stopRemoteControl: vi.fn(),
+			getNamedTunnel: vi.fn(() => null),
+			setNamedTunnel: vi.fn(),
+			getStableLink: vi.fn(() => null),
+			setStableLink: vi.fn(),
 		};
 		vi.mocked(getLiveModeController).mockReturnValue(mockLiveMode as any);
 
@@ -202,6 +210,10 @@ describe('system IPC handlers', () => {
 				'tunnel:start',
 				'tunnel:stop',
 				'tunnel:getStatus',
+				'tunnel:getNamedTunnel',
+				'tunnel:setNamedTunnel',
+				'tunnel:getStableLink',
+				'tunnel:setStableLink',
 				// App handlers
 				'app:getDiagnostics',
 				// DevTools handlers
@@ -1242,6 +1254,75 @@ describe('system IPC handlers', () => {
 			const result = await handlers.get('tunnel:getStatus')!({} as any);
 
 			expect(result).toEqual({ isRunning: false, url: null, error: null });
+		});
+	});
+
+	describe('tunnel:getStableLink / tunnel:setStableLink', () => {
+		it('changes the link through the Live mode controller and relays its answer', async () => {
+			const answer = { success: true, stableLink: { slug: 'slug' } };
+			mockLiveMode.setStableLink.mockResolvedValue(answer);
+
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'rotate')).toBe(answer);
+			expect(mockLiveMode.setStableLink).toHaveBeenCalledWith('rotate');
+		});
+
+		it('reads null and refuses a change before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getStableLink')!({} as any)).toBeNull();
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'on')).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				stableLink: null,
+			});
+		});
+	});
+
+	describe('tunnel:getNamedTunnel / tunnel:setNamedTunnel', () => {
+		it('reports no named tunnel before one is saved', async () => {
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+			expect(mockLiveMode.getNamedTunnel).toHaveBeenCalledTimes(1);
+		});
+
+		it('reports no named tunnel before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+		});
+
+		it('saves through the Live mode controller and relays its answer', async () => {
+			const answer = {
+				success: true,
+				namedTunnel: {
+					hostname: 'maestro.example.com',
+					kind: 'name',
+					name: 'maestro',
+					service: null,
+				},
+				status: {},
+			};
+			mockLiveMode.setNamedTunnel.mockResolvedValue(answer);
+			const input = { hostname: 'maestro.example.com', tunnel: 'maestro' };
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, input);
+
+			expect(mockLiveMode.setNamedTunnel).toHaveBeenCalledWith(input);
+			expect(result).toBe(answer);
+		});
+
+		it('refuses to save before startup has registered the controller', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+
+			expect(result).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				namedTunnel: null,
+			});
 		});
 	});
 

@@ -234,7 +234,7 @@ const MODAL_LAYOUT_SPEC: SettingsSectionSpec = {
 			kind: 'action',
 			key: 'resetModalSizes',
 			title: 'Saved modal sizes',
-			description: 'Clear custom dialog dimensions.',
+			description: 'Clear custom dialog dimensions on this device.',
 			buttonLabel: 'Reset',
 			onClick: (s) => s.resetModalSizes(),
 			layout: 'inline',

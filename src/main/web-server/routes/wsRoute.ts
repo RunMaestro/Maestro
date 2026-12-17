@@ -122,7 +122,11 @@ export type WsAdmissionResult =
 	| 'admitted'
 	| 'unavailable'
 	| 'revoked'
-	| { status: 'admitted' | 'unavailable' | 'revoked'; user?: WebActingUser };
+	| {
+			status: 'admitted' | 'unavailable' | 'revoked';
+			user?: WebActingUser;
+			federationAuthorized?: boolean;
+	  };
 
 /**
  * Session data for WebSocket initial sync.
@@ -141,7 +145,7 @@ export interface WsRouteCallbacks {
 	 * URL from driving the server. Missing callback = refuse.
 	 */
 	isOriginAllowed: (origin: string | string[] | undefined, host: string | undefined) => boolean;
-	getSessions: (hostRoster?: boolean) => SessionData[];
+	getSessions: (hostRoster?: boolean | 'owned') => SessionData[];
 	getTheme: () => Theme | null;
 	getBionifyReadingMode: () => boolean;
 	getCustomCommands: () => CustomAICommand[];
@@ -213,13 +217,19 @@ export class WsRoute {
 		const checkAdmission = (
 			request: FastifyRequest,
 			socket: WebSocket
-		): { admitted: true; deviceUser?: WebActingUser } | { admitted: false } => {
+		):
+			| { admitted: true; deviceUser?: WebActingUser; federationAuthorized?: boolean }
+			| { admitted: false } => {
 			if (!admission) return { admitted: true };
 			const result = admission(request);
 			if (result === true || result === 'admitted') return { admitted: true };
 			if (typeof result === 'object' && result !== null) {
 				if (result.status === 'admitted') {
-					return { admitted: true, deviceUser: result.user };
+					return {
+						admitted: true,
+						deviceUser: result.user,
+						federationAuthorized: result.federationAuthorized,
+					};
 				}
 				if (result.status === 'unavailable') {
 					socket.close(WS_CLOSE_SERVICE_RESTART, 'Host transport temporarily refreshing');
@@ -285,9 +295,28 @@ export class WsRoute {
 
 			// Extract sessionId from query string if provided (for session-specific subscriptions)
 			const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
+			const wantsFederationPeer = url.searchParams.get('federationPeer') === '1';
+			if (
+				wantsFederationPeer &&
+				auth.cli !== true &&
+				initialAdmission.federationAuthorized !== true
+			) {
+				logger.warn(
+					`Refused unauthorized federationPeer WebSocket upgrade (${clientId})`,
+					LOG_CONTEXT
+				);
+				socket.close(4403, 'Federation access was not granted for this paired device');
+				return;
+			}
+			const federationPeer =
+				wantsFederationPeer &&
+				(auth.cli === true || initialAdmission.federationAuthorized === true);
 			const isBridgeClient = url.searchParams.get('bridgeChunks') === '1';
 			const sparseLifecycle =
-				isBridgeClient && !auth.cli && url.searchParams.get('sparseLifecycle') === '1';
+				isBridgeClient &&
+				!auth.cli &&
+				!federationPeer &&
+				url.searchParams.get('sparseLifecycle') === '1';
 			if (isBridgeClient) enableWebSocketChunks(socket);
 			const sessionId = url.searchParams.get('sessionId') || undefined;
 
@@ -301,8 +330,9 @@ export class WsRoute {
 			// one in its reconnect URL. The web-desktop bundle never sends either
 			// and reconnects as the dashboard client it connected as.
 			// A Federation client that reads queue changes says so here, on every connect (M28).
+			const isPeerOrCli = auth.cli === true || federationPeer;
 			const readsQueueChanges =
-				auth.cli === true && url.searchParams.get(QUEUE_CHANGES_QUERY_PARAM) === '1';
+				isPeerOrCli && url.searchParams.get(QUEUE_CHANGES_QUERY_PARAM) === '1';
 			const sinceParam = url.searchParams.get('since');
 			const epochParam = url.searchParams.get('epoch');
 			const replay =
@@ -312,7 +342,7 @@ export class WsRoute {
 									epochParam,
 									Number(sinceParam),
 									sessionId,
-									auth.cli === true,
+									isPeerOrCli,
 									readsQueueChanges,
 									true,
 									sparseLifecycle
@@ -321,7 +351,7 @@ export class WsRoute {
 									epochParam,
 									Number(sinceParam),
 									sessionId,
-									auth.cli === true,
+									isPeerOrCli,
 									readsQueueChanges
 								)) ?? null)
 					: null;
@@ -348,6 +378,7 @@ export class WsRoute {
 				id: clientId,
 				connectedAt: Date.now(),
 				cliAuthenticated: auth.cli,
+				...(federationPeer ? { federationPeer: true } : {}),
 				...(isBridgeClient ? { bridgeClient: true } : {}),
 				...(sparseLifecycle ? { sparseLifecycle: true } : {}),
 				...(readsQueueChanges ? { readsQueueChanges: true } : {}),
@@ -361,6 +392,10 @@ export class WsRoute {
 				isAuthorized: (context) => {
 					const adm = checkAdmission(request, socket);
 					if (!adm.admitted) {
+						return false;
+					}
+					if (federationPeer && auth.cli !== true && adm.federationAuthorized !== true) {
+						socket.close(4403, 'Federation access was not granted for this paired device');
 						return false;
 					}
 					// Paired-device routes resolve host admission and device identity in one pass.
@@ -484,6 +519,7 @@ export class WsRoute {
 					clientId,
 					message: 'Connected to Maestro Web Interface',
 					subscribedSessionId: sessionId,
+					...(federationPeer ? { federationPeer: true } : {}),
 					bridgeEpoch: this.callbacks.getBridgeEpoch?.(),
 					bridgeSeq: this.callbacks.getBridgeSeq?.(),
 					resumed: replay !== null,
@@ -502,7 +538,9 @@ export class WsRoute {
 			if (!isBridgeClient) {
 				// Send initial sessions list (all sessions, not just "live" ones) in the slim shape
 				if (this.callbacks.getSessions) {
-					const allSessions = this.callbacks.getSessions(auth.cli === true);
+					const allSessions = this.callbacks.getSessions(
+						federationPeer ? 'owned' : auth.cli === true
+					);
 					const sessionsWithLiveInfo = allSessions.map((s) =>
 						enrichSessionWithLiveInfo(
 							toSlimLegacySession(s),

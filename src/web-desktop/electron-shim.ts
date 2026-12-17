@@ -108,6 +108,21 @@ const READ_ONLY_CHANNELS = new Set([
 	'parquet:open',
 	'sqlite:open',
 	'ssh-remote:test',
+	'ssh-remote:getReachability',
+	'ssh-remote:checkReachability',
+	'federation:status',
+	'federation:peers',
+	'federation:snapshot',
+	'federation:transcript',
+	'federation:historyPage',
+	'federation:historyGraph',
+	'federation:historyOffset',
+	'federation:hostStatus',
+	'federation:autoStatus',
+	'federation:lastComeHomeReport',
+	'federation:stations',
+	'federation:listProviders',
+	'federation:listModels',
 	'cue:validateYaml',
 	'cue:loadPipelineLayout',
 	'codexVisualization:load',
@@ -201,6 +216,8 @@ const BACKGROUND_CHANNELS = new Set([
 	'ompWorkbench:preloadCommands',
 	'ompWorkbench:getSessionSyncState',
 	'fs:cancelReadFile',
+	// A quiet re-ask of a host's agent list (`requestHostReport()`), safe to repeat.
+	'federation:reconnect',
 ]);
 
 /**
@@ -433,6 +450,8 @@ const RECOVERY_READ_CHANNELS = new Set([
 	'settings:getAll',
 	'logger:getLogLevel',
 	'web:getAutoRunStates',
+	'federation:snapshot',
+	'federation:stations',
 ]);
 
 interface BridgeConfig {

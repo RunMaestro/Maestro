@@ -84,6 +84,8 @@ describe('loadDialogRules', () => {
 			'workspace-trust',
 			'add-dir-v2',
 			'account-switch',
+			'account-switch-copy',
+			'lsp-recommendation',
 			'pick-color',
 		]);
 		expect(stderr).not.toHaveBeenCalled();
