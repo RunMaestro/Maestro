@@ -14,6 +14,116 @@ import { planResourceProjections } from '../../../shared/maestro-lib/translation
 import { canonicalJson } from '../../../shared/canonicalJson';
 
 describe('project resource translation', () => {
+	it.each(['codex', 'claude-code'] as const)(
+		'preserves both authored entry points and binds their context when switching from %s',
+		async (provider) => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-instruction-conflict-'));
+			try {
+				const claude = path.join(root, 'CLAUDE.md');
+				const agents = path.join(root, 'AGENTS.md');
+				const guidance = 'Detailed project guidance.';
+				const entry = 'Read the relevant sections of `CLAUDE.md` before work.';
+				await fs.writeFile(claude, guidance);
+				await fs.writeFile(agents, entry);
+				const identity = {
+					provider,
+					version: '0.163.0',
+					accountRoot: path.join(root, 'account'),
+					projectRoot: root,
+				};
+				const resources = await collectTranslationResources(identity, {
+					projectKnowledge: true,
+					selectedUserResources: [],
+				});
+				expect(resources.artifacts.filter((a) => a.kind === 'instruction')).toHaveLength(2);
+				expect(resources.limitations.some((item) => item.code === 'instruction-conflict')).toBe(
+					false
+				);
+				const planned = await planResourceProjections(resources.artifacts, {
+					...identity,
+					provider: provider === 'codex' ? 'claude-code' : 'codex',
+				});
+				expect(planned.projections).toEqual([]);
+				expect(planned.limitations).toContainEqual(
+					expect.objectContaining({ code: 'instruction-semantics-unverified', severity: 'warning' })
+				);
+				const warning = planned.limitations.find(
+					(item) => item.code === 'instruction-semantics-unverified'
+				)!;
+				expect(warning.message).toContain(claude);
+				expect(warning.message).toContain(agents);
+				const prompt = translationKnowledgePrompt(
+					path.join(root, 'managed'),
+					resources.artifacts,
+					root
+				);
+				expect(prompt).toContain(`instruction: ${claude}`);
+				expect(prompt).toContain(`instruction: ${agents}`);
+				expect(prompt).not.toContain(path.join(root, 'managed', 'CLAUDE.md'));
+				expect(prompt).toContain('does not merge them or assign precedence');
+				expect(await fs.readFile(claude, 'utf8')).toBe(guidance);
+				expect(await fs.readFile(agents, 'utf8')).toBe(entry);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
+	it.each([false, true])(
+		'does not import recursively enumerated children of an archived skill link (external: %s)',
+		async (external) => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-skill-link-'));
+			const readdir = fs.readdir;
+			try {
+				const projectRoot = path.join(root, 'project');
+				const skills = path.join(projectRoot, '.claude/skills');
+				const target = path.join(external ? root : projectRoot, 'installed-skill');
+				await fs.mkdir(skills, { recursive: true });
+				await fs.mkdir(target);
+				await fs.writeFile(path.join(target, 'SKILL.md'), 'Unselected linked skill body');
+				const link = path.join(skills, 'linked');
+				await fs.symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+				// Model hosts that enumerate symlink descendants, independent of the CI OS.
+				vi.spyOn(fs, 'readdir').mockImplementation(((file, options) =>
+					file === skills
+						? Promise.resolve(['linked/SKILL.md', 'linked'])
+						: readdir(file, options)) as typeof fs.readdir);
+				const identity = {
+					provider: 'codex' as const,
+					version: '0.163.0',
+					accountRoot: path.join(root, 'account'),
+					projectRoot,
+				};
+				const resources = await collectTranslationResources(identity, {
+					projectKnowledge: true,
+					selectedUserResources: [],
+				});
+				expect(resources.artifacts).toHaveLength(1);
+				expect(resources.artifacts[0]).toMatchObject({
+					relativePath: '.claude/skills/linked',
+					metadata: { directoryLink: true },
+				});
+				expect(JSON.stringify(resources)).not.toContain('Unselected linked skill body');
+				expect(resources.limitations).toContainEqual(
+					expect.objectContaining({
+						code: external ? 'linked-resource-target' : 'linked-resource-directory',
+						severity: 'warning',
+					})
+				);
+				await expect(
+					planResourceProjections(resources.artifacts, {
+						...identity,
+						provider: 'claude-code',
+					})
+				).resolves.toMatchObject({ projections: [] });
+				expect(await fs.readlink(link)).toBe(
+					process.platform === 'win32' ? await fs.realpath(target) : target
+				);
+			} finally {
+				vi.restoreAllMocks();
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it.each([false, true])(
 		'reads resources through a project-root alias (managed: %s)',
 		async (managed) => {
