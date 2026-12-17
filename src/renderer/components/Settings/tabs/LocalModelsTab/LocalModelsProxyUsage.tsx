@@ -82,6 +82,9 @@ export function describeProxyListener(report: TokenProxyReport): string {
 	const address = `${TOKEN_PROXY_HOST}:${status.port}`;
 	if (status.running) {
 		const count = status.agentIds.length;
+		if (count === 0) {
+			return `Listening on ${address} until Maestro quits, for turns that already started. No agent uses it now.`;
+		}
 		return `Listening on ${address} for ${count} ${count === 1 ? 'agent' : 'agents'}.`;
 	}
 	if (status.lastError) return `Could not start on ${address}: ${status.lastError}.`;

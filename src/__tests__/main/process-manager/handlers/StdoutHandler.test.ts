@@ -1196,6 +1196,20 @@ describe('StdoutHandler', () => {
 			expect(proc.resultEmitted).toBe(true);
 		});
 
+		it('marks a reconnect notice as a retry notice, not as model output', () => {
+			const { handler, emitter, sessionId, proc } = createCodexContext();
+			const thinkingSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('thinking-chunk', thinkingSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, { type: 'error', message: 'Reconnecting... 2/5' });
+
+			expect(thinkingSpy.mock.calls).toEqual([[sessionId, 'Reconnecting... 2/5', false, true]]);
+			expect(proc.streamedText).toBe('');
+			expect(errorSpy).not.toHaveBeenCalled();
+		});
+
 		it('does not turn a warning-only completed turn into an assistant answer', () => {
 			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();

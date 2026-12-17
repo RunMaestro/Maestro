@@ -58,6 +58,7 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 
 const mockQueueLeaderboardDelta = vi.fn(() => Promise.resolve());
 const mockNoteAutoRunCreditSettled = vi.fn(() => Promise.resolve());
+const mockFlushLeaderboardOutbox = vi.fn(() => Promise.resolve({ sent: 0, pending: 0 }));
 
 const mockSaveAutoRunsForRestart = vi.fn(() => Promise.resolve(0));
 
@@ -68,6 +69,7 @@ vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal
 
 vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	queueLeaderboardDelta: (args: unknown) => mockQueueLeaderboardDelta(args as never),
+	flushLeaderboardOutbox: () => mockFlushLeaderboardOutbox(),
 	noteAutoRunCreditSettled: (ms: unknown) => mockNoteAutoRunCreditSettled(ms as never),
 	// The real payload builder: the submit tests assert on what it produces.
 	leaderboardProfileFields: (
@@ -2079,6 +2081,8 @@ describe('useBatchHandlers', () => {
 				deltaMs: 60000,
 				deltaRuns: 1,
 				source: 'auto-run',
+				// Never sent, so it may be merged with other unsent time.
+				posted: false,
 			});
 		});
 
@@ -2115,10 +2119,15 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
+			// Queued under the id the failed request carried: the server may hold it already.
+			const { deltaId } = vi.mocked(window.maestro.leaderboard.submit).mock.calls[0][0];
+			expect(deltaId).toEqual(expect.any(String));
 			expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
 				deltaMs: 60000,
 				deltaRuns: 1,
 				source: 'auto-run',
+				deltaId,
+				posted: true,
 			});
 		});
 
@@ -2127,10 +2136,15 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
+			// Queued under the id the failed request carried: the server may hold it already.
+			const { deltaId } = vi.mocked(window.maestro.leaderboard.submit).mock.calls[0][0];
+			expect(deltaId).toEqual(expect.any(String));
 			expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
 				deltaMs: 60000,
 				deltaRuns: 1,
 				source: 'auto-run',
+				deltaId,
+				posted: true,
 			});
 		});
 
@@ -2142,6 +2156,8 @@ describe('useBatchHandlers', () => {
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
 			expect(mockQueueLeaderboardDelta).not.toHaveBeenCalled();
+			// A server that answers again sends what earlier failures queued.
+			expect(mockFlushLeaderboardOutbox).toHaveBeenCalledTimes(1);
 		});
 
 		it('retires the uncommitted counter on every completion path', async () => {
@@ -2207,11 +2223,9 @@ describe('useBatchHandlers', () => {
 
 					await completeRun({ leaderboardRegistration: registration }, resumed);
 
-					expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
-						deltaMs: NEW_MS,
-						deltaRuns: 1,
-						source: 'auto-run',
-					});
+					expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith(
+						expect.objectContaining({ deltaMs: NEW_MS, deltaRuns: 1, source: 'auto-run' })
+					);
 				}
 			);
 

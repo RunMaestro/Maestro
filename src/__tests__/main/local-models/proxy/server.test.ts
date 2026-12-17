@@ -910,6 +910,45 @@ describe('token proxy server', () => {
 			expect(whole).toBe('first second');
 			expect(proxy.port()).toBeNull();
 		});
+
+		it('still knows its own Host on a kept connection after a graceful close', async () => {
+			let started: () => void = () => {};
+			const firstArrived = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			let finish: () => void = () => {};
+			const mayFinish = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			const upstream = await startUpstream(async (_req, res) => {
+				started();
+				await mayFinish;
+				res.end('ok');
+			});
+			const { proxy, port } = await startProxy({ anthropic: upstream.origin });
+			const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+			cleanups.push(async () => agent.destroy());
+			const send = () =>
+				new Promise<{ status?: number; reused: boolean }>((resolve, reject) => {
+					const req = http.request(
+						{ host: '127.0.0.1', port, method: 'POST', path: '/anthropic/v1/messages', agent },
+						(res) => {
+							res.resume();
+							res.on('end', () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+						}
+					);
+					req.on('error', reject);
+					req.end('{}');
+				});
+
+			const first = send();
+			await firstArrived;
+			void proxy.close();
+			finish();
+
+			expect((await first).status).toBe(200);
+			expect(await send()).toEqual({ status: 200, reused: true });
+		});
 	});
 });
 
@@ -2367,7 +2406,7 @@ describe('Host header check (DNS rebinding defense)', () => {
 		});
 	}
 
-	it('rejects foreign or wrong-port Host headers with 403 and accepts loopback on the bound port', async () => {
+	it('rejects foreign or wrong-port Host headers with 421 and accepts loopback on the bound port', async () => {
 		const upstream = await startUpstream((_req, res) => {
 			res.writeHead(200, { 'content-type': 'application/json' });
 			res.end('{"ok":true}');
@@ -2381,14 +2420,15 @@ describe('Host header check (DNS rebinding defense)', () => {
 		const port = await proxy.listen(0);
 
 		const foreign = await sendWithHost(port, `evil.example:${port}`);
-		expect(foreign.status).toBe(403);
+		// Not 403, which Claude Code reports as a failed sign-in.
+		expect(foreign.status).toBe(421);
 		expect(JSON.parse(foreign.body)).toMatchObject({
 			type: 'error',
 			error: { code: 'forbidden-host' },
 		});
 
 		const wrongPort = await sendWithHost(port, `127.0.0.1:${port + 1}`);
-		expect(wrongPort.status).toBe(403);
+		expect(wrongPort.status).toBe(421);
 
 		expect(upstream.seen).toHaveLength(0);
 

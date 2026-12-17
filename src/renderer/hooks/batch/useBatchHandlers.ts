@@ -49,6 +49,7 @@ import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecu
 import { captureException } from '../../utils/sentry';
 import {
 	queueLeaderboardDelta,
+	flushLeaderboardOutbox,
 	noteAutoRunCreditSettled,
 	leaderboardProfileFields,
 } from '../../services/leaderboard';
@@ -353,8 +354,11 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 							deltaMs: leaderboardDeltaMs,
 							deltaRuns: 1,
 							source: 'auto-run',
+							posted: false,
 						});
 					} else {
+						// One id for this delta across every resend: the server counts it once.
+						const deltaId = generateId();
 						window.maestro.leaderboard
 							.submit({
 								...leaderboardProfileFields(lbReg),
@@ -370,6 +374,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								authToken: lbReg.authToken,
 								deltaMs: leaderboardDeltaMs,
 								deltaRuns: 1,
+								deltaId,
 								clientTotalTimeMs: updatedCumulativeTimeMs,
 								source: 'auto-run',
 							})
@@ -387,9 +392,13 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 										deltaMs: leaderboardDeltaMs,
 										deltaRuns: 1,
 										source: 'auto-run',
+										deltaId,
+										posted: true,
 									});
 								}
 								if (result.success) {
+									// The server is answering again: send what an earlier failure left behind.
+									void flushLeaderboardOutbox();
 									// Update last submission timestamp
 									setLbReg({
 										...lbReg,
@@ -450,6 +459,8 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 									deltaMs: leaderboardDeltaMs,
 									deltaRuns: 1,
 									source: 'auto-run',
+									deltaId,
+									posted: true,
 								});
 								captureException(error, {
 									extra: { operation: 'leaderboard-submit', badgeLevel: updatedBadgeLevel },

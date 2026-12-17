@@ -1056,6 +1056,59 @@ describe('switchAgentProvider', () => {
 		]);
 	});
 
+	// 2026-12-17: agents moved from Claude to Codex kept the proxy's `/anthropic` route, so every
+	// Codex request got a 404.
+	it('clears and reports routing that only fits the old provider', () => {
+		const agent = {
+			...makeAgent('claude-code'),
+			gatewayUrl: 'http://127.0.0.1:61787/anthropic',
+			tokenProxyMode: 'compress' as const,
+			tokenProxyRetrieval: true,
+			backgroundRequests: {
+				target: { type: 'source' as const, endpointId: 'local', model: 'small' },
+			},
+			tierTargets: { high: { type: 'provider' as const, model: 'opus' } },
+		};
+
+		const { agent: onCodex, unparked } = switchAgentProvider(agent, 'codex');
+
+		expect(onCodex.gatewayUrl).toBeUndefined();
+		expect(onCodex.tokenProxyMode).toBeUndefined();
+		expect(onCodex.tokenProxyRetrieval).toBeUndefined();
+		expect(onCodex.backgroundRequests).toBeUndefined();
+		expect(onCodex.tierTargets).toBeUndefined();
+		expect(unparked.map((item) => [item.kind, item.provider])).toEqual([
+			['token-proxy', 'claude-code'],
+			['tier-targets', 'claude-code'],
+		]);
+
+		// Not parked either: the proxy may be off by the time the agent comes back.
+		expect(switchAgentProvider(onCodex, 'claude-code').agent.gatewayUrl).toBeUndefined();
+	});
+
+	it("reports the user's own gateway without repeating its URL", () => {
+		const agent = { ...makeAgent('claude-code'), gatewayUrl: 'http://gateway.invalid/key-1' };
+
+		const { agent: onCodex, unparked } = switchAgentProvider(agent, 'codex');
+
+		expect(onCodex.gatewayUrl).toBeUndefined();
+		expect(unparked.map((item) => item.kind)).toEqual(['gateway']);
+		expect(unparked[0].message).not.toContain('gateway.invalid');
+	});
+
+	it('keeps a model source only when the new provider can run on it', () => {
+		const runOn = { type: 'source' as const, endpointId: 'local', model: 'qwen' };
+		const agent = { ...makeAgent('claude-code'), runOn };
+
+		const onCodex = switchAgentProvider(agent, 'codex');
+		expect(onCodex.agent.runOn).toBe(runOn);
+		expect(onCodex.unparked).toEqual([]);
+
+		const onGrok = switchAgentProvider(agent, 'grok');
+		expect(onGrok.agent.runOn).toBeUndefined();
+		expect(onGrok.unparked.map((item) => item.kind)).toEqual(['model-source']);
+	});
+
 	it('returns the same agent and nothing to report when the provider did not change', () => {
 		const agent = claudeAgent();
 

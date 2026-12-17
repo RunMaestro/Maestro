@@ -239,6 +239,42 @@ describe('syncTokenProxy', () => {
 		expect(await getTokenProxyStatus()).toMatchObject({ running: false, agentIds: [] });
 	});
 
+	it('keeps listening for a turn that was given its address, after every gateway is cleared', async () => {
+		configure();
+		const port = await ensureTokenProxyPort();
+		const gatewayUrl = `http://127.0.0.1:${port}/anthropic`;
+
+		agents = [{ id: 'a1', gatewayUrl }];
+		await ensureTokenProxyForGateway(gatewayUrl);
+		agents = [{ id: 'a1' }];
+		await syncTokenProxy();
+
+		// A turn opens new connections as it goes, so a new one must be accepted.
+		expect(await isListening(port)).toBe(true);
+		expect(await getTokenProxyStatus()).toMatchObject({ running: true, agentIds: [] });
+	});
+
+	it('keeps listening once a request arrived, the only sign of a CLI launch', async () => {
+		const { port, options } = await startWithCapturedOptions();
+		const pointing = [{ id: 'a1', gatewayUrl: `http://127.0.0.1:${port}/anthropic` }];
+		// Started again by the stored agents alone: no launch here holds the address.
+		const restartFromAgents = async () => {
+			await stopTokenProxy();
+			agents = pointing;
+			await syncTokenProxy();
+			agents = [];
+		};
+
+		await restartFromAgents();
+		await syncTokenProxy();
+		expect((await getTokenProxyStatus()).running).toBe(false);
+
+		await restartFromAgents();
+		options.modeFor?.(null);
+		await syncTokenProxy();
+		expect((await getTokenProxyStatus()).running).toBe(true);
+	});
+
 	it('stays down for gateways that are not the proxy', async () => {
 		configure();
 		const port = await ensureTokenProxyPort();

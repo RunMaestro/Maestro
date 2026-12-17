@@ -205,7 +205,7 @@ export type TokenProxyRequestOutcome =
 	| 'upstream-failed'
 	/** The request named no route; nothing was forwarded. */
 	| 'unknown-route'
-	/** The request carried a Host header other than this proxy's loopback address; answered 403. */
+	/** The request carried a Host header other than this proxy's loopback address; answered 421. */
 	| 'host-rejected'
 	/**
 	 * The client asked to switch protocols (a WebSocket). The proxy carries HTTP
@@ -499,6 +499,11 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 	const httpAgent = new http.Agent({ keepAlive: true });
 	const httpsAgent = new https.Agent({ keepAlive: true });
 
+	// The port this server bound, kept after a close. `server.address()` is null
+	// from the moment a graceful close starts, while a kept connection can still
+	// carry its client's next request, whose Host header is as right as before.
+	let boundPort: number | null = null;
+
 	const server = http.createServer((req, res) => handleRequest(req, res));
 	// Both agents die with the server: only after the last connection ended, so
 	// a graceful close does not cut the upstream half of a request in flight.
@@ -598,12 +603,12 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 			res.end(body);
 		};
 
-		const boundAddress = server.address();
-		const boundPort = boundAddress && typeof boundAddress === 'object' ? boundAddress.port : null;
+		// 421 Misdirected Request, never 403: Claude Code reports any 403 as a
+		// failed sign-in, and Maestro then asks for a login that fixes nothing.
 		if (!isAllowedProxyHost(req.headers.host, boundPort)) {
 			req.resume();
 			answerAsProxy(
-				403,
+				421,
 				'forbidden-host',
 				'host-rejected',
 				`${TOKEN_PROXY_NAME} rejected a request with an unexpected Host header.`
@@ -963,7 +968,8 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 				server.once('error', onError);
 				server.listen(port, TOKEN_PROXY_HOST, () => {
 					server.off('error', onError);
-					resolve((server.address() as AddressInfo).port);
+					boundPort = (server.address() as AddressInfo).port;
+					resolve(boundPort);
 				});
 			});
 		},

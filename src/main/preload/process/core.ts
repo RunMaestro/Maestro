@@ -488,9 +488,17 @@ export function createProcessCoreApi() {
 		 * Subscribe to thinking/streaming content chunks from AI agents
 		 * Emitted when agents produce partial text events (isPartial: true)
 		 * Renderer decides whether to display based on tab's showThinking setting
+		 * `answer`: the chunk is also answer text. `retryNotice`: the provider CLI
+		 * says it is reconnecting, which is not model output.
 		 */
-		onThinkingChunk: (callback: (sessionId: string, content: string) => void): (() => void) =>
-			subscribeIpc('process:thinking-chunk', callback),
+		onThinkingChunk: (
+			callback: (
+				sessionId: string,
+				content: string,
+				answer?: boolean,
+				retryNotice?: boolean
+			) => void
+		): (() => void) => subscribeIpc('process:thinking-chunk', callback),
 
 		/**
 		 * Subscribe to tool execution events

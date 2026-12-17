@@ -130,7 +130,10 @@ Your leaderboard avatar is sourced from GitHub. Link your GitHub profile in the 
 Auto Run time is credited on your machine first and sent to the leaderboard as
 it is earned. When a submission cannot go through (you are offline, the server
 is unreachable, or you quit mid-run before the time was sent), Maestro keeps the
-unsent time in a queue and ships it on the next launch instead of dropping it.
+unsent time in a queue and ships it as soon as a later submission goes through,
+or on the next launch, instead of dropping it. Each piece of time keeps the same
+id every time it is sent, so the leaderboard counts it once even when the server
+took it before it reported a failure.
 
 Occasionally time still goes missing - usually from a crash or a machine that
 was offline for a long stretch. The leaderboard adds up the time it receives, so

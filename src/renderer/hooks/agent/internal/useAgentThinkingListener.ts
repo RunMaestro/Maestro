@@ -225,7 +225,7 @@ export function useAgentThinkingListener(): void {
 		thinkingDrainHandlers.add(drainForScope);
 
 		const unsubscribe = window.maestro.process.onThinkingChunk?.(
-			(sessionId: string, content: string) => {
+			(sessionId: string, content: string, _answer?: boolean, retryNotice?: boolean) => {
 				// Window scoping: ignore agents this window doesn't own (broadcast events).
 				if (!ownedGate.current?.(sessionId)) return;
 				const aiTabMatch = sessionId.match(REGEX_AI_TAB);
@@ -236,8 +236,9 @@ export function useAgentThinkingListener(): void {
 				const bufferKey = `${actualSessionId}:${tabId}`;
 
 				// Model output proves an auto-retry resend got through; resolve the
-				// outage before the thinking-mode filter below can drop the chunk.
-				noteRetryProgress(actualSessionId, tabId);
+				// outage before the thinking-mode filter below can drop the chunk. A
+				// "Reconnecting..." notice from the provider CLI proves the opposite.
+				if (!retryNotice) noteRetryProgress(actualSessionId, tabId);
 				// It also proves the turn is running, whoever started it.
 				noteLiveTabOutput(actualSessionId, tabId);
 

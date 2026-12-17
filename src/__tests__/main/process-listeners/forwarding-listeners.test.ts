@@ -41,6 +41,16 @@ describe('thinking-chunk forwarding', () => {
 			['process:thinking-chunk', 's1', ' Hmm.'],
 		]);
 	});
+
+	it('flags a retry notice and never joins it to the thought that follows', () => {
+		processManager.emit('thinking-chunk', 's1', 'Reconnecting... 2/5', false, true);
+		processManager.emit('thinking-chunk', 's1', 'Let me look.');
+		vi.advanceTimersByTime(100);
+		expect(chunks()).toEqual([
+			['process:thinking-chunk', 's1', 'Reconnecting... 2/5', false, true],
+			['process:thinking-chunk', 's1', 'Let me look.'],
+		]);
+	});
 });
 
 describe('served-model forwarding', () => {

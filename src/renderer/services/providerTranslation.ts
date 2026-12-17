@@ -315,6 +315,12 @@ export function switchProviderWithoutConversion(agentId: string, destination: To
 	return notices;
 }
 
+/** Tell the user what a plain provider switch cleared, one toast per line it returned. */
+export function notifyProviderSwitchNotices(notices: string[]): void {
+	for (const message of notices)
+		notifyToast({ color: 'yellow', title: 'Setting not kept on the new provider', message });
+}
+
 /** Persisted deferrals survive reload; newly discovered warnings still require review. */
 export function resumeDeferredProviderTranslations(sessions: Session[]): void {
 	for (const session of sessions) {

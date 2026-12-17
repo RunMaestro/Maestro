@@ -1,4 +1,5 @@
 import {
+	notifyProviderSwitchNotices,
 	requestProviderTranslation,
 	switchProviderWithoutConversion,
 } from '../../services/providerTranslation';
@@ -264,9 +265,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			if (switchingProvider && !converting) {
 				// The overrides passed in were seeded from what the new provider had
 				// parked, so applying them below keeps that provider's configuration.
-				const notices = switchProviderWithoutConversion(sessionId, toolType!);
-				for (const message of notices)
-					notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
+				notifyProviderSwitchNotices(switchProviderWithoutConversion(sessionId, toolType!));
 			}
 			if (converting) {
 				if (customPath || customArgs || Object.keys(customEnvVars ?? {}).length)

@@ -4,7 +4,9 @@ import { useTabStore } from '../../../renderer/stores/tabStore';
 import { commitTranslationSession } from '../../../shared/maestro-lib/translation/session';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import {
+	notifyProviderSwitchNotices,
 	prepareProviderTranslationForSend,
 	requestProviderTranslation,
 	resumeDeferredProviderTranslations,
@@ -980,5 +982,24 @@ describe('a held send', () => {
 		expect(released).toMatchObject({ id: 'held', paused: false });
 		expect(released).not.toHaveProperty('translationHold');
 		expect(untouched).toEqual(other);
+	});
+});
+
+describe('provider switch notices', () => {
+	beforeEach(() => {
+		useNotificationStore.setState({ toasts: [] });
+	});
+
+	it('shows one yellow toast per cleared setting', () => {
+		notifyProviderSwitchNotices(['Queued model cleared.', 'Proxy route cleared.']);
+		const toasts = useNotificationStore.getState().toasts;
+		expect(toasts.map((t) => t.message)).toEqual(['Queued model cleared.', 'Proxy route cleared.']);
+		expect(toasts.every((t) => t.color === 'yellow')).toBe(true);
+		expect(toasts.every((t) => t.title === 'Setting not kept on the new provider')).toBe(true);
+	});
+
+	it('shows nothing when a switch cleared nothing', () => {
+		notifyProviderSwitchNotices([]);
+		expect(useNotificationStore.getState().toasts).toEqual([]);
 	});
 });

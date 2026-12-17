@@ -66,11 +66,16 @@ export function setupForwardingListeners(
 	// per-character granularity; coalescing them into ~50ms windows cuts IPC
 	// volume dramatically without changing observable behavior - the renderer
 	// already appends each chunk to a running buffer.
-	// Answer text and reasoning are buffered apart: a chunk of the other kind flushes the buffer
-	// first, so the flag sent with each batch is true for all of it (R58).
+	// Answer text, reasoning and retry notices are buffered apart: a chunk of another kind flushes
+	// the buffer first, so the flags sent with each batch are true for all of it (R58).
 	const thinkingBuffers = new Map<
 		string,
-		{ content: string; answer: boolean; timer: ReturnType<typeof setTimeout> | null }
+		{
+			content: string;
+			answer: boolean;
+			retryNotice: boolean;
+			timer: ReturnType<typeof setTimeout> | null;
+		}
 	>();
 
 	const flushThinking = (sessionId: string) => {
@@ -83,7 +88,8 @@ export function setupForwardingListeners(
 		const content = entry.content;
 		thinkingBuffers.delete(sessionId);
 		if (content) {
-			if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
+			if (entry.retryNotice) safeSend('process:thinking-chunk', sessionId, content, false, true);
+			else if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
 			else safeSend('process:thinking-chunk', sessionId, content);
 		}
 	};
@@ -91,29 +97,33 @@ export function setupForwardingListeners(
 	// Handle thinking/streaming content chunks from AI agents
 	// Emitted when agents produce partial text events (isPartial: true)
 	// Renderer decides whether to display based on tab's showThinking setting
-	processManager.on('thinking-chunk', (sessionId: string, content: string, answer?: boolean) => {
-		if (!content) return;
-		const isAnswer = answer === true;
-		let entry = thinkingBuffers.get(sessionId);
-		if (entry && entry.answer !== isAnswer) {
-			flushThinking(sessionId);
-			entry = undefined;
-		}
-		if (!entry) {
-			entry = { content: '', answer: isAnswer, timer: null };
-			thinkingBuffers.set(sessionId, entry);
-		}
-		entry.content += content;
+	processManager.on(
+		'thinking-chunk',
+		(sessionId: string, content: string, answer?: boolean, retryNotice?: boolean) => {
+			if (!content) return;
+			const isAnswer = answer === true;
+			const isRetryNotice = retryNotice === true;
+			let entry = thinkingBuffers.get(sessionId);
+			if (entry && (entry.answer !== isAnswer || entry.retryNotice !== isRetryNotice)) {
+				flushThinking(sessionId);
+				entry = undefined;
+			}
+			if (!entry) {
+				entry = { content: '', answer: isAnswer, retryNotice: isRetryNotice, timer: null };
+				thinkingBuffers.set(sessionId, entry);
+			}
+			entry.content += content;
 
-		if (entry.content.length >= THINKING_CHUNK_FLUSH_SIZE) {
-			flushThinking(sessionId);
-			return;
-		}
+			if (entry.content.length >= THINKING_CHUNK_FLUSH_SIZE) {
+				flushThinking(sessionId);
+				return;
+			}
 
-		if (!entry.timer) {
-			entry.timer = setTimeout(() => flushThinking(sessionId), THINKING_CHUNK_FLUSH_INTERVAL_MS);
+			if (!entry.timer) {
+				entry.timer = setTimeout(() => flushThinking(sessionId), THINKING_CHUNK_FLUSH_INTERVAL_MS);
+			}
 		}
-	});
+	);
 
 	// Flush pending thinking content the moment the agent finishes a turn so
 	// the final tail isn't held back by the 50ms timer.

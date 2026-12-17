@@ -894,6 +894,7 @@ describe('the Maestro proxy usage', () => {
 		expect(describeProxyListener(runningProxy(['a', 'b']))).toBe(
 			`Listening on 127.0.0.1:${PROXY_PORT} for 2 agents.`
 		);
+		expect(describeProxyListener(runningProxy([]))).toContain('No agent uses it now');
 		const stopped = proxyReport({
 			status: {
 				port: PROXY_PORT,

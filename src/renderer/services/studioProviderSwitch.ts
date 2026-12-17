@@ -21,7 +21,10 @@ import { useAgentStore } from '../stores/agentStore';
 import { useUIStore } from '../stores/uiStore';
 import { useStudioThreadsStore } from '../stores/studioThreadsStore';
 import { notifyToast } from '../stores/notificationStore';
-import { switchProviderWithoutConversion } from './providerTranslation';
+import {
+	notifyProviderSwitchNotices,
+	switchProviderWithoutConversion,
+} from './providerTranslation';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import { killAgentAiProcesses } from './process';
 import { hostedTargetOf } from './hostedTurns';
@@ -371,9 +374,7 @@ export function switchSessionProviderInline(
 		);
 	});
 
-	for (const message of notices) {
-		notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
-	}
+	notifyProviderSwitchNotices(notices);
 
 	// Inform the user clearly when switching CLIs on an existing multi-tab or resumed agent.
 	if (activeTabPre?.hasTurns && activeResumedParked && !handedOffContext) {

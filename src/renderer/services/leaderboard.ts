@@ -19,6 +19,11 @@
  *   - `leaderboardDeltaOutbox` holds deltas whose submission failed (offline,
  *     server error, no auth token yet). Flushed on the next launch and after
  *     each successful submit, in queue order.
+ *
+ * Every delta carries a `deltaId` from its first request on, and keeps it in
+ * the outbox. A failed request may still have landed (on 2026-12-17 the server
+ * committed 89 deltas and then answered 500), and the server counts an id only
+ * once, so resending a queued delta can never add its time twice.
  *   - `leaderboardUncommittedAutoRunMs` holds Auto Run time already credited
  *     locally by the 60s timer but not yet shipped, because Auto Run submits
  *     its whole elapsed time once at completion. A quit, crash, or kill between
@@ -66,11 +71,19 @@ const DRIFT_NOTIFY_THRESHOLD_MS = 5 * 60_000;
 const DRIFT_NOTIFY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export interface PendingLeaderboardDelta {
+	/** Sent as `deltaId`: the server counts a delta with a given id once. */
 	id: string;
 	deltaMs: number;
 	deltaRuns: number;
 	source?: 'auto-run' | 'cue';
 	queuedAt: number;
+	/**
+	 * Whether a request carrying this delta ever left the machine. Only an entry
+	 * that is `false` may be merged into another: the server may already hold one
+	 * that was posted, under its own id. Absent on entries from older versions,
+	 * which are treated as posted.
+	 */
+	posted?: boolean;
 }
 
 export interface SubmitLeaderboardTimeDeltaArgs {
@@ -91,6 +104,14 @@ export interface SubmitLeaderboardTimeDeltaArgs {
 	 * frequency differently (notification suppression) without inferring it
 	 * from `deltaRuns === 0`. */
 	source?: 'auto-run' | 'cue';
+}
+
+/** A delta to hold for the next flush, under the id its first request carried. */
+export interface QueueLeaderboardDeltaArgs extends SubmitLeaderboardTimeDeltaArgs {
+	/** The `deltaId` already sent for this delta. Omitted for one never sent. */
+	deltaId?: string;
+	/** Whether a request carrying `deltaId` left the machine (see `PendingLeaderboardDelta.posted`). */
+	posted: boolean;
 }
 
 // ============================================================================
@@ -133,22 +154,28 @@ async function writeOutbox(entries: PendingLeaderboardDelta[]): Promise<void> {
 }
 
 /**
- * Collapse the oldest entries into a single aggregate so a long offline stretch
- * cannot grow the queue without bound. Time is preserved, only granularity is
- * lost.
+ * Collapse the entries no request ever carried into a single aggregate, so a
+ * long stretch without an auth token cannot grow the queue without bound. Time
+ * is preserved, only granularity is lost. A posted entry is never merged: the
+ * server may already hold it under its own id, and an aggregate under a new id
+ * would add that time again. Those stay one by one until they are sent.
  */
 function capOutbox(entries: PendingLeaderboardDelta[]): PendingLeaderboardDelta[] {
 	if (entries.length <= MAX_OUTBOX_ENTRIES) return entries;
-	const overflow = entries.length - MAX_OUTBOX_ENTRIES + 1;
-	const collapsed = entries.slice(0, overflow);
+	const unposted = entries.filter((e) => e.posted === false);
+	if (unposted.length < 2) return entries;
 	const aggregate: PendingLeaderboardDelta = {
 		id: generateId(),
-		deltaMs: collapsed.reduce((sum, e) => sum + e.deltaMs, 0),
-		deltaRuns: collapsed.reduce((sum, e) => sum + e.deltaRuns, 0),
-		source: collapsed.some((e) => e.source !== 'cue') ? 'auto-run' : 'cue',
-		queuedAt: collapsed[0]?.queuedAt ?? Date.now(),
+		deltaMs: unposted.reduce((sum, e) => sum + e.deltaMs, 0),
+		deltaRuns: unposted.reduce((sum, e) => sum + e.deltaRuns, 0),
+		source: unposted.some((e) => e.source !== 'cue') ? 'auto-run' : 'cue',
+		queuedAt: unposted[0].queuedAt,
+		posted: false,
 	};
-	return [aggregate, ...entries.slice(overflow)];
+	return entries.flatMap((e) => {
+		if (e === unposted[0]) return [aggregate];
+		return e.posted === false ? [] : [e];
+	});
 }
 
 /**
@@ -156,12 +183,19 @@ function capOutbox(entries: PendingLeaderboardDelta[]): PendingLeaderboardDelta[
  * promise exists so a caller that needs the write to have landed (a test, a
  * shutdown path) can await it.
  */
-export function queueLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<void> {
-	const { deltaMs, deltaRuns = 0, source } = args;
+export function queueLeaderboardDelta(args: QueueLeaderboardDeltaArgs): Promise<void> {
+	const { deltaMs, deltaRuns = 0, source, deltaId, posted } = args;
 	if (deltaMs <= 0) return Promise.resolve();
 	return onLedger(async () => {
 		const entries = await readOutbox();
-		entries.push({ id: generateId(), deltaMs, deltaRuns, source, queuedAt: Date.now() });
+		entries.push({
+			id: deltaId ?? generateId(),
+			deltaMs,
+			deltaRuns,
+			source,
+			queuedAt: Date.now(),
+			posted,
+		});
 		await writeOutbox(capOutbox(entries));
 		logger.warn(
 			`[Leaderboard] Queued ${Math.round(deltaMs / 1000)}s of unsubmitted time (${entries.length} pending)`
@@ -222,6 +256,7 @@ export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 			deltaRuns: 0,
 			source: 'auto-run',
 			queuedAt: Date.now(),
+			posted: false,
 		});
 		await writeOutbox(capOutbox(entries));
 		logger.warn(
@@ -296,15 +331,25 @@ export function leaderboardProfileFields(
 	};
 }
 
+/** What became of one delta's request. */
+interface DeltaPostOutcome {
+	/** The server confirmed it. */
+	landed: boolean;
+	/** A request left the machine, so the server may hold the delta even when it did not confirm. */
+	posted: boolean;
+}
+
 /**
- * POST one delta. Returns false for any outcome that did not reach the server's
- * totals, so the caller can queue it rather than lose it.
+ * POST one delta under `deltaId`. `landed` is false for any outcome the server
+ * did not confirm, so the caller can queue it (under the same id) rather than lose it.
  */
-async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promise<boolean> {
-	const { deltaMs, deltaRuns = 0, source } = args;
+async function postLeaderboardDelta(
+	args: SubmitLeaderboardTimeDeltaArgs & { deltaId: string }
+): Promise<DeltaPostOutcome> {
+	const { deltaMs, deltaRuns = 0, source, deltaId } = args;
 	const state = useSettingsStore.getState();
 	const registration = state.leaderboardRegistration;
-	if (!registration?.authToken) return false;
+	if (!registration?.authToken) return { landed: false, posted: false };
 
 	const stats = state.autoRunStats;
 	const badge = getBadgeForTime(stats.cumulativeTimeMs);
@@ -320,6 +365,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 			authToken: registration.authToken,
 			deltaMs,
 			deltaRuns,
+			deltaId,
 			clientTotalTimeMs: stats.cumulativeTimeMs,
 			source,
 		});
@@ -329,10 +375,10 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 				...registration,
 				lastSubmissionAt: Date.now(),
 			});
-			return true;
+			return { landed: true, posted: true };
 		}
 		logger.warn(`Leaderboard delta submission failed: ${result.error ?? result.message}`);
-		return false;
+		return { landed: false, posted: true };
 	} catch (error) {
 		// Background submission: a network blip must not break the run that
 		// earned the time. The delta is queued by the caller instead of lost -
@@ -345,7 +391,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 				error instanceof Error ? error.message : String(error)
 			}`
 		);
-		return false;
+		return { landed: false, posted: true };
 	}
 }
 
@@ -373,12 +419,18 @@ export async function submitLeaderboardTimeDelta(
 		// The token arrives when the user confirms their email. Queue rather
 		// than warn-and-drop: the time is already on the local badge.
 		logger.warn('Leaderboard delta queued: no auth token yet');
-		await queueLeaderboardDelta({ deltaMs, deltaRuns, source });
+		await queueLeaderboardDelta({ deltaMs, deltaRuns, source, posted: false });
 		return;
 	}
 
-	const sent = await postLeaderboardDelta({ deltaMs, deltaRuns, source });
-	if (!sent) await queueLeaderboardDelta({ deltaMs, deltaRuns, source });
+	const deltaId = generateId();
+	const { landed, posted } = await postLeaderboardDelta({ deltaMs, deltaRuns, source, deltaId });
+	if (!landed) {
+		await queueLeaderboardDelta({ deltaMs, deltaRuns, source, deltaId, posted });
+		return;
+	}
+	// The server is answering again: send what an earlier failure left behind.
+	void flushLeaderboardOutbox();
 }
 
 /**
@@ -400,12 +452,20 @@ export async function flushLeaderboardOutbox(): Promise<{ sent: number; pending:
 		let sent = 0;
 		while (entries.length > 0) {
 			const entry = entries[0];
-			const ok = await postLeaderboardDelta({
+			const { landed, posted } = await postLeaderboardDelta({
 				deltaMs: entry.deltaMs,
 				deltaRuns: entry.deltaRuns,
 				source: entry.source,
+				deltaId: entry.id,
 			});
-			if (!ok) break;
+			if (!landed) {
+				// Once sent, the entry may be on the server: it must never be merged.
+				if (posted && entry.posted === false) {
+					entries = [{ ...entry, posted: true }, ...entries.slice(1)];
+					await writeOutbox(entries);
+				}
+				break;
+			}
 			entries = entries.slice(1);
 			sent++;
 			await writeOutbox(entries);

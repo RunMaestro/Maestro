@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	commitTranslationSession,
+	providerRouteReset,
 	recordTranslationCommit,
 	migrationHoldsTurns,
 	translationSessionTabs,
@@ -641,6 +642,16 @@ describe('provider-specific model routing after translation', () => {
 		expect(updated.backgroundRequests).toBeUndefined();
 		expect(updated.tokenProxyRetrieval).toBeUndefined();
 		expect(session.gatewayUrl).toBe('http://127.0.0.1:48123/anthropic');
+	});
+	it('providerRouteReset clears the route and drops the source target only where the destination cannot run it', () => {
+		const kept = providerRouteReset('codex');
+		expect(kept).toMatchObject({
+			gatewayUrl: undefined,
+			tierTargets: undefined,
+			tokenProxyMode: undefined,
+		});
+		expect(Object.hasOwn(kept, 'runOn')).toBe(false);
+		expect(providerRouteReset('gemini-cli')).toHaveProperty('runOn', undefined);
 	});
 });
 

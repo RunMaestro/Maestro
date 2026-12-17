@@ -25,6 +25,31 @@ export interface TranslationTab extends ProviderSwitchTab {
 	};
 }
 
+/**
+ * Agent-level routing chosen for one provider, cleared when the agent runs as another: the
+ * gateway (its path is that provider's API), the Maestro token proxy fields that leave with it,
+ * and the tier targets (they name that provider's models). Every provider change spreads this,
+ * so no path can keep a route the incoming provider cannot use.
+ */
+export const PROVIDER_ROUTE_RESET = Object.freeze({
+	gatewayUrl: undefined,
+	...OFF_TOKEN_PROXY_FIELDS,
+	tierTargets: undefined,
+});
+
+/**
+ * {@link PROVIDER_ROUTE_RESET} for an agent that moves to `destination`. A model source names a
+ * server and a model, not a provider, so it survives when the destination has a recipe for it.
+ */
+export function providerRouteReset(
+	destination: ToolType
+): typeof PROVIDER_ROUTE_RESET & { runOn?: undefined } {
+	return {
+		...PROVIDER_ROUTE_RESET,
+		...(agentRunOnSupport(destination).supported ? {} : { runOn: undefined }),
+	};
+}
+
 /** Shared parking invariant: live ID belongs to the active provider; its slot is removed. */
 export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProvider'>>(
 	tab: T,
@@ -396,13 +421,8 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				providerSessions: tab.providerSessions,
 				pendingTranslation: tab.pendingTranslation,
 			})),
-		// Model names and API gateways belong to the source provider. A source
-		// target survives only when the destination has a recipe for it.
 		...(tabId === undefined && {
-			gatewayUrl: undefined,
-			...OFF_TOKEN_PROXY_FIELDS,
-			tierTargets: undefined,
-			...(agentRunOnSupport(destination).supported ? {} : { runOn: undefined }),
+			...providerRouteReset(destination),
 			customPath: undefined,
 			customArgs: undefined,
 			customEnvVars: undefined,

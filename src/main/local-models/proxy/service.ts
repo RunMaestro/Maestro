@@ -12,7 +12,10 @@
  *    taken at start, the proxy does NOT move: it fails by name.
  * 2. **It listens only while an agent needs it.** `syncTokenProxy()` starts it
  *    when at least one local agent's gateway points at it and stops it when
- *    none do. It runs at startup and after every write of the sessions store
+ *    none do, unless a turn was already given its address: a turn is many
+ *    requests over many connections, so a proxy that went away mid-turn would
+ *    fail the turn. It then listens until the app quits, which costs one idle
+ *    loopback socket. It runs at startup and after every write of the sessions store
  *    (the store raises no change event of its own; see `deferred-writes.ts`),
  *    which every gateway edit goes through. Until a port exists it is a no-op,
  *    so a user who never uses the proxy pays nothing.
@@ -135,6 +138,12 @@ let server: TokenProxyServer | null = null;
 /** `undefined` until the state file has been read once. */
 let knownPort: number | null | undefined;
 let lastError: string | null = null;
+/**
+ * Whether a turn may hold this listener's address: a launch here was given it,
+ * or a request arrived (a `maestro-cli` launch reads the stored URL itself, so
+ * its requests are the only sign of it). See rule 2 above.
+ */
+let addressInUse = false;
 
 /** No eviction: at capacity, a new launch retains hash-only recovery. */
 const MAX_RECOVERY_LAUNCHES = 256;
@@ -492,7 +501,11 @@ async function start(port: number): Promise<void> {
 				recordTokenProxyRequest(entry);
 			},
 			observe: (request) => opportunityObserver.observe(request),
-			modeFor,
+			// Asked as each request arrives, before it is answered.
+			modeFor: (agentId) => {
+				addressInUse = true;
+				return modeFor(agentId);
+			},
 			backgroundRouteFor,
 			recoveryFor: (target) => {
 				const launch = target.launchBinding
@@ -598,8 +611,8 @@ export function pruneTokenProxyCache(options: {
 
 /**
  * Stop listening. The port is released at once; a request in flight finishes
- * unless `force` is set (an agent whose gateway was cleared mid-turn keeps the
- * turn it already started).
+ * unless `force` is set. The turn it belongs to does not: its next connection
+ * is refused, so a caller that is not shutting down checks `addressInUse`.
  */
 async function stop(force: boolean): Promise<void> {
 	cancelPrune();
@@ -608,6 +621,7 @@ async function stop(force: boolean): Promise<void> {
 	const closing = server;
 	if (!closing) return;
 	server = null;
+	addressInUse = false;
 	logger.info(`${TOKEN_PROXY_NAME} stopped`, LOG_CONTEXT);
 	const drained = closing.close({ force });
 	if (force) await drained;
@@ -633,7 +647,8 @@ export function ensureTokenProxyPort(): Promise<number> {
 
 /**
  * Bring the listener in line with the stored agents: up when at least one
- * local agent's gateway points at the proxy, down when none do. Never throws:
+ * local agent's gateway points at the proxy, down when none do and no turn was
+ * given its address. Never throws:
  * a failed start is logged and reported by `getTokenProxyStatus()`, and the
  * launch that needs the proxy fails by name in `ensureTokenProxyForGateway()`.
  */
@@ -642,7 +657,7 @@ export function syncTokenProxy(): Promise<void> {
 		const port = await readPort();
 		if (port === null) return;
 		if (agentsPointingAt(port).length === 0) {
-			await stop(false);
+			if (!addressInUse) await stop(false);
 			return;
 		}
 		try {
@@ -665,6 +680,7 @@ export function ensureTokenProxyForGateway(gatewayUrl: string): Promise<TokenPro
 		if (port === null || !gatewayPointsAtTokenProxy(gatewayUrl, port)) return { ok: true };
 		try {
 			await start(port);
+			addressInUse = true;
 			return { ok: true };
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);

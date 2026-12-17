@@ -3373,7 +3373,8 @@ flowchart TD
 	WRITE["sessions:setMany / setAll<br/>(every gateway edit)"] --> SYNC
 	FILE --> SYNC
 	SYNC -->|"a local agent's gateway points at it"| UP["listen on 127.0.0.1:PORT"]
-	SYNC -->|"none do"| DOWN["stop listening<br/>requests in flight finish"]
+	SYNC -->|"none do, no turn was given the address"| DOWN["stop listening"]
+	SYNC -->|"none do, a turn was given the address"| KEEP["keep listening until the app quits"]
 	SPAWN["desktop process:spawn<br/>Cue buildSpawnSpec"] --> ENS["ensureTokenProxyForGateway(url)"]
 	ENS -->|"started or already up"| RUN["spawn"]
 	ENS -->|"cannot start"| REFUSE["launch refused<br/>message names the proxy"]
@@ -3386,7 +3387,8 @@ flowchart TD
    creates the file, and nothing calls it at startup: a user who never asks for the proxy's address
    has no file and no port, and every other entry point is then a no-op.
 2. **It listens only while a local agent needs it.** `syncTokenProxy()` starts the server when at
-   least one agent's gateway points at the proxy and stops it when none do. An agent on an SSH
+   least one agent's gateway points at the proxy and stops it when none do, unless a turn was
+   already given its address (rule 5). An agent on an SSH
    remote does not count: it cannot reach this machine's loopback, and its launch is refused for
    that (`gateway-loopback-on-remote`). The sessions store raises no change event (its `set` is
    patched, see `deferred-writes.ts`), so the sync runs from the persistence handlers'
@@ -3399,10 +3401,17 @@ flowchart TD
    gateway that is not the Maestro proxy returns `ok` untouched. One that is gets a running proxy,
    or the launch is refused with a message that names the proxy. Without this, a port held by
    another program would receive the agent's request, credentials included.
-5. **Stopping is graceful.** The port is released at once and requests in flight finish, so an
-   agent whose gateway was cleared mid-turn keeps the turn it already started. `stopTokenProxy()`
-   cuts them, for tests. Nothing stops the proxy on app quit: agents are killed first and the
-   process exit releases the socket.
+5. **A turn that started on the proxy ends on it.** One turn is many requests over many
+   connections, and its process keeps the base URL it was launched with. So once a launch was given
+   the address, or a request arrived (the only sign of a `maestro-cli` launch), clearing every
+   gateway no longer stops the listener: it stays up until the app quits. Letting only the request
+   in flight finish is not enough. The turn's next request then fails, which is what happened when
+   the proxy was switched off for all agents mid-turn. `stopTokenProxy()` stops it and cuts what it
+   carries, for tests. Nothing stops the proxy on app quit: agents are killed first and the process
+   exit releases the socket.
+6. **A wrong Host header is answered 421, never 403.** The check refuses a page that reaches
+   loopback through DNS rebinding. Claude Code reports any 403 as a failed sign-in, and Maestro
+   would then ask for a login that fixes nothing.
 
 All starts, stops and the port choice run on one `createKeyedWriteQueue()` chain, so a stop
 requested while a start is still binding waits for it.

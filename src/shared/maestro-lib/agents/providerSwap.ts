@@ -32,12 +32,18 @@
 
 import { getAgentDisplayName, getAgentPickerMeta } from '../../agentMetadata';
 import { isValidAgentId } from '../../agentIds';
-import type { RunOnTarget } from '../../local-models/run-on';
-import { OFF_TOKEN_PROXY_FIELDS } from '../../local-models/token-proxy';
+import { isRunOnSourceTarget, type RunOnTarget } from '../../local-models/run-on';
+import type { StoredTokenProxyMode } from '../../local-models/token-proxy';
+import type { TierTargets } from '../../modelTiers';
 import { canonicalJson } from '../../canonicalJson';
 import type { HarnessControlMode } from '../providers/native-control';
 import type { ToolType, UsageStats } from '../../types';
-import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
+import {
+	mapAgentAiTabs,
+	PROVIDER_ROUTE_RESET,
+	providerRouteReset,
+	switchTabProvider,
+} from '../translation/session';
 import type { AiTabContainers } from '../translation/session';
 
 export { switchTabProvider } from '../translation/session';
@@ -251,6 +257,9 @@ export interface ProviderSwitchAgent
 	extends ProviderAgentOverrides, Omit<AiTabContainers, 'aiTabs'> {
 	toolType: ToolType;
 	runOn?: RunOnTarget;
+	gatewayUrl?: string;
+	tokenProxyMode?: StoredTokenProxyMode;
+	tierTargets?: TierTargets;
 	aiTabs?: ProviderSwitchTab[];
 	/** Tabs the native translation inventory still owns; parked like the tabs themselves. */
 	providerTranslationTabInventory?: Array<Omit<ProviderSwitchTab, 'id'> & { id: string }>;
@@ -263,15 +272,12 @@ export interface ProviderSwitchAgent
 }
 
 /**
- * Provider-specific state a switch could not park, so it was cleared instead.
- *
- * `queued-turn-settings`: a queued message froze the model and effort it was
- * queued with, but a queued turn spawns on the agent's provider at the time it
- * runs, and the old provider's model is not one the new provider can run. The
- * snapshot is dropped, so the message runs on the incoming provider's
- * configuration, and reported here.
+ * A queued message froze the model and effort it was queued with, but a queued
+ * turn spawns on the agent's provider at the time it runs, and the old
+ * provider's model is not one the new provider can run. The snapshot is
+ * dropped, so the message runs on the incoming provider's configuration.
  */
-export interface UnparkedProviderState {
+export interface UnparkedQueuedSettings {
 	kind: 'queued-turn-settings';
 	/** The provider the cleared state belonged to. */
 	provider: ToolType;
@@ -284,6 +290,23 @@ export interface UnparkedProviderState {
 	/** One line a surface can show as it is. */
 	message: string;
 }
+
+/**
+ * Agent-level routing that only fits the old provider (`providerRouteReset()`).
+ * It is cleared rather than parked: a token proxy route names a port and a mode
+ * that can both change while the agent is away, so restoring it could send the
+ * agent through a proxy the user has since switched off.
+ */
+export interface UnparkedProviderRoute {
+	kind: 'token-proxy' | 'gateway' | 'tier-targets' | 'model-source';
+	/** The provider the cleared state belonged to. */
+	provider: ToolType;
+	/** One line a surface can show as it is. */
+	message: string;
+}
+
+/** Provider-specific state a switch could not park, so it was cleared instead. */
+export type UnparkedProviderState = UnparkedQueuedSettings | UnparkedProviderRoute;
 
 export interface ProviderSwitchResult<A> {
 	/** The agent on its new provider. Every field the switch did not touch is unchanged. */
@@ -489,10 +512,8 @@ export function projectTabProvider<
 			...(foreign && {
 				// The default harness's last quota probe cannot identify a foreign tab account.
 				claudeInteractive: undefined,
-				tierTargets: undefined,
+				...PROVIDER_ROUTE_RESET,
 				runOn: undefined,
-				gatewayUrl: undefined,
-				...OFF_TOKEN_PROXY_FIELDS,
 				codexTransport: undefined,
 				agentCommands: undefined,
 			}),
@@ -531,6 +552,50 @@ function describeClearedQueuedSettings(
 	);
 }
 
+/** The routing a switch to `toProvider` clears from `agent`, one entry per setting that was in use. */
+function describeClearedRoutes(
+	agent: ProviderSwitchAgent,
+	toProvider: ToolType
+): UnparkedProviderRoute[] {
+	const provider = agent.toolType;
+	const from = getAgentDisplayName(provider);
+	const to = getAgentDisplayName(toProvider);
+	const cleared: UnparkedProviderRoute[] = [];
+	const report = (kind: UnparkedProviderRoute['kind'], message: string) =>
+		cleared.push({ kind, provider, message });
+
+	if (agent.gatewayUrl) {
+		if (agent.tokenProxyMode) {
+			report(
+				'token-proxy',
+				`The Maestro token proxy was set up for ${from}, so it is off for this agent. ` +
+					`Choose a proxy mode again to use it with ${to}.`
+			);
+		} else {
+			report(
+				'gateway',
+				`This agent's gateway was set for ${from} and was cleared. ` +
+					`Set one again to use a gateway with ${to}.`
+			);
+		}
+	}
+	if (agent.tierTargets && Object.keys(agent.tierTargets).length > 0) {
+		report(
+			'tier-targets',
+			`This agent's tier models were set for ${from} and were cleared. ` +
+				`Its tiers follow the ${to} defaults.`
+		);
+	}
+	if ('runOn' in providerRouteReset(toProvider) && isRunOnSourceTarget(agent.runOn)) {
+		report(
+			'model-source',
+			`${to} cannot run on this agent's model source, so the source was cleared. ` +
+				`The agent runs on ${to}'s own models.`
+		);
+	}
+	return cleared;
+}
+
 /**
  * Switch an agent to `newProvider` without losing anything that can be kept.
  *
@@ -544,6 +609,9 @@ function describeClearedQueuedSettings(
  *   - A turn in flight is left alone: the switch never touches process state,
  *     and the tab's `turnProvider` keeps that turn's late events attributed to
  *     the provider that started it (see {@link resolveTurnProvider}).
+ *   - Routing that only fits the old provider (`providerRouteReset()`) is
+ *     cleared: kept, it would send the new provider's requests to the old
+ *     provider's API.
  *   - What could not be parked is cleared and returned in `unparked`, so a
  *     surface can tell the user (see {@link UnparkedProviderState}).
  *
@@ -580,7 +648,7 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 		restoredOverrides[key] = incoming[key];
 	}
 
-	const unparked: UnparkedProviderState[] = [];
+	const unparked: UnparkedProviderState[] = describeClearedRoutes(agent, newProvider);
 	const executionQueue = agent.executionQueue?.map((item) => {
 		if (!item.turnSettings || item.turnSettings.provider) return item;
 		const { model, effort } = item.turnSettings;
@@ -603,6 +671,7 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 	const switched = {
 		...agent,
 		toolType: newProvider,
+		...providerRouteReset(newProvider),
 		...restoredOverrides,
 		providerOverrides: Object.keys(parked).length > 0 ? parked : undefined,
 		// Closed, snoozed, and orphaned tabs too: reopening one must not resume
