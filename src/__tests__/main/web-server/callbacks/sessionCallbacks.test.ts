@@ -281,6 +281,90 @@ describe('sessions list callback', () => {
 	});
 });
 
+// Pedsidian, 2026-12-17: a desktop host served a stored `busy` that outlived its turn, and its
+// Federation client drew the tab "Thinking" for 11 hours. Busy is what runs, never what was saved.
+describe('turn state a desktop host reports', () => {
+	function callbacksWith(sessions: unknown[], liveProcessIds: string[]) {
+		const registered: Record<string, (...args: never[]) => unknown> = {};
+		const server = {
+			registerCallbacks: (partial: Record<string, (...args: never[]) => unknown>) => {
+				Object.assign(registered, partial);
+			},
+		};
+		const live = new Set(liveProcessIds);
+		const processManager = {
+			get: (id: string) => (live.has(id) ? { sessionId: id } : undefined),
+			getAll: () => [...live].map((sessionId) => ({ sessionId, isTerminal: false })),
+		};
+		registerSessionCallbacks(
+			server as never,
+			{
+				sessionsStore: { get: vi.fn(() => sessions) },
+				groupsStore: { get: vi.fn(() => []) },
+				getProcessManager: () => processManager,
+			} as never
+		);
+		return registered as Record<string, (...args: unknown[]) => any>;
+	}
+
+	// A record a raw save left mid-turn: the agent and its first tab still say busy.
+	const stranded = () => ({
+		id: 'agent-1',
+		name: 'Tome',
+		// Not Claude: a live Claude tab also reads its native current turn from disk.
+		toolType: 'codex',
+		state: 'busy',
+		activeTabId: 'tab-1',
+		aiTabs: [
+			{ id: 'tab-1', state: 'busy', thinkingStartTime: 1_000, logs: [] },
+			{ id: 'tab-2', state: 'idle', logs: [] },
+		],
+	});
+
+	it('reports a stored busy tab and agent with no process behind them as idle', () => {
+		const callbacks = callbacksWith([stranded()], []);
+		const [agent] = callbacks.getSessions();
+		expect(agent.state).toBe('idle');
+		expect(agent.aiTabs.map((t: any) => [t.id, t.state, t.thinkingStartTime])).toEqual([
+			['tab-1', 'idle', null],
+			['tab-2', 'idle', null],
+		]);
+		expect(callbacks.getSessionDetail('agent-1').state).toBe('idle');
+		expect(callbacks.listDesktopSessions().sessions.map((e: any) => [e.tabId, e.state])).toEqual([
+			['tab-1', 'idle'],
+			['tab-2', 'idle'],
+		]);
+	});
+
+	it('reports a tab busy, with its turn start, while a turn process runs on it', () => {
+		const callbacks = callbacksWith([stranded()], ['agent-1-ai-tab-1']);
+		const [agent] = callbacks.getSessions();
+		expect(agent.state).toBe('busy');
+		expect(agent.aiTabs.map((t: any) => [t.id, t.state, t.thinkingStartTime])).toEqual([
+			['tab-1', 'busy', 1_000],
+			['tab-2', 'idle', null],
+		]);
+		expect(callbacks.listDesktopSessions().sessions.map((e: any) => [e.tabId, e.state])).toEqual([
+			['tab-1', 'busy'],
+			['tab-2', 'idle'],
+		]);
+	});
+
+	it('reports a tab busy from its live process even when the stored record says idle', () => {
+		const idleRecord = {
+			...stranded(),
+			state: 'idle',
+			aiTabs: [
+				{ id: 'tab-1', state: 'idle', logs: [] },
+				{ id: 'tab-2', state: 'idle', logs: [] },
+			],
+		};
+		const [agent] = callbacksWith([idleRecord], ['agent-1-ai-tab-2']).getSessions();
+		expect(agent.state).toBe('busy');
+		expect(agent.aiTabs.map((t: any) => t.state)).toEqual(['idle', 'busy']);
+	});
+});
+
 // `session show` on a hosted agent's tab: the host keeps the transcript, this machine's record
 // holds only what the Left Bar last drew (often nothing).
 describe('hosted session history callback', () => {

@@ -127,7 +127,7 @@ describe('hostedTurns', () => {
 				})
 				.mockResolvedValueOnce({ ok: true, result: { kind: 'interrupt' } });
 			expect(await sendHostedTurn(edited, 't1', 'hello', [])).toEqual({ status: 'started' });
-			expect(await interruptHostedTurn(edited, 't1')).toEqual({});
+			expect(await interruptHostedTurn(edited, 't1')).toEqual({ notStoppedTabIds: [] });
 			expect(act$.mock.calls).toEqual([
 				[
 					{ remoteId: 'r1' },

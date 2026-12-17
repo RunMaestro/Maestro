@@ -36,11 +36,7 @@ import {
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import { autoResumeFields } from '../../shared/maestro-lib/autorun/launch';
 import { parseMaestroBuiltinCommand } from '../../shared/maestroBuiltinCommands';
-import type {
-	AutoRunControl,
-	HostStopAnswer,
-	PeerAgentAction,
-} from '../../shared/maestro-lib/client/peer-actions';
+import type { AutoRunControl, PeerAgentAction } from '../../shared/maestro-lib/client/peer-actions';
 import type {
 	TabPatch,
 	TurnOverrides,
@@ -83,6 +79,7 @@ import {
 	settleMirroredAnswer,
 	steerMirrorAutoRun,
 	type MirroredActionAnswer,
+	type MirroredStopAnswer,
 	type MirrorSteeringAnswer,
 } from './peerMirror';
 import { requestTabAutoNameForMessage } from './tabAutoNaming';
@@ -1055,7 +1052,7 @@ export async function sendHostedTurn(
 export async function interruptHostedTurn(
 	session: Pick<Session, 'liftedTo' | 'sessionSshRemoteConfig'>,
 	tabId?: string
-): Promise<HostStopAnswer | undefined> {
+): Promise<MirroredStopAnswer | undefined> {
 	const target = hostedTargetOf(session);
 	return target ? interruptMirroredAgent(target.tabPeer, target.agentId, tabId) : undefined;
 }
