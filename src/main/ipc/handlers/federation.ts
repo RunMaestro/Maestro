@@ -11,7 +11,9 @@
  * peer refuse with `FEDERATION_NOT_RUNNING_MESSAGE`. Pushes go out on `federation:event` and
  * `federation:reset` (see `src/main/federation/index.ts`).
  *
- * DESKTOP-ONLY: no `federation:` channel is on the web-desktop allowlist (`bridgeDenyList.ts`).
+ * Web interface: the channels that drive a mirrored or hosted agent (`act`, `snapshot`,
+ * `transcript`, `reconnect`, the History reads and edits, and the `event` / `reset` pushes) are on
+ * the web-desktop allowlist (`bridgeDenyList.ts`). Host lifecycle and automatic Federation are not.
  */
 
 import { app, ipcMain } from 'electron';

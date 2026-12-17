@@ -72,6 +72,11 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:tags',
 	'git:worktreeInfo',
 	'groupChat:load',
+	'federation:historyGraph',
+	'federation:historyOffset',
+	'federation:historyPage',
+	'federation:snapshot',
+	'federation:transcript',
 	'history:reload',
 	'images:resolve',
 	'journey:path',
@@ -176,6 +181,8 @@ const BACKGROUND_CHANNELS = new Set([
 	'ompWorkbench:preloadCommands',
 	'ompWorkbench:getSessionSyncState',
 	'fs:cancelReadFile',
+	// A quiet re-ask of a host's agent list (`requestHostReport()`), safe to repeat.
+	'federation:reconnect',
 ]);
 
 /**

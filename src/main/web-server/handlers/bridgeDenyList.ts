@@ -55,6 +55,12 @@ const METHODS: Record<string, string> = {
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
+	// Driving a mirrored or hosted agent: the same input, transcript, and History the desktop
+	// uses, so a hosted agent works in a browser as a local or SSH agent does. Host lifecycle
+	// (lift, unlift, setupHost, stopHost, hostStatus, comeHome) and automatic Federation stay
+	// desktop + CLI only, as Crew's host setup does.
+	federation:
+		'act historyDelete historyGraph historyOffset historyPage historyUpdate reconnect snapshot transcript',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
@@ -131,6 +137,8 @@ const EVENTS: Record<string, string> = {
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
+	// The peer mirror's pushes, which keep a hosted agent's tabs and turns live.
+	federation: 'event reset',
 	git: 'commandOutput',
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',

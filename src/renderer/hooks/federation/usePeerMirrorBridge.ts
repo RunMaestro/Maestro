@@ -2,8 +2,9 @@
  * usePeerMirrorBridge - keep this window's `peerMirrorStore` in step with the main-process
  * Federation peer mirror. Mounted once, in App.
  *
- * Where there is no `window.maestro.federation` (the browser build) this
- * does nothing and the store stays empty. Otherwise it subscribes to `federation:event` FIRST and
+ * Where there is no `window.maestro.federation` this does nothing and the store stays empty. The
+ * browser build has it: the web bridge carries the mirror's reads and pushes, so a hosted agent
+ * works there as it does in the desktop. It subscribes to `federation:event` FIRST and
  * then loads the snapshot; pushes that arrive while the snapshot is in flight are replayed on top of
  * it, so nothing the service sent in between is lost. `federation:reset` empties the store.
  *
