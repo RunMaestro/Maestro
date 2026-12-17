@@ -34,7 +34,7 @@ import {
 	userEntryFate,
 	type TranscriptHostKind,
 } from '../../shared/maestro-lib/agents/rules';
-import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
+import { liveTurnKey, type LiveTurn } from '../../shared/maestro-lib/client/live-turn';
 import {
 	hostReportIsCurrent,
 	type PeerMirrorConnection,
@@ -984,6 +984,66 @@ export function endHostedTurnsHere(
 }
 
 /**
+ * Tabs the host reported busy and then, asked to stop them, said it had no turn on, by
+ * `sessionId:tabId`: when the host's record said the turn started (absent when it did not say),
+ * and when Stop asked here. A host whose stored record outlived its turn reports it running
+ * until something rewrites that record, and no Stop can end a turn that does not exist; without
+ * this the tab drew "Thinking" for half a day and every Stop answered "Stopped".
+ */
+const turnsNotOnHost = new Map<string, { hostStartedAt?: number; askedAt: number }>();
+
+/**
+ * The host answered Stop for `tabIds` without stopping them: each one it still reports busy is a
+ * stale report, drawn idle here (`hostedTurnsNotOnHost()`) until the host's record of it moves.
+ */
+export function noteHostedTurnsNotOnHost(
+	sessionId: string,
+	tabIds: readonly string[],
+	host: AgentRecord | undefined,
+	now = Date.now()
+): void {
+	for (const tabId of tabIds) {
+		const hostTab = host?.aiTabs?.find((tab) => tab.id === tabId);
+		if (hostTab?.state !== 'busy') continue;
+		turnsNotOnHost.set(cutKey(sessionId, tabId), {
+			...(hostTab.thinkingStartTime !== undefined
+				? { hostStartedAt: hostTab.thinkingStartTime }
+				: {}),
+			askedAt: now,
+		});
+	}
+}
+
+/**
+ * The tabs of `sessionId` whose busy report the host disowned and still repeats unchanged. One is
+ * forgotten as soon as the host reports it idle, reports a different turn start, or streams a turn
+ * on it that began after the Stop: a real turn always draws.
+ */
+export function hostedTurnsNotOnHost(
+	sessionId: string,
+	host: AgentRecord,
+	liveTurns: Readonly<Record<string, LiveTurn>> | undefined
+): ReadonlySet<string> | undefined {
+	let tabs: Set<string> | undefined;
+	for (const [key, noted] of [...turnsNotOnHost]) {
+		if (!key.startsWith(`${sessionId}:`)) continue;
+		const tabId = key.slice(sessionId.length + 1);
+		const hostTab = host.aiTabs?.find((tab) => tab.id === tabId);
+		const live = liveTurns?.[liveTurnKey(host.id, tabId)];
+		if (
+			hostTab?.state !== 'busy' ||
+			hostTab.thinkingStartTime !== noted.hostStartedAt ||
+			(live?.busy === true && live.startedAt > noted.askedAt)
+		) {
+			turnsNotOnHost.delete(key);
+			continue;
+		}
+		(tabs ??= new Set()).add(tabId);
+	}
+	return tabs;
+}
+
+/**
  * Forget every cut, stop, and link error of a record that no longer runs on a host this mirror
  * holds (`hostedIds`): the agent was deleted, moved back, or its peer removed. A resend still
  * waiting on such a cut is told `unknown`, which ends its wait timer and keeps its message. Nothing
@@ -1001,6 +1061,7 @@ export function pruneHostedLinkLoss(hostedIds: ReadonlySet<string>): void {
 	for (const key of [...erroredResends.keys()]) if (gone(key)) erroredResends.delete(key);
 	for (const id of [...linkErrors.keys()]) if (!hostedIds.has(id)) linkErrors.delete(id);
 	for (const id of [...endedHere.keys()]) if (!hostedIds.has(id)) endedHere.delete(id);
+	for (const key of [...turnsNotOnHost.keys()]) if (gone(key)) turnsNotOnHost.delete(key);
 }
 
 /** Test-only: forget every cut turn and local stop. */
@@ -1012,4 +1073,5 @@ export function __resetHostedLinkLossForTests(): void {
 	erroredResends.clear();
 	clearHostReportRequests();
 	endedHere.clear();
+	turnsNotOnHost.clear();
 }

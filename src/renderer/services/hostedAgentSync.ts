@@ -74,6 +74,7 @@ import { readMirrorTranscript } from './peerMirror';
 import {
 	hostLinkLostError,
 	hostedTurnsEndedHere,
+	hostedTurnsNotOnHost,
 	hostedCutsKept,
 	noteHostedTurnsCut,
 	pruneHostedLinkLoss,
@@ -311,7 +312,14 @@ export function syncHostedAgents(): void {
 		if (hosted.connected) createPendingHostTabs(session);
 		// The host is back: a kept message's retry fires now (R18).
 		noteHostConnected(session.id, hosted.connected);
-		const endedHere = hostedTurnsEndedHere(session.id, hosted.connected);
+		// A tab drawn idle while its host reports it busy: stopped here while the host could not be
+		// told, or a busy report the host disowned when told to stop it.
+		const stoppedHere = hostedTurnsEndedHere(session.id, hosted.connected);
+		const notOnHost = hostedTurnsNotOnHost(session.id, hosted.link.agent, hosted.input.liveTurns);
+		const endedHere =
+			stoppedHere && notOnHost
+				? new Set([...stoppedHere, ...notOnHost])
+				: (stoppedHere ?? notOnHost);
 		const keptCuts = linkLost ? hostedCutsKept(session.id) : undefined;
 		// The unread rule reads whether this agent is the one on screen, as a local tab's does.
 		const input: HostedProjectionInput = {

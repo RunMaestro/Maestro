@@ -336,12 +336,19 @@ export async function sendToMirroredTab(
 	return result?.kind === 'send' ? result.receipt : null;
 }
 
+/** What a host answered to Stop, as this machine reads it. */
+export interface MirroredStopAnswer extends HostStopAnswer {
+	/** The tabs Stop asked the host to end that it said had no turn to end. */
+	notStoppedTabIds: string[];
+}
+
 /** Stop a mirrored tab's turn, or every busy tab of the agent without `tabId` (the Stop pill). */
+
 export async function interruptMirroredAgent(
 	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId?: string
-): Promise<HostStopAnswer | undefined> {
+): Promise<MirroredStopAnswer | undefined> {
 	const result = await actOnMirroredAgent(
 		peerId,
 		agentId,
@@ -350,7 +357,10 @@ export async function interruptMirroredAgent(
 	if (result?.kind !== 'interrupt') return undefined;
 	// What the host said of its queue at the Stop (M25, M27), for the consults it may have ended.
 	const { waitingAtStop, stoppedItemIds, queueFramesTrail } = result;
+	// Over IPC, unchecked: an answer that names no tabs says nothing was left running.
+	const stopped = new Set(result.stoppedTabIds ?? []);
 	return {
+		notStoppedTabIds: (result.targetTabIds ?? []).filter((id) => !stopped.has(id)),
 		...(waitingAtStop ? { waitingAtStop } : {}),
 		...(stoppedItemIds ? { stoppedItemIds } : {}),
 		...(queueFramesTrail ? { queueFramesTrail } : {}),

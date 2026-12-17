@@ -84,6 +84,41 @@ export function isAgentBusy(
 }
 
 /**
+ * The state main reports for one AI tab: `busy` exactly while a turn process runs on it (or, on
+ * the active tab, while the CLI drives a playbook), never because a stored record says so.
+ *
+ * A stored `busy` outlives its turn whenever a save skipped the renderer's persistence reset, and a
+ * Federation client draws whatever a desktop host reports: a host that served the stored field
+ * showed a finished tab "Thinking" for half a day, and a Stop found nothing to end. Without a
+ * process table (startup, a test double) main cannot tell, so the stored state stands.
+ */
+export function reportedAiTabState<S>(
+	processManager: ProcessLivenessProbe | null | undefined,
+	agentId: string,
+	tab: { id: string; state?: S },
+	isActiveTab: boolean,
+	cliBusy = false
+): S | 'busy' | 'idle' | undefined {
+	if (
+		isAiTabProcessActive(processManager, agentId, tab.id, isActiveTab) ||
+		(isActiveTab && cliBusy)
+	)
+		return 'busy';
+	return processManager && tab.state === 'busy' ? 'idle' : tab.state;
+}
+
+/** The agent-level twin of `reportedAiTabState`: live work first, a stored `busy` never. */
+export function reportedAgentState<S>(
+	session: AgentBusyProbeSession,
+	storedState: S,
+	processManager: ProcessLivenessProbe | null | undefined,
+	cliBusySessionIds?: ReadonlySet<string>
+): S | 'busy' | 'idle' {
+	if (isAgentBusy(session, processManager, cliBusySessionIds)) return 'busy';
+	return processManager && storedState === 'busy' ? 'idle' : storedState;
+}
+
+/**
  * The slice of ProcessManager a stop needs to watch its turns exit: the whole
  * table to snapshot from, and a keyed read to poll.
  */

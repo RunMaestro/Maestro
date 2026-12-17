@@ -9,7 +9,11 @@ import type { StoredSession } from '../../stores/types';
 import type { Group } from '../../../shared/types';
 import { asThinkingMode } from '../../../shared/types';
 import { getCliBusyFingerprint, getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
-import { isAgentBusy, isAiTabProcessActive } from '../../utils/agent-busy';
+import {
+	isAiTabProcessActive,
+	reportedAgentState,
+	reportedAiTabState,
+} from '../../utils/agent-busy';
 import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { getHeadlessAgentActivity } from '../../utils/headless-agent-activity';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
@@ -280,9 +284,15 @@ export function registerSessionCallbacks(
 			}
 
 			// Map aiTabs to web-safe format (strip logs to reduce payload)
+			const cliBusy = cliBusySessionIds.has(s.id);
 			const aiTabs =
 				s.aiTabs?.map((tab: any) => {
 					const retryPending = isAiTabRetryPending(s.id, tab.id);
+					// A Federation client draws this as the tab's turn: a stored `busy` with no
+					// process behind it would show a finished turn running until the record changed.
+					const state =
+						reportedAiTabState(processManager, s.id, tab, tab.id === s.activeTabId, cliBusy) ||
+						'idle';
 					if (shouldTrackRevision && retryPending && typeof tab.id === 'string') {
 						retryIds ??= [];
 						retryIds.push(`${s.id}:${tab.id}`);
@@ -297,8 +307,8 @@ export function registerSessionCallbacks(
 						inputValue: tab.inputValue || '',
 						usageStats: tab.usageStats || null,
 						createdAt: tab.createdAt,
-						state: tab.state || 'idle',
-						thinkingStartTime: tab.thinkingStartTime || null,
+						state,
+						thinkingStartTime: (state === 'busy' && tab.thinkingStartTime) || null,
 						// Whether this desktop's own retry holds the tab's failed turn: a Federation client
 						// reads it, not the transcript's retry card alone, which outlives a retry lost to a
 						// restart (R56).
@@ -316,7 +326,7 @@ export function registerSessionCallbacks(
 				id: s.id,
 				name: s.name,
 				toolType: s.toolType,
-				state: isAgentBusy(s, processManager, cliBusySessionIds) ? 'busy' : s.state,
+				state: reportedAgentState(s, s.state, processManager, cliBusySessionIds),
 				inputMode: s.inputMode,
 				cwd: s.cwd,
 				// Claude token-source selection, so web-initiated group chat
@@ -467,13 +477,15 @@ export function registerSessionCallbacks(
 						tab.id,
 						isActiveTab
 					);
-					const processActive = managedProcessActive || (isActiveTab && cliBusy);
+					const reported = reportedAiTabState(
+						processManager,
+						s.id,
+						{ id: tab.id, state: tab.state },
+						isActiveTab,
+						cliBusy
+					);
 					const state =
-						tab.state === 'busy' || processActive
-							? ('busy' as const)
-							: tab.state === 'idle'
-								? ('idle' as const)
-								: ('unknown' as const);
+						reported === 'busy' || reported === 'idle' ? reported : ('unknown' as const);
 					entries.push({
 						tabId: tab.id,
 						sessionId: tab.id,
@@ -734,7 +746,7 @@ export function registerSessionCallbacks(
 				...(selectedTab ? inspectTabProvider(selectedTab as any, session) : {}),
 				name: session.name,
 				toolType: session.toolType,
-				state: isAgentBusy(session, getProcessManager()) ? 'busy' : session.state,
+				state: reportedAgentState(session, session.state, getProcessManager()),
 				inputMode: session.inputMode,
 				cwd: session.cwd,
 				aiLogs,
