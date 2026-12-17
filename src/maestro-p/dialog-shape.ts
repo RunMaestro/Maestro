@@ -37,6 +37,23 @@ export const DIALOG_FOOTER_ROW_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cance
 // A selector or the input editor's prompt.
 const SELECTOR_ROW_REGEX = /^[\s│]*[›❯]/;
 
+// The rule claude draws right above a dialog's heading, as wide as the dialog.
+const DIALOG_TOP_RULE_REGEX = /^─{40,}/;
+
+/**
+ * `rows` from the heading down, without what claude draws to the right of the
+ * dialog. On a wide screen claude (2.1.351) shows a pane of file changes there,
+ * with or without a `│` divider, and its text on the dialog's rows would read as
+ * text the dialog never draws. The rule above the heading gives the width; a
+ * dialog with no such rule is returned whole.
+ */
+function dialogRows(rows: string[], heading: number): string[] {
+	const fromHeading = rows.slice(heading);
+	const width = DIALOG_TOP_RULE_REGEX.exec(rows[heading - 1] ?? '')?.[0].length;
+	if (width === undefined) return fromHeading;
+	return fromHeading.map((row) => row.slice(0, width).trimEnd());
+}
+
 export function readDialogShape(screen: string, shape: DialogShape): DialogShapeRead {
 	const rows = screen.split('\n');
 	let heading = -1;
@@ -47,7 +64,8 @@ export function readDialogShape(screen: string, shape: DialogShape): DialogShape
 		}
 	}
 	if (heading < 0) return { kind: 'none' };
-	const below = rows.slice(heading + 1);
+	const dialog = dialogRows(rows, heading);
+	const below = dialog.slice(1);
 	const target = below.findIndex((row) => shape.target.test(row));
 	if (target < 0) {
 		const foreignSelector = below.some(
@@ -60,7 +78,7 @@ export function readDialogShape(screen: string, shape: DialogShape): DialogShape
 		.some(
 			(row) => row.trim() !== '' && !shape.option.test(row) && !DIALOG_FOOTER_ROW_REGEX.test(row)
 		);
-	return foreignTail ? { kind: 'none' } : { kind: 'shown', rows: rows.slice(heading) };
+	return foreignTail ? { kind: 'none' } : { kind: 'shown', rows: dialog };
 }
 
 /**

@@ -1404,7 +1404,7 @@ describe('TuiDriver', () => {
 			feed(inkRepaint(6, ['❯ Continue', '  Go Back', '', copyFooter, '', '']));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
-			expect(answered).toHaveBeenLastCalledWith('account-switch-copy-confirm');
+			expect(answered).toHaveBeenLastCalledWith('account-switch-copy');
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			// The tap interval fires before claude paints the editor (the capture had
@@ -1436,6 +1436,99 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
 			expect(blocked).not.toHaveBeenCalled();
+		});
+
+		it('answers the account, copy and LSP plugin dialogs of a resume with the built-ins alone', async () => {
+			// Rows captured from claude 2.1.348 and 2.1.351 resuming a conversation
+			// another account started. The LSP plugin recommendation follows "Copied
+			// to ..." and parked every resumed turn until ready-timeout, since a
+			// resumed run never taps blind. It is drawn in the main area, with the
+			// file-changes pane to its right.
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+
+			feed(
+				inkFrame([
+					'  This session belongs to another account',
+					'',
+					'  Started as    another account',
+					'  Logged in as  me@example.com',
+					'',
+					'    Exit Claude Code',
+					'    Change login',
+					'  ❯ Copy to me@example.com and continue',
+					'',
+					'',
+					'  enter to confirm · esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\r']);
+
+			const copyRows = (selected: 'Continue' | 'Go Back') => [
+				'  Copy this session to me@example.com?',
+				'',
+				'  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.',
+				'',
+				`  ${selected === 'Continue' ? '❯' : ' '} Continue`,
+				`  ${selected === 'Go Back' ? '❯' : ' '} Go Back`,
+				'',
+				'',
+				'  enter to confirm · esc to cancel',
+				'',
+				'',
+			];
+			feed(inkRepaint(11, copyRows('Go Back')));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			// One arrow key, whichever way the driver reaches "Continue".
+			expect(writes()).toHaveLength(2);
+			expect(writes()[1]).toMatch(/^\x1b\[[AB]$/);
+			feed(inkRepaint(11, copyRows('Continue')));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes().slice(2)).toEqual(['\r']);
+			expect(answered).toHaveBeenLastCalledWith('account-switch-copy');
+
+			const width = 200;
+			const mainWidth = 110;
+			const pane = ' +4 files edited before this session (show)';
+			feed(
+				inkRepaint(11, [
+					'∷ Copied to me@example.com. The original stays with the account that started it.',
+					'',
+					'─'.repeat(mainWidth),
+					'  LSP plugin recommendation',
+					'',
+					'  LSP provides code intelligence like go-to-definition and error checking',
+					'',
+					'  Plugin: typescript-lsp',
+					'  Marketplace: claude-plugins-official',
+					'  Triggered by: .mjs files',
+					'  Description: TypeScript/JavaScript language server for enhanced code intelligence',
+					'',
+					'  Plugins can run code on your computer, with access to your files and shell.',
+					'  Install this LSP plugin?',
+					'  ❯ 1. Not now',
+					'    2. Yes, install',
+					'    3. Never for this plugin',
+					'    4. Disable all LSP recommendations',
+					`${''.padEnd(mainWidth)}${pane}`,
+					'  enter to confirm · esc to cancel',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes().slice(3)).toEqual(['\r']);
+			expect(answered).toHaveBeenLastCalledWith('lsp-recommendation');
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(
+				`\x1b[18A\r\x1b[J${inkFrame(['─'.repeat(width), '❯ ', '─'.repeat(width), '  ⏵⏵ bypass permissions on'])}`
+			);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toHaveLength(4);
 		});
 
 		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
