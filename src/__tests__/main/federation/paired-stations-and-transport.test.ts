@@ -1061,4 +1061,59 @@ describe('PeerMirrorService mixed SSH + paired stations, watermarks, anti-loop, 
 		});
 		expect(fake.providersModels).toHaveBeenCalledWith('claude-code', { refresh: true });
 	});
+
+	it('reconnectPairedStation rebuilds a revoked paired lease even when the origin did not change', async () => {
+		const revokedClient = makeFakeClient({
+			connectResult: {
+				ok: false,
+				error: {
+					code: 'pairing-revoked',
+					message: 'Paired access was revoked or not authorized for Federation',
+					method: 'connection.connect',
+				},
+			},
+		});
+		const healthyClient = makeFakeClient();
+		const station: PairedStationConfig = {
+			stationId: 'paired:revoked-studio',
+			displayName: 'Studio',
+			instanceId: 'inst-studio',
+			transport: { kind: 'lan', origin: 'http://192.168.1.60:56036' },
+			enabled: true,
+			createdAt: 100,
+		};
+
+		let attempts = 0;
+		const acquirePairedTransport = vi.fn(() => {
+			attempts++;
+			return makePairedLease(`${station.stationId}-${attempts}`, {
+				kind: 'paired',
+				wsUrl: 'ws://127.0.0.1:49202/.well-known/maestro/connect/ws',
+				credential: SAMPLE_CREDENTIAL,
+			});
+		});
+
+		const service = new PeerMirrorService({
+			readRemotes: () => [],
+			readPairedStations: () => [station],
+			acquireForward: vi.fn(),
+			acquirePairedTransport,
+			createClient: () => (attempts === 1 ? revokedClient.client : healthyClient.client),
+			push: vi.fn(),
+			reset: vi.fn(),
+			reprobeIntervalMs: 0,
+		});
+		cleanups.push(() => service.stop());
+
+		service.start();
+		await settle();
+		expect(service.snapshot().peers[0].connection).toBe('pairing-revoked');
+		expect(acquirePairedTransport).toHaveBeenCalledTimes(1);
+
+		// Re-pairing at the exact same origin forces the revoked lease to rebuild and connect.
+		service.reconnectPairedStation(station.stationId);
+		await settle();
+		expect(acquirePairedTransport).toHaveBeenCalledTimes(2);
+		expect(service.snapshot().peers[0].connection).toBe('connected');
+	});
 });

@@ -337,4 +337,54 @@ describe('federationStations main-process sync', () => {
 
 		stop();
 	});
+
+	it('rolls back overlapping station link failures independently so each station can retry', async () => {
+		const stationA = connectedPeer('paired:alpha', 'Alpha', 'alpha');
+		const stationB = connectedPeer('paired:beta', 'Beta', 'beta');
+		usePeerMirrorStore.getState().hydrate([stationA, stationB]);
+
+		const stop = followFederationStationLinks();
+		await flushMicrotasks();
+
+		let rejectA!: (err: Error) => void;
+		let rejectB!: (err: Error) => void;
+		linkStationMock
+			.mockImplementationOnce(
+				() =>
+					new Promise<LinkedStationRecord[]>((_resolve, reject) => {
+						rejectA = reject;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<LinkedStationRecord[]>((_resolve, reject) => {
+						rejectB = reject;
+					})
+			);
+
+		const pendingA = linkFederationStationAsync('paired:alpha');
+		const pendingB = linkFederationStationAsync('paired:beta');
+
+		// Both appear optimistically while in flight.
+		expect(useFederationStationStore.getState().links.map((item) => item.remoteId)).toEqual([
+			'paired:alpha',
+			'paired:beta',
+		]);
+
+		// Both saves fail -> each station rolls back independently, leaving no unsaved links behind.
+		rejectA(new Error('alpha disk full'));
+		rejectB(new Error('beta disk full'));
+		expect(await pendingA).toBe(false);
+		expect(await pendingB).toBe(false);
+		expect(useFederationStationStore.getState().links).toEqual([]);
+
+		// Retrying station A issues a fresh IPC write and persists cleanly.
+		expect(await linkFederationStationAsync('paired:alpha')).toBe(true);
+		expect(linkStationMock).toHaveBeenCalledTimes(3);
+		expect(useFederationStationStore.getState().links).toEqual([
+			expect.objectContaining({ remoteId: 'paired:alpha', linked: true }),
+		]);
+
+		stop();
+	});
 });

@@ -52,6 +52,10 @@ interface StationLink {
 }
 
 let linkMutationVersion = 0;
+const stationMutationVersions = new Map<string, number>();
+const pendingStationMutations = new Map<string, StationLink>();
+const pendingStationPromises = new Map<string, { linked: boolean; promise: Promise<boolean> }>();
+const rollbackTargets = new Map<string, StationLink | undefined>();
 
 function getStationsIpc(): FederationStationsIpc | undefined {
 	if (typeof window === 'undefined') return undefined;
@@ -161,7 +165,20 @@ function mergeCollapsedFlags(records: readonly LinkedStationRecord[]): StationLi
 }
 
 function applyMainStationLinks(records: readonly LinkedStationRecord[]): void {
-	useFederationStationStore.setState({ links: mergeCollapsedFlags(records) });
+	const merged = mergeCollapsedFlags(records);
+	if (pendingStationMutations.size === 0) {
+		useFederationStationStore.setState({ links: merged });
+		return;
+	}
+	const byRemoteId = new Map(merged.map((item) => [item.remoteId, item]));
+	const order = merged.map((item) => item.remoteId);
+	for (const [remoteId, pending] of pendingStationMutations) {
+		if (!byRemoteId.has(remoteId)) order.push(remoteId);
+		byRemoteId.set(remoteId, pending);
+	}
+	useFederationStationStore.setState({
+		links: order.map((remoteId) => byRemoteId.get(remoteId)!),
+	});
 }
 
 function getCurrentStationLinks(): StationLink[] {
@@ -314,9 +331,55 @@ export function followFederationStationLinks(): () => void {
 	};
 }
 
-function restoreStoreLinks(version: number, previousLinks: StationLink[]): void {
-	if (version === linkMutationVersion) {
-		useFederationStationStore.setState({ links: previousLinks });
+function beginPendingStationMutation(
+	remoteId: string,
+	nextLink: StationLink
+): { stationVersion: number } {
+	linkMutationVersion++;
+	const stationVersion = (stationMutationVersions.get(remoteId) ?? 0) + 1;
+	stationMutationVersions.set(remoteId, stationVersion);
+	if (!pendingStationMutations.has(remoteId)) {
+		const previousEntry = useFederationStationStore
+			.getState()
+			.links.find((item) => item.remoteId === remoteId);
+		rollbackTargets.set(remoteId, previousEntry);
+	}
+	pendingStationMutations.set(remoteId, nextLink);
+	upsertStoreLink(nextLink);
+	return { stationVersion };
+}
+
+function settlePendingStationSuccess(
+	remoteId: string,
+	stationVersion: number,
+	mainLinks: readonly LinkedStationRecord[]
+): void {
+	if (stationMutationVersions.get(remoteId) === stationVersion) {
+		pendingStationMutations.delete(remoteId);
+		pendingStationPromises.delete(remoteId);
+		rollbackTargets.delete(remoteId);
+	}
+	applyMainStationLinks(mainLinks);
+}
+
+function rollbackPendingStationFailure(remoteId: string, stationVersion: number): void {
+	if (stationMutationVersions.get(remoteId) !== stationVersion) return;
+	const rollbackTarget = rollbackTargets.get(remoteId);
+	pendingStationMutations.delete(remoteId);
+	pendingStationPromises.delete(remoteId);
+	rollbackTargets.delete(remoteId);
+	const current = useFederationStationStore.getState().links;
+	const index = current.findIndex((item) => item.remoteId === remoteId);
+	if (rollbackTarget) {
+		const links =
+			index >= 0
+				? [...current.slice(0, index), rollbackTarget, ...current.slice(index + 1)]
+				: [...current, rollbackTarget];
+		useFederationStationStore.setState({ links });
+	} else if (index >= 0) {
+		useFederationStationStore.setState({
+			links: [...current.slice(0, index), ...current.slice(index + 1)],
+		});
 	}
 }
 
@@ -327,6 +390,10 @@ function startLinkFederationStation(
 		return { started: false };
 	}
 	const current = getCurrentStationLinks();
+	const inflight = pendingStationPromises.get(remoteId);
+	if (inflight?.linked === true) {
+		return { started: true, persisted: inflight.promise };
+	}
 	if (current.some((link) => link.remoteId === remoteId && link.linked)) {
 		return { started: true, persisted: Promise.resolve(true) };
 	}
@@ -350,9 +417,7 @@ function startLinkFederationStation(
 		return { started: true, persisted: Promise.resolve(true) };
 	}
 
-	const previousLinks = useFederationStationStore.getState().links;
-	const version = ++linkMutationVersion;
-	upsertStoreLink(nextLink);
+	const { stationVersion } = beginPendingStationMutation(remoteId, nextLink);
 
 	const persisted = api
 		.linkStation({ remoteId, name: peer.name, peerId: peer.peerId })
@@ -362,20 +427,19 @@ function startLinkFederationStation(
 				mainLinks.some((item) => item.remoteId === remoteId && item.linked)
 			) {
 				removeLegacyStationLink(remoteId, collapsed);
-				if (version === linkMutationVersion) {
-					applyMainStationLinks(mainLinks);
-				}
+				settlePendingStationSuccess(remoteId, stationVersion, mainLinks);
 				return true;
 			}
-			restoreStoreLinks(version, previousLinks);
+			rollbackPendingStationFailure(remoteId, stationVersion);
 			return false;
 		})
 		.catch((error: unknown) => {
 			logger.warn('[Federation] Could not persist linked station to main', undefined, error);
-			restoreStoreLinks(version, previousLinks);
+			rollbackPendingStationFailure(remoteId, stationVersion);
 			return false;
 		});
 
+	pendingStationPromises.set(remoteId, { linked: true, promise: persisted });
 	return { started: true, persisted };
 }
 
@@ -406,6 +470,10 @@ function startUnlinkFederationStation(
 ): { started: false } | { started: true; persisted: Promise<boolean> } {
 	const link = getCurrentStationLinks().find((candidate) => candidate.remoteId === remoteId);
 	if (!link) return { started: false };
+	const inflight = pendingStationPromises.get(remoteId);
+	if (inflight?.linked === false) {
+		return { started: true, persisted: inflight.promise };
+	}
 	if (!link.linked) return { started: true, persisted: Promise.resolve(true) };
 	const nextLink: StationLink = { ...link, linked: false };
 	const api = getStationsIpc();
@@ -416,9 +484,7 @@ function startUnlinkFederationStation(
 		return { started: true, persisted: Promise.resolve(true) };
 	}
 
-	const previousLinks = useFederationStationStore.getState().links;
-	const version = ++linkMutationVersion;
-	upsertStoreLink(nextLink);
+	const { stationVersion } = beginPendingStationMutation(remoteId, nextLink);
 
 	const persisted = api
 		.unlinkStation(remoteId)
@@ -428,20 +494,19 @@ function startUnlinkFederationStation(
 				mainLinks.some((item) => item.remoteId === remoteId && !item.linked)
 			) {
 				removeLegacyStationLink(remoteId, link.collapsed);
-				if (version === linkMutationVersion) {
-					applyMainStationLinks(mainLinks);
-				}
+				settlePendingStationSuccess(remoteId, stationVersion, mainLinks);
 				return true;
 			}
-			restoreStoreLinks(version, previousLinks);
+			rollbackPendingStationFailure(remoteId, stationVersion);
 			return false;
 		})
 		.catch((error: unknown) => {
 			logger.warn('[Federation] Could not persist station unlink to main', undefined, error);
-			restoreStoreLinks(version, previousLinks);
+			rollbackPendingStationFailure(remoteId, stationVersion);
 			return false;
 		});
 
+	pendingStationPromises.set(remoteId, { linked: false, promise: persisted });
 	return { started: true, persisted };
 }
 

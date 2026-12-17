@@ -85,8 +85,8 @@ export interface FederationPairingSessionDeps {
 	selfInstanceId?: () => string | undefined;
 	/** Broadcast helper for desktop-only `federation:pairState` and `federation:stationsChanged`. */
 	safeSend?: SafeSendFn;
-	/** Trigger peer mirror reconciliation after a station is paired. */
-	reconcilePeerMirror?: () => void;
+	/** Trigger peer mirror reconciliation (or forced paired station reconnect) after a station is paired. */
+	reconcilePeerMirror?: (stationId?: string) => void;
 	/** Clock seam for tests. */
 	now?: () => number;
 	/** Test seam for substituting `DiscoveryController`. */
@@ -124,7 +124,10 @@ export function createDefaultFederationPairingSession(
 		stationsStore: getFederationStationsStore(),
 		credentials: getFederationDeviceCredentials(),
 		safeSend,
-		reconcilePeerMirror: () => getPeerMirrorService()?.reconcile(),
+		reconcilePeerMirror: (stationId) =>
+			stationId
+				? getPeerMirrorService()?.reconnectPairedStation(stationId)
+				: getPeerMirrorService()?.reconcile(),
 	});
 }
 
@@ -257,9 +260,9 @@ export class FederationPairingSession {
 		const links = await this.deps.stationsStore.list();
 		this.deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
 		if (this.deps.reconcilePeerMirror) {
-			this.deps.reconcilePeerMirror();
+			this.deps.reconcilePeerMirror(saved.stationId);
 		} else {
-			getPeerMirrorService()?.reconcile();
+			getPeerMirrorService()?.reconnectPairedStation(saved.stationId);
 		}
 		return saved;
 	}
@@ -311,6 +314,18 @@ export class FederationPairingSession {
 
 	async request(payload: FederationPairRequestPayload): Promise<DiscoveryPairingState> {
 		this.completionError = undefined;
+		if (!payload.silent) {
+			const candidate = this.controller
+				.snapshot()
+				.discovery.candidates.find((item) => item.key === payload.key);
+			if (candidate) {
+				await this.deps.credentials.forget(candidate.endpoint, undefined, 'federation');
+				const existing = this.deps.pairedStationsStore.findByInstanceId(candidate.id);
+				if (existing && existing.transport.origin !== candidate.endpoint) {
+					await this.deps.credentials.forget(existing.transport.origin, undefined, 'federation');
+				}
+			}
+		}
 		await this.controller.control('pair-request', payload);
 		if (this.pendingCompletion) {
 			await this.pendingCompletion;

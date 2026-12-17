@@ -736,4 +736,79 @@ describe('FederationPairingSession', () => {
 		await session.flushPending();
 		expect(session.status().pairing.phase).toBe('connected');
 	});
+
+	it('forgets any saved federation credential before interactive pair-request and passes stationId to reconcilePeerMirror', async () => {
+		const forgetMock = vi.fn(async () => undefined);
+		const testCredentials = { forget: forgetMock } as unknown as DeviceCredentials;
+		const reconcilePeerMirror = vi.fn();
+
+		await pairedStationsStore.upsert({
+			stationId: 'paired:revoked-1',
+			displayName: 'Studio Mac',
+			instanceId: 'remote-studio-mac',
+			transport: {
+				kind: 'tailscale',
+				origin: 'http://100.64.0.99:4123',
+				tailscaleNodeId: 'node-studio',
+			},
+			enabled: true,
+			createdAt: 1_700_000_000_000,
+		});
+
+		const stateWithCandidate: DiscoveryPairingState = {
+			discovery: {
+				running: true,
+				generation: 3,
+				candidates: [
+					{
+						key: 'ts:studio',
+						id: 'remote-studio-mac',
+						name: 'Studio Mac',
+						endpoint: 'http://100.64.0.99:4123',
+						source: 'tailscale',
+						expiresAt: Date.now() + 60_000,
+						availability: 'ready',
+					},
+				],
+				errors: [],
+				sources: {},
+			},
+			pairing: { phase: 'awaiting-host' },
+		};
+		const controlMock = vi.fn(async () => undefined);
+		const fakeController: PairingControllerLike = {
+			snapshot: vi.fn(() => stateWithCandidate),
+			control: controlMock,
+			close: vi.fn(),
+		};
+
+		const session = new FederationPairingSession({
+			pairedStationsStore,
+			stationsStore,
+			credentials: testCredentials,
+			reconcilePeerMirror,
+			createController: () => fakeController,
+		});
+
+		await session.request({ key: 'ts:studio', generation: 3, name: 'Studio Mac' });
+		expect(forgetMock).toHaveBeenCalledWith('http://100.64.0.99:4123', undefined, 'federation');
+		expect(forgetMock.mock.invocationCallOrder[0]).toBeLessThan(
+			controlMock.mock.invocationCallOrder[0]
+		);
+
+		const saved = await session.completeConnection({
+			profile: {
+				id: 'ts:studio',
+				name: 'Studio Mac',
+				transport: 'tailscale',
+				url: 'http://100.64.0.99:4123/.well-known/maestro/connect',
+				instanceId: 'remote-studio-mac',
+			},
+			capabilities: ['sessions'],
+			credential: 'new-cred-token',
+			peerId: 'node-studio',
+		});
+		expect(saved.stationId).toBe('paired:revoked-1');
+		expect(reconcilePeerMirror).toHaveBeenCalledWith('paired:revoked-1');
+	});
 });

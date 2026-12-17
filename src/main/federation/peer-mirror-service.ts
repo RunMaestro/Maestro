@@ -445,6 +445,18 @@ export class PeerMirrorService {
 	}
 
 	/**
+	 * Force a paired station to tear down and rebuild its transport lease (for example after
+	 * re-pairing a host whose previous credential was revoked at the same address).
+	 */
+	reconnectPairedStation(stationId: string): void {
+		const existing = this.entries.get(stationId);
+		if (existing?.source.kind === 'paired') {
+			this.drop(stationId);
+		}
+		this.reconcile();
+	}
+
+	/**
 	 * Whether this service holds a live connection to the peer on `remoteId` right now. The SSH
 	 * reachability tracker reads it: a held connection proves the remote is up, so a failed dial
 	 * beside it is a transport hiccup, not an outage.
