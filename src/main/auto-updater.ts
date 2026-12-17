@@ -428,6 +428,35 @@ function sendStatusToRenderer(): void {
 }
 
 /**
+ * Invoke `quitAndInstall(false, true)` while capturing both synchronous throws
+ * and synchronous `'error'` events emitted by electron-updater.
+ */
+function runQuitAndInstall(
+	autoUpdater: AppUpdater,
+	context: { operation: string; version?: string }
+): Error | null {
+	const install: { error: Error | null } = { error: null };
+	const noteInstallError = (err?: unknown) => {
+		install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
+	};
+	autoUpdater.once('error', noteInstallError);
+	try {
+		autoUpdater.quitAndInstall(false, true);
+	} catch (err) {
+		noteInstallError(err);
+		void captureException(err instanceof Error ? err : new Error(String(err)), {
+			module: 'AutoUpdater',
+			operation: context.operation,
+			...(context.version !== undefined && { version: context.version }),
+			platform: process.platform,
+		});
+	} finally {
+		autoUpdater.removeListener('error', noteInstallError);
+	}
+	return install.error;
+}
+
+/**
  * Set up IPC handlers for update operations
  */
 function setupIpcHandlers(): void {
@@ -593,38 +622,23 @@ function setupIpcHandlers(): void {
 			// would find the lock taken, hand its argv to us, and exit, so Maestro
 			// closed without relaunching (#2223). Release the lock first, and take it
 			// back if the install failed and this process keeps running.
-			// An object, not a `let`: TypeScript does not see the listener assign it.
-			const install: { error: Error | null } = { error: null };
-			const noteInstallError = (err?: unknown) => {
-				install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
-			};
 			if (appImage) app.releaseSingleInstanceLock();
 			// Watch synchronous updater error events on every platform (including
 			// Windows and macOS) so a failed quitAndInstall never returns accepted: true
 			// and leaves restartCommitted stuck set while the app stays open.
-			autoUpdater.once('error', noteInstallError);
-			try {
-				autoUpdater.quitAndInstall(false, true);
-			} catch (err) {
-				noteInstallError(err);
-				void captureException(err instanceof Error ? err : new Error(String(err)), {
-					module: 'AutoUpdater',
-					operation: 'updates:install',
-					version,
-					platform: process.platform,
-				});
-			} finally {
-				autoUpdater.removeListener('error', noteInstallError);
-				if (appImage && install.error) app.requestSingleInstanceLock();
-			}
+			const installError = runQuitAndInstall(autoUpdater, {
+				operation: 'updates:install',
+				version,
+			});
+			if (appImage && installError) app.requestSingleInstanceLock();
 			// electron-updater reports a failed package manager run as a bare
 			// "Command sudo exited with code 1" and does not quit. Replace it with
 			// the steps that still get the update installed.
-			if (install.error) {
+			if (installError) {
 				onInstallFailed?.();
 				if (systemPackage) {
 					const error = describeLinuxInstallFailure(
-						`the package manager did not finish (${install.error.message})`,
+						`the package manager did not finish (${installError.message})`,
 						packageType,
 						downloadedFile
 					);
@@ -636,7 +650,7 @@ function setupIpcHandlers(): void {
 					sendStatusToRenderer();
 					return { accepted: false, error };
 				}
-				return { accepted: false, error: install.error.message };
+				return { accepted: false, error: installError.message };
 			}
 			// Keep tracking the install after quitAndInstall() returns so a late
 			// asynchronous error (e.g. macOS MacUpdater failing after handoff) resets
@@ -823,7 +837,7 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 			const result = await withUpdateRetry('connection update check', () =>
 				updater.checkForUpdates()
 			);
-			const current = require('electron').app.getVersion();
+			const current = app.getVersion();
 			const newer =
 				result?.updateInfo?.version && require('semver').gt(result.updateInfo.version, current);
 			connectionUpdate = newer
@@ -858,7 +872,11 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 		} else {
 			if (connectionUpdate.status !== 'downloaded') throw new Error('Download an update first.');
 			onBeforeQuitAndInstall?.();
-			updater.quitAndInstall(false, true);
+			const installError = runQuitAndInstall(updater, { operation: 'connection:install' });
+			if (installError) {
+				onInstallFailed?.();
+				throw installError;
+			}
 		}
 	} catch (error) {
 		connectionUpdate = {

@@ -553,6 +553,55 @@ describe('main/auto-updater', () => {
 			expect(mockDiscardAutoRunRestartAttempt).toHaveBeenCalledWith('att-first');
 		});
 
+		it('clears restart commitment and reports error when connectionUpdateAction("install") fails via error event', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				onInstallFailed,
+			});
+
+			// Prepare downloaded state in connectionUpdateAction.
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			// First test: error event emitted during quitAndInstall clears commitment and sets error status.
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {
+				errorListener?.(new Error('NSIS failed'));
+			});
+			const failedResult = await connectionUpdateAction('install');
+			expect(onBeforeQuitAndInstall).toHaveBeenCalledTimes(1);
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(failedResult.status).toBe('error');
+			expect(failedResult.message).toContain('NSIS failed');
+
+			// Second test: successful handoff keeps commitment set (does not call onInstallFailed).
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {});
+			const okResult = await connectionUpdateAction('install');
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(okResult.status).toBe('downloaded');
+		});
+
 		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
 			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');
