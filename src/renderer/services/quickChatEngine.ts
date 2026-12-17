@@ -49,6 +49,7 @@ import {
 	useSessionStore,
 	getSessionById,
 	getSessionAiTab,
+	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
 } from '../stores/sessionStore';
@@ -775,9 +776,7 @@ function applyPersistence(session: Session, tab: AITab, persistent: boolean): st
 			const revealed = revealAiTab(s, tab.id);
 			return {
 				...revealed,
-				aiTabs: revealed.aiTabs.map((t) =>
-					t.id === tab.id ? { ...t, saveToHistory: saveToHistoryFor(true) } : t
-				),
+				aiTabs: mapSessionTab(revealed.aiTabs, tab.id, { saveToHistory: saveToHistoryFor(true) }),
 			};
 		});
 		return null;
@@ -789,9 +788,10 @@ function applyPersistence(session: Session, tab: AITab, persistent: boolean): st
 	updateSessionWith(session.id, (s) => ({
 		...s,
 		...(s.activeTabId === tab.id && fallback ? aiTabFocusFields(fallback.id) : {}),
-		aiTabs: s.aiTabs.map((t) =>
-			t.id === tab.id ? { ...t, hidden: true, saveToHistory: saveToHistoryFor(false) } : t
-		),
+		aiTabs: mapSessionTab(s.aiTabs, tab.id, {
+			hidden: true,
+			saveToHistory: saveToHistoryFor(false),
+		}),
 	}));
 	return null;
 }

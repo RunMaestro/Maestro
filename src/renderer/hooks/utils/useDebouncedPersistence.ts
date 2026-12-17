@@ -42,7 +42,7 @@ import {
 	isEphemeralBrowserTab,
 	sanitizeBrowserTabForPersistence,
 } from '../../utils/browserTabPersistence';
-import { useSessionStore } from '../../stores/sessionStore';
+import { useSessionStore, mapSessionTab } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
@@ -1267,16 +1267,11 @@ export function useDebouncedPersistence(
 						...existingPeer,
 						...(hydratedTab
 							? {
-									aiTabs: existingPeer.aiTabs.map((tab) =>
-										tab.id === hydratedTab.id
-											? {
-													...tab,
-													logs: hydratedTab.logs,
-													agentSessionId: hydratedTab.agentSessionId,
-													usageStats: hydratedTab.usageStats,
-												}
-											: tab
-									),
+									aiTabs: mapSessionTab(existingPeer.aiTabs, hydratedTab.id, {
+										logs: hydratedTab.logs,
+										agentSessionId: hydratedTab.agentSessionId,
+										usageStats: hydratedTab.usageStats,
+									}),
 								}
 							: {}),
 						...(detail.hydratedCommands

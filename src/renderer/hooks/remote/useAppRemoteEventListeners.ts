@@ -13,7 +13,12 @@ import {
 } from '../../services/providerTranslation';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
-import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectSessionById,
+	mapSessionTab,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	archiveConversation,
@@ -1770,8 +1775,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 				const applyTabPatch = (s: Session): Session => ({
 					...s,
-					aiTabs: s.aiTabs.map((t) => {
-						if (t.id !== targetTabId) return t;
+					aiTabs: mapSessionTab(s.aiTabs, targetTabId, (t) => {
 						const next = { ...t, ...tabPatch };
 						if ('agentSessionId' in tabPatch && tabPatch.agentSessionId !== t.agentSessionId) {
 							next.nativeSessionBinding = undefined;

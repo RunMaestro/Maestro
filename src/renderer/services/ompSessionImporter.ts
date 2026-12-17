@@ -14,7 +14,7 @@ import {
 } from '../../shared/bridgeError';
 import { writeCachedTabTail } from './webTranscriptCache';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
-import { useSessionStore } from '../stores/sessionStore';
+import { updateAiTab, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
@@ -444,18 +444,10 @@ async function refreshTabFromExternalSessionInner(
 			if (isWebDesktop()) {
 				writeCachedTabTail(maestroSessionId, tabId, authoritativeLogs);
 			}
-			useSessionStore.getState().setSessions((prev) =>
-				prev.map((s) => {
-					if (s.id !== maestroSessionId) return s;
-					return {
-						...s,
-						aiTabs: s.aiTabs.map((t) =>
-							t.id === tabId && t.state !== 'busy' && t.agentSessionId === expectedAgentSessionId
-								? { ...t, logs: authoritativeLogs }
-								: t
-						),
-					};
-				})
+			updateAiTab(maestroSessionId, tabId, (t) =>
+				t.state !== 'busy' && t.agentSessionId === expectedAgentSessionId
+					? { ...t, logs: authoritativeLogs }
+					: t
 			);
 		}
 
