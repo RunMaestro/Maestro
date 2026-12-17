@@ -806,4 +806,57 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(window.maestro.autorun.discardRestartResume).toHaveBeenCalledWith(entries[0]!.attemptId);
 		expect(window.maestro.updates.install).not.toHaveBeenCalled();
 	});
+
+	it('keeps restart controls disabled while accepted handoff is pending and re-enables them after a late install error', async () => {
+		startResumableRun();
+		(window.maestro.updates.install as any).mockResolvedValueOnce({ accepted: true });
+
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+
+		// Re-open the busy warning while the accepted handoff is still pending: controls stay disabled.
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Restart and Resume Auto Run').closest('button')).toBeDisabled();
+		expect(screen.getByText('Cancel').closest('button')).toBeDisabled();
+		expect(screen.getByText('Restart When Idle').closest('button')).toBeDisabled();
+
+		// Late install error arrives, then update is downloaded again: controls are re-enabled.
+		act(() => {
+			statusCallback!({ status: 'error', error: 'Native updater failed to apply' });
+		});
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		expect(screen.getByText('Restart and Resume Auto Run').closest('button')).not.toBeDisabled();
+		expect(screen.getByText('Cancel').closest('button')).not.toBeDisabled();
+		expect(screen.getByText('Restart When Idle').closest('button')).not.toBeDisabled();
+	});
 });

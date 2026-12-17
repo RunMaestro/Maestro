@@ -193,8 +193,11 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		const applyStatus = (status: UpdateStatus) => {
 			if (cancelled) return;
 			setDownloadStatus(status);
-			if (status.status === 'error' && status.error) {
-				setDownloadError(status.error);
+			if (status.status === 'error') {
+				setSavingAutoRuns(false);
+				if (status.error) {
+					setDownloadError(status.error);
+				}
 			}
 		};
 		const unsubscribe = window.maestro.updates.onStatus((status) => {
