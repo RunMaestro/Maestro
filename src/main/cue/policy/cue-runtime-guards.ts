@@ -54,6 +54,9 @@ export interface CueUsageBudgetSample {
 	timestamp?: number;
 }
 
+/** Runtime guards a `cue.risk.cost-or-rate-cap-bypass` waiver can lift. */
+export type CueLiftableGuardKind = 'cost_cap' | 'rate_limit';
+
 export interface CueDailyBudgetLimits {
 	maxCostUsdPerDay?: number | null;
 	maxTokensPerDay?: number | null;
@@ -108,6 +111,14 @@ interface TimedGrant {
 	amount: number;
 	expiresAt: number;
 	waiverId?: string;
+}
+
+function guardLiftKey(
+	guardKind: CueLiftableGuardKind,
+	subKey: string,
+	pipelineName: string | undefined
+): string {
+	return `${guardKind}\u0000${subKey}\u0000${pipelineName ?? ''}`;
 }
 
 function normalizeWaiverId(waiverId?: string): string | undefined {
@@ -178,6 +189,8 @@ export class CueRuntimeGuards {
 	private readonly dailyUsage: StoredDailyUsageSample[] = [];
 	private readonly dailyCostBumps: TimedGrant[] = [];
 	private readonly dailyTokenBumps: TimedGrant[] = [];
+	/** Waiver-backed windows in which a guard does not apply to one subscription. */
+	private readonly guardLifts = new Map<string, TimedGrant[]>();
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
 
@@ -630,6 +643,62 @@ export class CueRuntimeGuards {
 		}
 	}
 
+	/**
+	 * Lift a guard (`cost_cap` or `rate_limit`) for one subscription until
+	 * `expiresAt`, backed by a granted `cue.risk.cost-or-rate-cap-bypass` waiver.
+	 * Revoking the waiver ends the lift at once (checked through `isWaiverActive`).
+	 * The lift is bound to the pipeline the waiver was matched in: the same
+	 * subscription in another pipeline is not lifted.
+	 */
+	liftGuard(
+		guardKind: CueLiftableGuardKind,
+		subKey: string,
+		lift: { expiresAt: number; waiverId: string; pipelineName?: string },
+		now: number = Date.now()
+	): void {
+		const waiverId = normalizeWaiverId(lift.waiverId);
+		if (!subKey || !waiverId || !Number.isFinite(lift.expiresAt) || lift.expiresAt <= now) return;
+		const key = guardLiftKey(guardKind, subKey, lift.pipelineName);
+		if (!this.guardLifts.has(key) && this.guardLifts.size >= MAX_RATE_LIMIT_BONUS_KEYS) {
+			for (const [k, grants] of this.guardLifts) {
+				pruneAndSumTimedGrants(grants, now);
+				if (grants.length === 0) this.guardLifts.delete(k);
+			}
+		}
+		const grants = this.guardLifts.get(key) ?? [];
+		addTimedGrant(grants, 1, lift.expiresAt, now, waiverId);
+		this.guardLifts.set(key, grants);
+	}
+
+	/**
+	 * Drop every waiver-backed lift held for one policy session. A lift records
+	 * only the waiver and its expiry, not the subscription hashes the waiver
+	 * matched, so a reloaded config must not keep it: the next guard hit looks
+	 * the waiver up again against the saved subscription, and an unchanged one
+	 * is lifted again while an edited one is not.
+	 */
+	clearGuardLiftsForSession(sessionId: string): void {
+		if (!sessionId) return;
+		for (const key of this.guardLifts.keys()) {
+			if (key.split('\u0000')[1] === sessionId) this.guardLifts.delete(key);
+		}
+	}
+
+	/** Whether a waiver-backed lift of `guardKind` is live for this subscription in this pipeline. */
+	isGuardLifted(
+		guardKind: CueLiftableGuardKind,
+		subKey: string,
+		pipelineName: string | undefined,
+		now: number = Date.now()
+	): boolean {
+		const key = guardLiftKey(guardKind, subKey, pipelineName);
+		const grants = this.guardLifts.get(key);
+		if (!grants) return false;
+		const live = pruneAndSumTimedGrants(grants, now, this.isWaiverActive) > 0;
+		if (grants.length === 0) this.guardLifts.delete(key);
+		return live;
+	}
+
 	private findOldestUsageTimestamp(
 		predicate: (item: StoredDailyUsageSample) => boolean
 	): number | undefined {
@@ -749,6 +818,7 @@ export class CueRuntimeGuards {
 		this.dailyUsage.length = 0;
 		this.dailyCostBumps.length = 0;
 		this.dailyTokenBumps.length = 0;
+		this.guardLifts.clear();
 		this.activeRunsByRoot.clear();
 		this.lastRunEndedByRoot.clear();
 	}

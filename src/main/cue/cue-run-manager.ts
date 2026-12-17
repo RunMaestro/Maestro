@@ -414,6 +414,12 @@ export interface CueRunManagerDeps {
 	 * spliced out of the queue and tracked by the escalation gate instead of stranding.
 	 */
 	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
+	/**
+	 * Fired when `drainQueue` holds a queued entry on a timed `cost_cap` or
+	 * `rate_limit` guard. The engine looks for a timed waiver that lifts the
+	 * guard and drains the queues again when it finds one. Non-blocking.
+	 */
+	onQueuedGuardHold?: (hit: CueRuntimeGuardHit) => void;
 }
 
 export interface CueRunManager {
@@ -829,7 +835,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		subscriptionName: string,
 		event: CueEvent,
 		settings?: CueSettings,
-		dispatchPolicy?: CueDispatchPolicyContext
+		dispatchPolicy?: CueDispatchPolicyContext,
+		action?: CueSubscription['action'],
+		command?: CueCommand,
+		pipelineName?: string
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
@@ -869,16 +878,24 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 		}
 
-		const budgetLimits = getEffectiveDailyBudgetLimits(settings);
-		if (budgetLimits && approvedGuard !== 'cost_cap') {
+		// A shell command spawns no model and records no usage, so the rolling 24h
+		// USD/token cap cannot apply to it. `mode: cli` stays gated: it can hand
+		// work to an agent.
+		const spendsNoBudget = action === 'command' && command?.mode === 'shell';
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
+		const budgetLimits = spendsNoBudget ? undefined : getEffectiveDailyBudgetLimits(settings);
+		if (
+			budgetLimits &&
+			approvedGuard !== 'cost_cap' &&
+			!guards.isGuardLifted('cost_cap', rateSubKey, pipelineName)
+		) {
 			const budgetDecision = guards.checkDailyBudget(budgetLimits);
 			if (!budgetDecision.allowed) {
 				return denyGuard('cost_cap', budgetDecision, 'Daily Cue budget cap reached');
 			}
 		}
 
-		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
-		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
 		const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
 		const policySettings =
 			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
@@ -892,7 +909,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					asPositiveFinite(dispatchPolicy?.maxRunsPerHour) ??
 					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
 					DEFAULT_MAX_RUNS_PER_HOUR);
-		if (approvedGuard !== 'rate_limit') {
+		if (
+			approvedGuard !== 'rate_limit' &&
+			!guards.isGuardLifted('rate_limit', rateSubKey, pipelineName)
+		) {
 			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
 				return denyGuard(
@@ -1078,7 +1098,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.subscriptionName,
 				entry.event,
 				settings,
-				entry.dispatchPolicy
+				entry.dispatchPolicy,
+				entry.action,
+				entry.command,
+				entry.pipelineName
 			);
 			if (guardHit) {
 				if (
@@ -1088,6 +1111,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				) {
 					if (earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs) {
 						earliestRetryAfterMs = guardHit.retryAfterMs;
+					}
+					// A waiver granted after this entry queued can lift the guard; let
+					// the engine look for one instead of holding until the window ends.
+					if (guardHit.guardKind === 'cost_cap' || guardHit.guardKind === 'rate_limit') {
+						deps.onQueuedGuardHold?.(
+							toGuardHit(sessionId, entry, guardHit.guardKind, guardHit.reason)
+						);
 					}
 					i++;
 					continue;
@@ -2157,7 +2187,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					subscriptionName,
 					event,
 					settings,
-					dispatchPolicy
+					dispatchPolicy,
+					action,
+					command,
+					pipelineName
 				);
 				if (guardHit) {
 					const hasTimedRetry =
