@@ -302,9 +302,9 @@ List resources
 
 List all session groups
 
-| Option   | Description                          | Default |
-| -------- | ------------------------------------ | ------- |
-| `--json` | Output as JSON lines (for scripting) | -       |
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli list agents`
 
@@ -317,7 +317,7 @@ List all agents
 | `--all-peers`      | List local agents, then the agents on every SSH remote that runs a Federation host | -       |
 | `--visible-only`   | Only agents whose group is not hidden from the Left Bar                            | -       |
 | `--hidden-only`    | Only agents in a hidden group                                                      | -       |
-| `--json`           | Output as JSON lines (for scripting)                                               | -       |
+| `--json`           | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli list playbooks`
 
@@ -326,7 +326,7 @@ List playbooks (optionally filter by agent)
 | Option             | Description                           | Default |
 | ------------------ | ------------------------------------- | ------- |
 | `-a, --agent <id>` | Agent ID (shows all if not specified) | -       |
-| `--json`           | Output as JSON lines (for scripting)  | -       |
+| `--json`           | Output as JSON (for scripting)        | -       |
 
 ## `maestro-cli list sessions <agent-id>`
 
