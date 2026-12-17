@@ -742,4 +742,68 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			).toBeInTheDocument();
 		});
 	});
+
+	it('allows Restart and Resume Auto Run to proceed when the Auto Run own session is busy', async () => {
+		startResumableRun();
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-a', state: 'busy' })],
+		});
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledTimes(1);
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(window.maestro.updates.install).toHaveBeenCalledWith({
+			attemptId: entries[0]!.attemptId,
+			expectedVersion: '1.1.0',
+		});
+	});
+
+	it('still blocks Restart and Resume Auto Run when an unrelated session becomes busy during the save', async () => {
+		startResumableRun();
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-a', state: 'busy' })],
+		});
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// An unrelated session ('agent-b') starts an interactive turn while the save is in flight.
+		act(() => {
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'agent-a', state: 'busy' }),
+					createMockSession({ id: 'agent-b', state: 'busy' }),
+				],
+			});
+			resolveSave(1);
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(window.maestro.autorun.discardRestartResume).toHaveBeenCalledWith(entries[0]!.attemptId);
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+	});
 });

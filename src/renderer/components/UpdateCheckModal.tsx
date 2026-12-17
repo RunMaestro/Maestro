@@ -386,8 +386,13 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			// on the same session), and (for the resumable-only path) newly started
 			// interactive agent turns before handing off to the installer.
 			const draftChanged = useFeedbackDraftStore.getState().draftRevision !== draftResult.revision;
+			const runningIds = new Set(runningBatchRunsAtClick.keys());
 			const newInteractiveTurn =
-				onlyResumableWork && selectIsAnySessionBusy(useSessionStore.getState());
+				onlyResumableWork &&
+				(useSessionStore
+					.getState()
+					.sessions.some((s) => s.state === 'busy' && !runningIds.has(s.id)) ||
+					hasActiveShellCommands());
 			const currentBatchStates = useBatchStore.getState().batchRunStates;
 			const autoRunChanged =
 				Object.entries(currentBatchStates).some(
