@@ -34,6 +34,20 @@ export function resolveUpdateDownloadKind(
 	return compareVersions(downloadedVersion, currentVersion) < 0 ? 'rollback' : 'update';
 }
 
+/**
+ * Whether an automatic update restart will save and resume Auto Runs: only when
+ * the request itself allows resume (`requestedKind !== 'rollback'`) AND the
+ * currently downloaded package is a forward update.
+ */
+export function willUpdateRestartResumeAutoRuns(
+	requestedKind: UpdateDownloadKind | null | undefined,
+	downloadedVersion: string | undefined,
+	currentVersion: string
+): boolean {
+	if (requestedKind === 'rollback') return false;
+	return resolveUpdateDownloadKind(downloadedVersion, currentVersion) === 'update';
+}
+
 /** How many earlier releases the rollback list offers, newest first. */
 export const ROLLBACK_LIST_LIMIT = 15;
 

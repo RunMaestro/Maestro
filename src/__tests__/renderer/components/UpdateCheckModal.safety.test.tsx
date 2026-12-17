@@ -883,4 +883,44 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		expect(screen.getByText(/One or more shell commands are running/)).toBeInTheDocument();
 		expect(screen.queryByText(/Auto Runs are in progress/)).not.toBeInTheDocument();
 	});
+
+	it('shows finish-only pending banner when a forward update is pending but a rollback is downloaded', async () => {
+		startResumableRun();
+		(window.maestro.updates.listRollbackTargets as any).mockResolvedValue({
+			currentVersion: '1.0.0',
+			releases: [],
+			releasesUrl: '',
+		});
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => {
+			expect(screen.getByText('Download and Install Update')).toBeInTheDocument();
+		});
+
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Restart to Update')).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart When Idle'));
+		expect(screen.getByText(/longer runs resume after restart/)).toBeInTheDocument();
+
+		// Another window downloads a rollback (0.9.0 < 1.0.0) while the forward request is pending.
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '0.9.0' } });
+		});
+
+		await waitFor(() => {
+			expect(
+				screen.getByText('Maestro will restart automatically once all agents and Auto Runs finish.')
+			).toBeInTheDocument();
+		});
+	});
 });

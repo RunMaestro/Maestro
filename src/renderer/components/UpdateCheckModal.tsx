@@ -39,6 +39,7 @@ import { formatSize } from '../../shared/formatters';
 import {
 	normalizeReleaseTag,
 	resolveUpdateDownloadKind,
+	willUpdateRestartResumeAutoRuns,
 	type RollbackTargetsResult,
 } from '../../shared/updateRollback';
 
@@ -499,9 +500,15 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
 							{!restartCommitted
-								? (pendingDownloadKind ?? activeDownloadKind) === 'rollback'
-									? 'Maestro will restart automatically once all agents and Auto Runs finish.'
-									: 'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
+								? willUpdateRestartResumeAutoRuns(
+										pendingDownloadKind ?? activeDownloadKind,
+										downloadStatus.status === 'downloaded'
+											? downloadStatus.info?.version
+											: undefined,
+										__APP_VERSION__
+									)
+									? 'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
+									: 'Maestro will restart automatically once all agents and Auto Runs finish.'
 								: 'Restarting…'}
 						</div>
 					</div>

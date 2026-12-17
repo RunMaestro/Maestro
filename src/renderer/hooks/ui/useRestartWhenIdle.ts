@@ -12,7 +12,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { ipcErrorMessage } from '../../../shared/serializeError';
-import { resolveUpdateDownloadKind } from '../../../shared/updateRollback';
+import { willUpdateRestartResumeAutoRuns } from '../../../shared/updateRollback';
 import { logger } from '../../utils/logger';
 import {
 	AUTO_UPDATE_EVALUATE_INTERVAL_MS,
@@ -110,10 +110,11 @@ export function useRestartWhenIdle(): void {
 								return;
 							}
 							expectedVersion = status.info?.version;
-							if (effectiveAllowAutoRunResume) {
-								effectiveAllowAutoRunResume =
-									resolveUpdateDownloadKind(expectedVersion, __APP_VERSION__) === 'update';
-							}
+							effectiveAllowAutoRunResume = willUpdateRestartResumeAutoRuns(
+								effectiveAllowAutoRunResume ? 'update' : 'rollback',
+								expectedVersion,
+								__APP_VERSION__
+							);
 						}
 					} catch (error) {
 						// Unknown target: treat it as a rollback and never save and resume.
