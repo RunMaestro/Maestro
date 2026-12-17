@@ -92,7 +92,7 @@ const MAX_PERSISTED_PREVIEW_CONTENT = 256 * 1024;
  *
  * This is a local copy to avoid circular imports in session persistence logic.
  */
-const prepareSessionForPersistence = (session: Session): Session => {
+export const prepareSessionForPersistence = (session: Session): Session => {
 	// Filter out tabs with active wizard state - incomplete wizards should not persist
 	// When a wizard completes, wizardState is cleared (set to undefined) and the tab
 	// becomes a regular session that should persist.
