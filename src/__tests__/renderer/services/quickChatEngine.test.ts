@@ -313,6 +313,33 @@ describe('send', () => {
 		expect(next.snapshot.messages.map((m) => m.text)).toContain('answer');
 	});
 
+	it('follows a tab that provider translation moved, whose new owner nobody observed', async () => {
+		vi.mocked(routeQuickChatMessage).mockResolvedValueOnce({ kind: 'open', tabId: 'b-main' });
+		await send('first');
+		// A held message's translation commits: the tab gets a native session and the
+		// unknown ownership stamp, and the agent gets the knowledge variable.
+		patchTab('b', 'b-main', () => ({
+			agentSessionId: 'translated',
+			nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
+		}));
+		updateSessionWith('b', (s) => ({
+			...s,
+			customEnvVars: {
+				CLAUDE_CONFIG_DIR: '/fixture/other-account',
+				MAESTRO_TRANSLATION_KNOWLEDGE: '/fixture/knowledge',
+			},
+		}));
+		reply('b', 'b-main', 'answer');
+		expect(buildQuickChatSnapshot().messages.map((m) => m.text)).toContain('answer');
+
+		for (const text of ['and then?', 'and after that?']) {
+			const next = await send(text);
+			expect(next.message.route).toMatchObject({ status: 'running', tabId: 'b-main' });
+			reply('b', 'b-main', `re: ${text}`);
+			expect(buildQuickChatSnapshot().messages.map((m) => m.text)).toContain(`re: ${text}`);
+		}
+	});
+
 	it('starts a hidden tab in the background and runs the message in it', async () => {
 		const { message, snapshot } = await send('hello');
 		expect(message.route).toMatchObject({ status: 'running', origin: 'new', tabOpen: true });
