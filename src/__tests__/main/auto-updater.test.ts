@@ -637,6 +637,29 @@ describe('main/auto-updater', () => {
 			expect(mockRequestSingleInstanceLock).toHaveBeenCalledTimes(1);
 		});
 
+		it('marks install pending after connectionUpdateAction("install") succeeds so updates:install is refused', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			await connectionUpdateAction('install');
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-after-conn' })).toEqual({
+				accepted: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
 		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
 			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

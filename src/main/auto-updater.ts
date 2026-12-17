@@ -433,7 +433,7 @@ function sendStatusToRenderer(): void {
  */
 function runQuitAndInstall(
 	autoUpdater: AppUpdater,
-	context: { operation: string; version?: string }
+	context: { operation: string; version?: string; attemptId?: string | null }
 ): Error | null {
 	const appImage = isLinux() && Boolean(process.env.APPIMAGE);
 	const install: { error: Error | null } = { error: null };
@@ -455,6 +455,14 @@ function runQuitAndInstall(
 	} finally {
 		autoUpdater.removeListener('error', noteInstallError);
 		if (appImage && install.error) app.requestSingleInstanceLock();
+	}
+	if (!install.error) {
+		// Keep tracking the install after quitAndInstall() returns so a late
+		// asynchronous error (e.g. macOS MacUpdater failing after handoff) resets
+		// restart admission and discards this attempt's checkpoints, and any second
+		// install attempt from either updates:install or connectionUpdateAction is refused.
+		pendingInstallActive = true;
+		pendingInstallAttemptId = context.attemptId ?? null;
 	}
 	return install.error;
 }
@@ -631,6 +639,7 @@ function setupIpcHandlers(): void {
 			const installError = runQuitAndInstall(autoUpdater, {
 				operation: 'updates:install',
 				version,
+				attemptId: options?.attemptId ?? null,
 			});
 			// electron-updater reports a failed package manager run as a bare
 			// "Command sudo exited with code 1" and does not quit. Replace it with
@@ -653,11 +662,6 @@ function setupIpcHandlers(): void {
 				}
 				return { accepted: false, error: installError.message };
 			}
-			// Keep tracking the install after quitAndInstall() returns so a late
-			// asynchronous error (e.g. macOS MacUpdater failing after handoff) resets
-			// restart admission and discards this attempt's checkpoints.
-			pendingInstallActive = true;
-			pendingInstallAttemptId = options?.attemptId ?? null;
 			return { accepted: true };
 		}
 	);
