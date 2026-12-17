@@ -5,6 +5,7 @@ import type { AutoRunTreeNode } from '../batch/useAutoRunHandlers';
 import { fuzzyMatchWithScore, isSubsequence } from '../../utils/search';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 
 export interface AtMentionSuggestion {
 	value: string; // Full path to insert
@@ -64,6 +65,9 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 	const storeAutoRunFolderPath = useSessionStore((s) =>
 		injected ? undefined : selectActiveSession(s)?.autoRunFolderPath
 	);
+	const storeIsPairedStation = useSessionStore((s) =>
+		injected ? false : isPairedStationSession(selectActiveSession(s))
+	);
 
 	const fileTree = injected
 		? session
@@ -72,14 +76,15 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 		: storeFileTree;
 	const sessionCwd = injected ? session?.cwd : storeCwd;
 	const autoRunFolderPath = injected ? session?.autoRunFolderPath : storeAutoRunFolderPath;
+	const isPairedStation = injected ? isPairedStationSession(session) : storeIsPairedStation;
 
 	// State for Auto Run folder files (fetched asynchronously)
 	const [autoRunFiles, setAutoRunFiles] = useState<MentionCandidate[]>([]);
 
 	// Fetch Auto Run folder files when the path changes
 	useEffect(() => {
-		// Clear if no Auto Run folder configured
-		if (!autoRunFolderPath) {
+		// Clear if no Auto Run folder configured or paired Zero-SSH station (never touch hub disk)
+		if (!autoRunFolderPath || isPairedStation) {
 			setAutoRunFiles([]);
 			return;
 		}
@@ -137,7 +142,7 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 		return () => {
 			cancelled = true;
 		};
-	}, [autoRunFolderPath, sessionCwd]);
+	}, [autoRunFolderPath, sessionCwd, isPairedStation]);
 
 	// Lazily flatten fileTree on first @-mention query so clicking/switching sessions
 	// does not allocate tens of megabytes of MentionCandidate objects when the user never types @.

@@ -14,6 +14,7 @@ import type {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useFederationAutoStore } from '../../stores/federationAutoStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { SettingsSectionHeading } from './SettingsSectionHeading';
@@ -86,8 +87,11 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 	const setAutoMove = useSettingsStore((s) => s.setFederationAutoMove);
 	const snapshot = useFederationAutoStore((s) => s.snapshot);
 	const [runningNow, setRunningNow] = useState(false);
+	const webDesktop = isWebDesktop();
+	const desktopOnlyTooltip = 'Manage Federation settings on the Maestro desktop app';
 
 	const runNow = async () => {
+		if (webDesktop) return;
 		const api = window.maestro?.federation;
 		if (!api?.autoRun) return;
 		setRunningNow(true);
@@ -106,8 +110,9 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 
 	const agents = snapshot.agents.filter((agent) => agent.state !== 'manual' || !autoMove);
 	const busy = runningNow || snapshot.running;
-	// The browser build has no Federation API: automatic Federation runs in the desktop app.
-	const available = typeof window !== 'undefined' && Boolean(window.maestro?.federation?.autoRun);
+	// Automatic Federation writes run in the desktop app; web-desktop views status read-only.
+	const available =
+		!webDesktop && typeof window !== 'undefined' && Boolean(window.maestro?.federation?.autoRun);
 
 	return (
 		<div>
@@ -124,6 +129,8 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 					description="Off by default: on, Maestro connects to each SSH remote to find its Maestro host and runs hosted agents there; off, it opens no connection to a remote on its own."
 					checked={hostedAgents}
 					onChange={setHostedAgents}
+					disabled={webDesktop}
+					switchTitle={webDesktop ? desktopOnlyTooltip : undefined}
 					ariaLabel="Run hosted agents on their host"
 				/>
 				<ToggleSettingRow
@@ -132,6 +139,8 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 					description="Off by default: on, Maestro installs, upgrades, and starts the Maestro host on a remote by itself and moves SSH agents onto it; off, it changes nothing on a remote unless you use Move to Host or Start Host."
 					checked={autoMove}
 					onChange={setAutoMove}
+					disabled={webDesktop}
+					switchTitle={webDesktop ? desktopOnlyTooltip : undefined}
 					ariaLabel="Move SSH agents to their host automatically"
 				/>
 				<div
@@ -139,17 +148,23 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 					style={{ borderColor: theme.colors.border }}
 				>
 					<span className="text-xs opacity-70">
-						{!available
-							? 'Runs in the desktop app'
-							: snapshot.lastPassAt
-								? `Last checked ${formatRelativeTime(snapshot.lastPassAt)}`
+						{snapshot.lastPassAt
+							? `Last checked ${formatRelativeTime(snapshot.lastPassAt)}`
+							: !available
+								? 'Runs in the desktop app'
 								: 'Not checked yet'}
 					</span>
 					<button
 						type="button"
 						onClick={() => void runNow()}
 						disabled={busy || !available}
-						title={available ? undefined : 'Automatic hosting runs in the desktop app'}
+						title={
+							webDesktop
+								? desktopOnlyTooltip
+								: available
+									? undefined
+									: 'Automatic hosting runs in the desktop app'
+						}
 						className="flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs disabled:opacity-50"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						data-testid="federation-auto-run-now"

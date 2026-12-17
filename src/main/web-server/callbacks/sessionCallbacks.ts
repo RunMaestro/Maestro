@@ -23,6 +23,7 @@ import {
 	HOSTED_AGENTS_SETTING,
 	hostedPointer,
 	isStationPointer,
+	readLiftedTo,
 	type LiftedToPointer,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { getPeerMirrorService } from '../../federation';
@@ -211,7 +212,7 @@ export function registerSessionCallbacks(
 		return computeSessionsRevisionFromObserved(cliFp, processManager, retryIds);
 	};
 
-	const buildSessionsSnapshot = (hostRoster?: boolean) => {
+	const buildSessionsSnapshot = (hostRoster?: boolean | 'owned') => {
 		const live = readLiveSessions();
 		const shouldTrackRevision = !hostRoster && canTrackStoreRevisions;
 		let retryIds: string[] | null = null;
@@ -228,7 +229,12 @@ export function registerSessionCallbacks(
 			}
 			cachedTabPairs = pairs;
 		}
-		const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
+		const sessions =
+			hostRoster === 'owned'
+				? live.filter((s) => !readLiftedTo(s.liftedTo))
+				: hostRoster
+					? live.filter((s) => !isStationPointer(s.liftedTo))
+					: live;
 		const groups = groupsStore.get<Group[]>('groups', []);
 		const groupById = new Map<string, Group>();
 		for (const g of groups) groupById.set(g.id, g);

@@ -1,11 +1,17 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Folder, AlertTriangle } from 'lucide-react';
+import { Folder, AlertTriangle, Network, RefreshCw } from 'lucide-react';
 import type { AdditionalDirectory, AgentConfig, AITab, Session, ToolType } from '../../types';
 import type {
 	SshRemoteConfig,
 	AgentSshRemoteConfig,
 	AgentDiscoveryRequest,
 } from '../../../shared/types';
+import type {
+	MirroredPeer,
+	MirroredPeerAddress,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import type { AgentCreateInput, ProviderInfo } from '../../../shared/maestro-lib/client/types';
+import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import {
 	pathPickerRemoteId,
@@ -21,8 +27,12 @@ import { FormInput } from '../ui/FormInput';
 import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSection';
 import { AgentResilienceSection } from './AgentResilienceSection';
 import { Modal, ModalFooter } from '../ui/Modal';
+import { Spinner } from '../ui/Spinner';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { ThemedSelect } from '../shared/ThemedSelect';
+import { useModalStore } from '../../stores/modalStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
@@ -57,6 +67,36 @@ const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
 	isDirectory: false,
 	error: UNRESOLVED_REMOTE_MESSAGE,
 };
+
+interface StationCreateFederationBridge {
+	createAgent?: (
+		peerId: MirroredPeerAddress,
+		input: AgentCreateInput
+	) => Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }>;
+	listProviders?: (
+		peerId: MirroredPeerAddress
+	) => Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }>;
+	listModels?: (
+		peerId: MirroredPeerAddress,
+		providerId: string,
+		refresh?: boolean
+	) => Promise<{ ok: true; models: string[] } | { ok: false; error: string }>;
+}
+
+function getStationFederationBridge(): StationCreateFederationBridge | undefined {
+	if (typeof window === 'undefined') return undefined;
+	return window.maestro?.federation as StationCreateFederationBridge | undefined;
+}
+
+function stationTransportBadge(
+	peer: Pick<MirroredPeer, 'transport' | 'transportKind' | 'temporary'>
+): string {
+	if (peer.temporary || peer.transportKind === 'cloudflare') return 'Temporary';
+	if (peer.transportKind === 'tailscale') return 'Tailscale';
+	if (peer.transportKind === 'lan') return 'LAN';
+	return 'SSH';
+}
+
 export function NewInstanceModal({
 	isOpen,
 	onClose,
@@ -67,6 +107,7 @@ export function NewInstanceModal({
 	presetGroupId,
 	presetWorkingDir,
 	presetSshRemoteId,
+	targetStationRemoteId: targetStationRemoteIdProp,
 }: NewInstanceModalProps) {
 	const [agents, setAgents] = useState<AgentConfig[]>([]);
 	const [detectedSshRemoteId, setDetectedSshRemoteId] = useState<string | null>();
@@ -146,8 +187,45 @@ export function NewInstanceModal({
 	const [selectedGroupId, setSelectedGroupId] = useState<string>('');
 	const groups = useSessionStore((s) => s.groups);
 
+	// Federation Station target state: '' means "This Computer".
+	const modalTargetStationRemoteId = useModalStore(
+		(s) =>
+			(s.modals.get('newInstance')?.data as { targetStationRemoteId?: string | null } | undefined)
+				?.targetStationRemoteId ?? null
+	);
+	const mirrorPeers = usePeerMirrorStore((s) => s.peers);
+	const mirrorOrder = usePeerMirrorStore((s) => s.order);
+	const connectedStations = useMemo(
+		() =>
+			mirrorOrder
+				.map((id) => mirrorPeers[id])
+				.filter((peer): peer is MirroredPeer => !!peer && peer.connection === 'connected'),
+		[mirrorOrder, mirrorPeers]
+	);
+	const [selectedStationRemoteId, setSelectedStationRemoteId] = useState<string>('');
+	const [stationProviders, setStationProviders] = useState<ProviderInfo[]>([]);
+	const [stationProvidersLoading, setStationProvidersLoading] = useState(false);
+	const [stationProvidersError, setStationProvidersError] = useState<string | null>(null);
+	const [stationModels, setStationModels] = useState<Record<string, string[]>>({});
+	const [stationLoadingModels, setStationLoadingModels] = useState<Record<string, boolean>>({});
+	const [stationModel, setStationModel] = useState('');
+	const [stationCreating, setStationCreating] = useState(false);
+	const [stationCreateError, setStationCreateError] = useState<string | null>(null);
+
+	const isStationTarget = !sourceSession && selectedStationRemoteId.length > 0;
+	const targetStation = useMemo(
+		() =>
+			isStationTarget
+				? (connectedStations.find((peer) => peer.remoteId === selectedStationRemoteId) ?? null)
+				: null,
+		[isStationTarget, connectedStations, selectedStationRemoteId]
+	);
+
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const agentLoadSequence = useRef(0);
+	const targetStationRef = useRef<string>('');
+	const stationProvidersSeqRef = useRef(0);
+	const stationModelsSeqRef = useRef(0);
 	const initialSeedPending = useRef(false);
 	/**
 	 * The open's seeding finished (configs loaded, the draft marked ready). A first load that stops
@@ -239,8 +317,8 @@ export function NewInstanceModal({
 	// machine (with `~` expanded here, as the agent's spawn cwd is). Edit Agent checks a local
 	// path the same way, so the status row under the field reads the same in every mode.
 	const remotePathValidation = useRemotePathValidation({
-		isSshEnabled: !!isSshEnabled,
-		validateLocal: !isSshRemoteUnresolved,
+		isSshEnabled: !isStationTarget && !!isSshEnabled,
+		validateLocal: !isStationTarget && !isSshRemoteUnresolved,
 		path: isSshEnabled ? workingDir : expandTilde(workingDir.trim()),
 		sshRemoteId: (agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'])
 			?.remoteId,
@@ -265,6 +343,9 @@ export function NewInstanceModal({
 			: (sshRemoteId ??
 				(sourceSshConfig?.enabled ? (sourceSshConfig.remoteId ?? undefined) : undefined));
 		const sequence = ++agentLoadSequence.current;
+		const isCurrentLocalLoad = () =>
+			sequence === agentLoadSequence.current && !targetStationRef.current;
+		if (!isCurrentLocalLoad()) return;
 		if (!redetect) {
 			initialSeedPending.current = true;
 			setReadyDraftSource(undefined);
@@ -274,7 +355,7 @@ export function NewInstanceModal({
 		setSshConnectionError(null);
 		try {
 			const detectedAgents = await window.maestro.agents.detect(selectedSshRemoteId);
-			if (sequence !== agentLoadSequence.current) return;
+			if (!isCurrentLocalLoad()) return;
 
 			// Check if all agents have connection errors (indicates SSH connection failure)
 			if (selectedSshRemoteId) {
@@ -327,7 +408,7 @@ export function NewInstanceModal({
 
 			for (const agent of detectedAgents) {
 				const config = await window.maestro.agents.getConfig(agent.id);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				configs[agent.id] = { ...config };
 
 				// Extract per-agent settings from the loaded config
@@ -478,7 +559,7 @@ export function NewInstanceModal({
 		} catch (error) {
 			logger.error('Failed to load agents:', undefined, error);
 		} finally {
-			if (sequence === agentLoadSequence.current) {
+			if (isCurrentLocalLoad()) {
 				initialSeedPending.current = false;
 				setLoading(false);
 			}
@@ -530,7 +611,7 @@ export function NewInstanceModal({
 		// during the 500ms debounce window.
 		setGitRepoStatus('unknown');
 		setInitRepoError(null);
-		if (!trimmed) {
+		if (!trimmed || isStationTarget) {
 			return;
 		}
 
@@ -552,7 +633,14 @@ export function NewInstanceModal({
 			cancelled = true;
 			clearTimeout(timeoutId);
 		};
-	}, [workingDir, isSshEnabled, remotePathValidation.valid, effectiveSshRemoteId, expandTilde]);
+	}, [
+		workingDir,
+		isStationTarget,
+		isSshEnabled,
+		remotePathValidation.valid,
+		effectiveSshRemoteId,
+		expandTilde,
+	]);
 
 	const handleInitRepo = React.useCallback(async () => {
 		const trimmed = workingDir.trim();
@@ -575,11 +663,14 @@ export function NewInstanceModal({
 	const handleRefreshAgent = React.useCallback(
 		async (agentId: string) => {
 			const sequence = ++agentLoadSequence.current;
+			const isCurrentLocalLoad = () =>
+				sequence === agentLoadSequence.current && !targetStationRef.current;
+			if (!isCurrentLocalLoad()) return;
 			setRefreshingAgent(agentId);
 			setDebugInfo(null);
 			try {
 				const result = await window.maestro.agents.refresh(agentId, effectiveSshRemoteId);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				setAgents(result.agents);
 				setDetectedSshRemoteId(effectiveSshRemoteId ?? null);
 				if (result.debugInfo && !result.debugInfo.available) {
@@ -588,7 +679,7 @@ export function NewInstanceModal({
 			} catch (error) {
 				logger.error('Failed to refresh agent:', undefined, error);
 			} finally {
-				if (sequence === agentLoadSequence.current) setRefreshingAgent(null);
+				if (isCurrentLocalLoad()) setRefreshingAgent(null);
 			}
 		},
 		[effectiveSshRemoteId]
@@ -983,6 +1074,207 @@ export function NewInstanceModal({
 		sourceSession,
 	]);
 
+	const resetDraftOnTargetChange = React.useCallback(() => {
+		setWorkingDir('');
+		setDirectoryWarningAcknowledged(false);
+		setAdditionalDirectories([]);
+		setSelectedAgent('');
+		setExpandedAgent(null);
+		setAgentConfigs({});
+		setAvailableModels({});
+		setLoadingModels({});
+		setCustomAgentPaths({});
+		setCustomAgentArgs({});
+		setCustomAgentEnvVars({});
+		setEnableMaestroPByAgent({});
+		setMaestroPModeByAgent({});
+		setMaestroPPathByAgent({});
+		setRetryAvailabilityByAgent({});
+		setRetryTokenByAgent({});
+		setAgentSshRemoteConfigs({});
+		setSshConnectionError(null);
+		setGitRepoStatus('unknown');
+		setInitRepoError(null);
+		setRefreshingAgent(null);
+		setStationProviders([]);
+		setStationProvidersLoading(false);
+		setStationProvidersError(null);
+		setStationModels({});
+		setStationLoadingModels({});
+		setStationModel('');
+		setStationCreateError(null);
+	}, []);
+
+	const loadStationProviders = React.useCallback(async (remoteId: string) => {
+		const seq = ++stationProvidersSeqRef.current;
+		const isCurrent = () =>
+			seq === stationProvidersSeqRef.current && targetStationRef.current === remoteId;
+		const api = getStationFederationBridge();
+		if (!api?.listProviders) {
+			if (!isCurrent()) return;
+			setStationProviders([]);
+			setStationProvidersError('Station provider discovery is unavailable.');
+			setStationProvidersLoading(false);
+			return;
+		}
+		if (!isCurrent()) return;
+		setStationProvidersLoading(true);
+		setStationProvidersError(null);
+		try {
+			const res = await api.listProviders({ remoteId });
+			if (!isCurrent()) return;
+			if (res.ok) {
+				const list = res.providers.filter((provider) => provider.id !== 'terminal');
+				setStationProviders(list);
+				const firstAvailable =
+					list.find((provider) => provider.available && SUPPORTED_AGENTS.includes(provider.id)) ??
+					list.find((provider) => provider.available);
+				setSelectedAgent(firstAvailable?.id ?? '');
+			} else {
+				setStationProviders([]);
+				setStationProvidersError(res.error || 'Could not load providers from station.');
+			}
+		} catch (error) {
+			if (!isCurrent()) return;
+			setStationProviders([]);
+			setStationProvidersError(
+				error instanceof Error ? error.message : 'Could not load providers from station.'
+			);
+		} finally {
+			if (isCurrent()) {
+				setStationProvidersLoading(false);
+			}
+		}
+	}, []);
+
+	const loadStationModels = React.useCallback(
+		async (remoteId: string, providerId: string, refresh = false) => {
+			const seq = ++stationModelsSeqRef.current;
+			const isCurrent = () =>
+				seq === stationModelsSeqRef.current && targetStationRef.current === remoteId;
+			const api = getStationFederationBridge();
+			if (!api?.listModels || !providerId) return;
+			if (!refresh && stationModels[providerId]?.length) {
+				if (isCurrent()) setStationLoadingModels({});
+				return;
+			}
+			if (!isCurrent()) return;
+			setStationLoadingModels({ [providerId]: true });
+			try {
+				const res = await api.listModels({ remoteId }, providerId, refresh);
+				if (!isCurrent()) return;
+				if (res.ok) {
+					setStationModels((prev) => ({ ...prev, [providerId]: res.models }));
+				}
+			} catch (error) {
+				if (!isCurrent()) return;
+				logger.warn(
+					`Failed to load models on station ${remoteId} for ${providerId}:`,
+					undefined,
+					error
+				);
+			} finally {
+				if (isCurrent()) {
+					setStationLoadingModels((prev) => ({ ...prev, [providerId]: false }));
+				}
+			}
+		},
+		[stationModels]
+	);
+
+	const handleTargetMachineChange = React.useCallback(
+		(nextRemoteId: string) => {
+			if (nextRemoteId === selectedStationRemoteId) return;
+			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = nextRemoteId;
+			resetDraftOnTargetChange();
+			setSelectedStationRemoteId(nextRemoteId);
+			if (!nextRemoteId) {
+				void loadAgents(undefined, undefined);
+			} else {
+				initialSeedPending.current = false;
+				setLoading(false);
+			}
+		},
+		[selectedStationRemoteId, resetDraftOnTargetChange]
+	);
+
+	const isStationFormValid = useMemo(() => {
+		if (!isOpen || !isStationTarget || !targetStation) return false;
+		if (stationProvidersLoading || stationCreating) return false;
+		const provider = stationProviders.find((candidate) => candidate.id === selectedAgent);
+		return Boolean(
+			selectedAgent && provider?.available && workingDir.trim() && instanceName.trim()
+		);
+	}, [
+		isOpen,
+		isStationTarget,
+		targetStation,
+		stationProvidersLoading,
+		stationCreating,
+		stationProviders,
+		selectedAgent,
+		workingDir,
+		instanceName,
+	]);
+
+	const handleCreateOnStation = React.useCallback(async () => {
+		if (!isStationFormValid || !selectedStationRemoteId) return;
+		const api = getStationFederationBridge();
+		if (!api?.createAgent) {
+			const message = 'Creating agents on a station is unavailable.';
+			setStationCreateError(message);
+			notifyToast({ color: 'red', title: 'Could not create agent', message });
+			return;
+		}
+		const targetId = selectedStationRemoteId;
+		setStationCreating(true);
+		setStationCreateError(null);
+		try {
+			const input: AgentCreateInput = {
+				name: instanceName.trim(),
+				provider: selectedAgent,
+				cwd: workingDir.trim(),
+				...(stationModel.trim() ? { model: stationModel.trim() } : {}),
+				...(nudgeMessage.trim() ? { nudgeMessage: nudgeMessage.trim() } : {}),
+				...(newSessionMessage.trim() ? { newSessionMessage: newSessionMessage.trim() } : {}),
+			};
+			const res = await api.createAgent({ remoteId: targetId }, input);
+			if (targetStationRef.current !== targetId) return;
+			if (res.ok) {
+				resetDraftOnTargetChange();
+				setInstanceName('');
+				setNudgeMessage('');
+				setNewSessionMessage('');
+				onClose();
+			} else {
+				const message = res.error || 'Could not create agent on station.';
+				setStationCreateError(message);
+				notifyToast({ color: 'red', title: 'Could not create agent', message });
+			}
+		} catch (error) {
+			if (targetStationRef.current !== targetId) return;
+			const message = error instanceof Error ? error.message : 'Could not create agent on station.';
+			setStationCreateError(message);
+			notifyToast({ color: 'red', title: 'Could not create agent', message });
+		} finally {
+			setStationCreating(false);
+		}
+	}, [
+		isStationFormValid,
+		selectedStationRemoteId,
+		instanceName,
+		selectedAgent,
+		workingDir,
+		stationModel,
+		nudgeMessage,
+		newSessionMessage,
+		resetDraftOnTargetChange,
+		onClose,
+	]);
+
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
 	useEventListener(
 		'keydown',
@@ -990,8 +1282,9 @@ export function NewInstanceModal({
 			const e = event as KeyboardEvent;
 			// The folder picker sits above this modal and owns the keyboard while it is open.
 			if (usePathPickerStore.getState().request) return;
-			// Handle Cmd+O for folder picker
+			// Handle Cmd+O for folder picker (local / SSH only - never for remote stations)
 			if ((e.key === 'o' || e.key === 'O') && (e.metaKey || e.ctrlKey)) {
+				if (isStationTarget) return;
 				e.preventDefault();
 				void handleSelectFolder();
 				return;
@@ -1000,7 +1293,11 @@ export function NewInstanceModal({
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's') && !e.shiftKey) {
 				if (isImeComposing(e)) return;
 				e.preventDefault();
-				if (isFormValid) {
+				if (isStationTarget) {
+					if (isStationFormValid) {
+						void handleCreateOnStation();
+					}
+				} else if (isFormValid) {
 					handleCreate();
 				}
 			}
@@ -1052,6 +1349,25 @@ export function NewInstanceModal({
 	// user has typed (issue #827).
 	useEffect(() => {
 		if (isOpen) {
+			const initialStationRemoteId = !sourceSession
+				? (targetStationRemoteIdProp ?? modalTargetStationRemoteId ?? '')
+				: '';
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = initialStationRemoteId;
+			setSelectedStationRemoteId(initialStationRemoteId);
+			if (initialStationRemoteId) {
+				agentLoadSequence.current++;
+				resetDraftOnTargetChange();
+				setSelectedGroupId('');
+				initialSeedPending.current = false;
+				setLoading(false);
+				return () => {
+					agentLoadSequence.current++;
+					stationProvidersSeqRef.current++;
+					stationModelsSeqRef.current++;
+				};
+			}
 			// A folder on an SSH remote ("New Agent Here" in an SSH or hosted agent's
 			// Files panel) seeds an agent on that remote, as a local folder seeds a
 			// local one. Set before detection so the providers are probed there.
@@ -1083,9 +1399,14 @@ export function NewInstanceModal({
 			}
 		} else {
 			setReadyDraftSource(undefined);
+			targetStationRef.current = '';
+			setSelectedStationRemoteId('');
+			setStationCreateError(null);
 		}
 		return () => {
 			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
 		};
 	}, [
 		isOpen,
@@ -1093,8 +1414,24 @@ export function NewInstanceModal({
 		presetGroupId,
 		presetWorkingDir,
 		presetSshRemoteId,
+		targetStationRemoteIdProp,
+		modalTargetStationRemoteId,
 		handleWorkingDirChange,
+		resetDraftOnTargetChange,
 	]);
+
+	// Fetch remote providers whenever a connected Station is targeted.
+	useEffect(() => {
+		if (!isOpen || !isStationTarget || !selectedStationRemoteId) return;
+		void loadStationProviders(selectedStationRemoteId);
+	}, [isOpen, isStationTarget, selectedStationRemoteId, loadStationProviders]);
+
+	// Fetch models for the chosen provider on the targeted Station.
+	useEffect(() => {
+		if (!isOpen || !isStationTarget || !selectedStationRemoteId || !selectedAgent) return;
+		setStationModel('');
+		void loadStationModels(selectedStationRemoteId, selectedAgent, false);
+	}, [isOpen, isStationTarget, selectedStationRemoteId, selectedAgent]);
 
 	// Load SSH remote configurations independently of agent detection
 	// This ensures SSH remotes are available even if agent detection fails
@@ -1143,8 +1480,8 @@ export function NewInstanceModal({
 	// Re-detect agents when SSH remote selection changes
 	// This allows users to see which agents are available on remote vs local
 	useEffect(() => {
-		// Skip if modal not open
-		if (!isOpen) {
+		// Skip if modal not open or creating directly on a Federation Station
+		if (!isOpen || isStationTarget) {
 			initialLoadDoneRef.current = false;
 			lastSshRemoteIdRef.current = undefined;
 			return;
@@ -1170,14 +1507,20 @@ export function NewInstanceModal({
 
 		// Re-run agent detection with the new SSH remote ID
 		loadAgents(undefined, currentSshRemoteId ?? undefined, true);
-	}, [isOpen, currentSshRemoteId, loading]);
+	}, [isOpen, isStationTarget, currentSshRemoteId, loading]);
 
 	if (!isOpen) return null;
+
+	const showTargetMachineSelector =
+		!sourceSession && (connectedStations.length > 0 || isStationTarget);
+	const stationModelList = selectedAgent ? (stationModels[selectedAgent] ?? []) : [];
+	const stationModelsBusy = selectedAgent ? !!stationLoadingModels[selectedAgent] : false;
 
 	return (
 		<Modal
 			theme={theme}
 			title="Create New Agent"
+			subtitle={isStationTarget && targetStation ? `on ${targetStation.name}` : undefined}
 			priority={MODAL_PRIORITIES.NEW_INSTANCE}
 			onClose={onClose}
 			width={600}
@@ -1186,13 +1529,59 @@ export function NewInstanceModal({
 				<ModalFooter
 					theme={theme}
 					onCancel={onClose}
-					onConfirm={handleCreate}
-					confirmLabel="Create Agent"
-					confirmDisabled={!isFormValid}
+					onConfirm={isStationTarget ? () => void handleCreateOnStation() : handleCreate}
+					confirmLabel={
+						isStationTarget && stationCreating
+							? `Creating agent on ${targetStation?.name ?? 'Station'}...`
+							: 'Create Agent'
+					}
+					confirmDisabled={isStationTarget ? !isStationFormValid : !isFormValid}
 				/>
 			}
 		>
 			<div className="space-y-5">
+				{/* Target Machine Selector - shown when at least one connected Station exists */}
+				{showTargetMachineSelector && (
+					<div className="w-full">
+						<label
+							htmlFor="target-machine-select"
+							className="flex items-center gap-1.5 text-xs font-bold opacity-70 uppercase mb-2"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Network className="w-3.5 h-3.5" />
+							<span>Target Machine</span>
+						</label>
+						<ThemedSelect
+							id="target-machine-select"
+							theme={theme}
+							aria-label="Target Machine"
+							disabled={stationCreating}
+							value={selectedStationRemoteId}
+							onChange={handleTargetMachineChange}
+							options={[
+								{ value: '', label: 'This Computer' },
+								...connectedStations.map((peer) => ({
+									value: peer.remoteId,
+									label: `${peer.name} (${stationTransportBadge(peer)})`,
+								})),
+								...(isStationTarget && !targetStation
+									? [
+											{
+												value: selectedStationRemoteId,
+												label: `${selectedStationRemoteId} (Offline)`,
+											},
+										]
+									: []),
+							]}
+						/>
+						{isStationTarget && !targetStation && (
+							<p className="text-xs mt-1.5" style={{ color: theme.colors.warning }}>
+								This station is currently offline. Reconnect or choose another machine.
+							</p>
+						)}
+					</div>
+				)}
+
 				{/* Agent Name */}
 				<FormInput
 					ref={nameInputRef}
@@ -1202,12 +1591,14 @@ export function NewInstanceModal({
 					value={instanceName}
 					onChange={setInstanceName}
 					placeholder=""
-					error={validation.errorField === 'name' ? validation.error : undefined}
+					error={
+						!isStationTarget && validation.errorField === 'name' ? validation.error : undefined
+					}
 					heightClass="p-2"
 				/>
 
-				{/* Agent Group - only shown when at least one group exists */}
-				{groups.length > 0 && (
+				{/* Agent Group - local computer only */}
+				{!isStationTarget && groups.length > 0 && (
 					<div className="w-full">
 						<label
 							htmlFor="agent-group-select"
@@ -1233,317 +1624,523 @@ export function NewInstanceModal({
 					</div>
 				)}
 
-				{/* Agent Selection */}
-				<AgentPickerGrid
-					theme={theme}
-					loading={loading}
-					sshConnectionError={sshConnectionError}
-					visibleAgents={visibleAgents}
-					availableProviderCount={providerCounts.available}
-					totalProviderCount={providerCounts.total}
-					providerLocationLabel={providerLocation}
-					showAllProviders={showAllProviders}
-					onShowAllProvidersChange={setShowAllProviders}
-					selectedAgent={selectedAgent}
-					expandedAgent={expandedAgent}
-					refreshingAgent={refreshingAgent}
-					debugInfo={debugInfo}
-					customAgentPaths={customAgentPaths}
-					customAgentArgs={customAgentArgs}
-					customAgentEnvVars={customAgentEnvVars}
-					enableMaestroPByAgent={enableMaestroPByAgent}
-					maestroPModeByAgent={maestroPModeByAgent}
-					maestroPPathByAgent={maestroPPathByAgent}
-					detectedMaestroPPath={detectedMaestroPPath}
-					agentConfigs={agentConfigs}
-					availableModels={{ ...availableModels, grok: grokOptions.models }}
-					loadingModels={{ ...loadingModels, grok: !!grokRequest && !grokOptions.loaded }}
-					onAgentSelect={(agentId) => setSelectedAgent(agentId)}
-					onAgentExpand={(agentId) => setExpandedAgent(agentId)}
-					onRefreshAgent={handleRefreshAgent}
-					onDismissDebug={() => setDebugInfo(null)}
-					onCustomPathChange={(agentId, value) => {
-						setCustomAgentPaths((prev) => ({ ...prev, [agentId]: value }));
-					}}
-					onCustomArgsChange={(agentId, value) => {
-						setCustomAgentArgs((prev) => ({ ...prev, [agentId]: value }));
-					}}
-					onEnableMaestroPChange={(agentId, value) => {
-						setEnableMaestroPByAgent((prev) => ({ ...prev, [agentId]: value }));
-					}}
-					onMaestroPModeChange={(agentId, value) => {
-						setMaestroPModeByAgent((prev) => ({ ...prev, [agentId]: value }));
-					}}
-					onMaestroPPathChange={(agentId, value) => {
-						setMaestroPPathByAgent((prev) => ({ ...prev, [agentId]: value }));
-					}}
-					onEnvVarKeyChange={(agentId, oldKey, newKey, value) => {
-						const currentVars = { ...customAgentEnvVars[agentId] };
-						delete currentVars[oldKey];
-						currentVars[newKey] = value;
-						setCustomAgentEnvVars((prev) => ({
-							...prev,
-							[agentId]: currentVars,
-						}));
-					}}
-					onEnvVarValueChange={(agentId, key, value) => {
-						setCustomAgentEnvVars((prev) => ({
-							...prev,
-							[agentId]: {
-								...prev[agentId],
-								[key]: value,
-							},
-						}));
-					}}
-					onEnvVarRemove={(agentId, key) => {
-						const currentVars = { ...customAgentEnvVars[agentId] };
-						delete currentVars[key];
-						setCustomAgentEnvVars((prev) => ({ ...prev, [agentId]: currentVars }));
-					}}
-					onEnvVarAdd={(agentId) => {
-						setCustomAgentEnvVars((prev) => ({
-							...prev,
-							[agentId]: withBlankEnvVarRow(prev[agentId] ?? {}),
-						}));
-					}}
-					onEnvVarsReplace={(agentId, vars) => {
-						setCustomAgentEnvVars((prev) => {
-							const newVars = { ...prev };
-							if (Object.keys(vars).length > 0) {
-								newVars[agentId] = vars;
-							} else {
-								delete newVars[agentId];
-							}
-							return newVars;
-						});
-					}}
-					onConfigChange={(agentId, key, value) => {
-						setAgentConfigs((prev) => ({
-							...prev,
-							[agentId]: {
-								...prev[agentId],
-								[key]: value,
-							},
-						}));
-					}}
-					onConfigBlur={() => {
-						// Draft edits belong to onCreate, never the provider's shared defaults.
-					}}
-					onRefreshModels={(agentId) => loadModelsForAgent(agentId, true)}
-					onTransferPendingSshConfig={(agentId) => {
-						setAgentSshRemoteConfigs((prev) => {
-							const pendingConfig = prev['_pending_'];
-							if (pendingConfig && !prev[agentId]) {
-								return {
-									...prev,
-									[agentId]: pendingConfig,
-								};
-							}
-							return prev;
-						});
-					}}
-					onLoadModelsForAgent={(agentId) => loadModelsForAgent(agentId)}
-					dynamicOptions={{
-						...dynamicOptions,
-						grok: {
-							[getEffortConfigKey(agents.find((a) => a.id === 'grok'))]: grokOptions.efforts,
-						},
-					}}
-					loadingDynamicOptions={{
-						...loadingDynamicOptions,
-						grok: !!grokRequest && !grokOptions.loaded,
-					}}
-					onLoadDynamicOptionsForAgent={loadDynamicOptionsForAgent}
-					codexAutoResetByAgent={codexAutoResetByAgent}
-					onCodexAutoResetChange={(agentId, value) =>
-						setCodexAutoResetByAgent((prev) => ({ ...prev, [agentId]: value }))
-					}
-					codexTransportByAgent={codexTransportByAgent}
-					onCodexTransportChange={(agentId, value) =>
-						setCodexTransportByAgent((prev) => ({ ...prev, [agentId]: value }))
-					}
-					harnessControlModeByAgent={harnessControlModeByAgent}
-					onHarnessControlModeChange={(agentId, value) =>
-						setHarnessControlModeByAgent((prev) => ({ ...prev, [agentId]: value }))
-					}
-					cyberAccessProgramByAgent={cyberAccessProgramByAgent}
-					onCyberAccessProgramChange={(agentId, value) =>
-						setCyberAccessProgramByAgent((prev) => ({ ...prev, [agentId]: value }))
-					}
-					codexModelAccess={codexModelAccess}
-				/>
+				{/* Agent Selection: Station remote providers OR local AgentPickerGrid */}
+				{isStationTarget ? (
+					<div className="space-y-4">
+						<div className="space-y-2">
+							<div className="flex items-center justify-between gap-2">
+								<label
+									className="block text-xs font-bold opacity-70 uppercase"
+									style={{ color: theme.colors.textMain }}
+								>
+									Provider on {targetStation?.name ?? 'Station'}
+								</label>
+								<button
+									type="button"
+									disabled={stationProvidersLoading || !targetStation}
+									onClick={() => void loadStationProviders(selectedStationRemoteId)}
+									className="px-2 py-1 rounded border text-xs flex items-center gap-1 hover:bg-white/5 transition-colors disabled:opacity-50"
+									style={{
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									{stationProvidersLoading ? (
+										<Spinner icon={RefreshCw} size={12} decorative />
+									) : (
+										<RefreshCw className="w-3 h-3" />
+									)}
+									<span>Refresh</span>
+								</button>
+							</div>
 
-				{expandedAgent === 'grok' && (
-					<p className="text-xs" style={{ color: theme.colors.textDim }}>
-						{grokOptions.modelStatus !== 'discovered' &&
-							'Model discovery unavailable for this configuration; enter a model manually. '}
-						{grokOptions.effortStatus !== 'discovered' &&
-							'Effort discovery unavailable; enter an effort manually. '}
-						Configured values are preserved.
-					</p>
-				)}
-
-				{/* Agent Resilience: auto-retry toggles (default ON). Sits directly
-				    under the agent provider per design. */}
-				{selectedAgent && (
-					<AgentResilienceSection
-						theme={theme}
-						retryOnAvailabilityErrors={retryAvailabilityByAgent[selectedAgent] ?? true}
-						retryOnTokenExhaustion={retryTokenByAgent[selectedAgent] ?? true}
-						onChangeAvailability={(value) =>
-							setRetryAvailabilityByAgent((prev) => ({ ...prev, [selectedAgent]: value }))
-						}
-						onChangeTokenExhaustion={(value) =>
-							setRetryTokenByAgent((prev) => ({ ...prev, [selectedAgent]: value }))
-						}
-					/>
-				)}
-
-				{/* Working Directory */}
-				<FormInput
-					theme={theme}
-					label="Working Directory"
-					value={workingDir}
-					onChange={handleWorkingDirChange}
-					placeholder="Select directory..."
-					error={validation.errorField === 'directory' ? validation.error : undefined}
-					monospace
-					heightClass="p-2"
-					addon={
-						<button
-							onClick={handleSelectFolder}
-							className="p-2 rounded border transition-colors row-hover"
-							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							title={`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`}
-						>
-							<Folder className="w-5 h-5" />
-						</button>
-					}
-				/>
-
-				{/* Path status, drawn the same way for a local and a remote directory */}
-				{workingDir.trim() && (
-					<RemotePathStatus
-						theme={theme}
-						validation={isSshRemoteUnresolved ? UNRESOLVED_PATH_STATUS : remotePathValidation}
-					/>
-				)}
-
-				{/* Git repo hint - offer to `git init` when the selected dir isn't a repo */}
-				{workingDir.trim() && gitRepoStatus === 'not-repo' && (
-					<div
-						className="flex items-center gap-3 p-3 rounded border"
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							borderColor: theme.colors.border,
-						}}
-					>
-						<div className="flex-1">
-							<p className="text-sm" style={{ color: theme.colors.textMain }}>
-								Not a Git repository
-							</p>
-							{initRepoError && (
-								<p className="text-xs mt-1" style={{ color: theme.colors.error }}>
-									{initRepoError}
+							{stationProvidersLoading ? (
+								<div
+									className="flex items-center gap-2 p-3 rounded border text-sm"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Spinner size={16} decorative />
+									<span>Loading providers from {targetStation?.name ?? 'station'}...</span>
+								</div>
+							) : stationProvidersError ? (
+								<div
+									className="p-3 rounded border text-xs"
+									style={{
+										backgroundColor: `${theme.colors.error}15`,
+										borderColor: `${theme.colors.error}50`,
+										color: theme.colors.error,
+									}}
+								>
+									{stationProvidersError}
+								</div>
+							) : stationProviders.length === 0 ? (
+								<p className="text-xs" style={{ color: theme.colors.textDim }}>
+									No providers reported by this station.
 								</p>
+							) : (
+								<div className="grid grid-cols-2 gap-2">
+									{stationProviders.map((provider) => {
+										const isSelected = selectedAgent === provider.id;
+										return (
+											<button
+												key={provider.id}
+												type="button"
+												disabled={!provider.available}
+												onClick={() => setSelectedAgent(provider.id)}
+												className="px-3 py-2 rounded border text-left transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+												style={{
+													backgroundColor: isSelected
+														? `${theme.colors.accent}20`
+														: theme.colors.bgMain,
+													borderColor: isSelected ? theme.colors.accent : theme.colors.border,
+													color: theme.colors.textMain,
+												}}
+											>
+												<div className="flex items-center justify-between gap-2">
+													<span className="text-sm font-medium truncate">{provider.name}</span>
+													<span
+														className="text-2xs shrink-0"
+														style={{
+															color: provider.available
+																? theme.colors.success
+																: theme.colors.textDim,
+														}}
+													>
+														{provider.available ? 'Available' : 'Unavailable'}
+													</span>
+												</div>
+												{(provider.version || provider.unavailableReason) && (
+													<div
+														className="text-2xs truncate mt-0.5"
+														style={{ color: theme.colors.textDim }}
+													>
+														{provider.available ? provider.version : provider.unavailableReason}
+													</div>
+												)}
+											</button>
+										);
+									})}
+								</div>
 							)}
 						</div>
-						<button
-							type="button"
-							onClick={handleInitRepo}
-							disabled={isInitializingRepo}
-							className="text-xs px-3 py-1.5 rounded border transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2"
-							style={{
-								backgroundColor: 'transparent',
-								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
-								opacity: isInitializingRepo ? 0.6 : 1,
-								cursor: isInitializingRepo ? 'wait' : 'pointer',
-								['--tw-ring-color' as any]: theme.colors.accent,
-								['--tw-ring-offset-color' as any]: theme.colors.bgMain,
-							}}
-						>
-							{isInitializingRepo ? 'Initializing…' : 'Initialize as Git Repository'}
-						</button>
-					</div>
-				)}
 
-				{/* Directory Warning with Acknowledgment */}
-				{validation.warning && validation.warningField === 'directory' && (
-					<div
-						className="p-3 rounded border"
-						style={{
-							backgroundColor: theme.colors.warning + '15',
-							borderColor: theme.colors.warning + '50',
-						}}
-					>
-						<div className="flex items-start gap-2">
-							<AlertTriangle
-								className="w-4 h-4 flex-shrink-0 mt-0.5"
-								style={{ color: theme.colors.warning }}
-							/>
-							<div className="flex-1">
-								<p className="text-sm" style={{ color: theme.colors.textMain }}>
-									{validation.warning}
-								</p>
-								<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
-									We recommend using a unique directory for each managed agent.
-								</p>
-								<label className="flex items-center gap-2 mt-3 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={directoryWarningAcknowledged}
-										onChange={(e) => setDirectoryWarningAcknowledged(e.target.checked)}
-										className="w-4 h-4 rounded"
-										style={{ accentColor: theme.colors.warning }}
+						{selectedAgent && (
+							<div className="space-y-1.5">
+								<div className="flex items-center justify-between gap-2">
+									<label
+										htmlFor="station-model-input"
+										className="block text-xs font-bold opacity-70 uppercase"
+										style={{ color: theme.colors.textMain }}
+									>
+										Model (Optional)
+									</label>
+									<button
+										type="button"
+										disabled={stationModelsBusy || !targetStation}
+										onClick={() =>
+											void loadStationModels(selectedStationRemoteId, selectedAgent, true)
+										}
+										className="px-2 py-0.5 rounded border text-2xs flex items-center gap-1 hover:bg-white/5 transition-colors disabled:opacity-50"
+										style={{
+											borderColor: theme.colors.border,
+											color: theme.colors.textDim,
+										}}
+									>
+										{stationModelsBusy ? (
+											<Spinner icon={RefreshCw} size={12} decorative />
+										) : (
+											<RefreshCw className="w-3 h-3" />
+										)}
+										<span>Refresh models</span>
+									</button>
+								</div>
+								{stationModelList.length > 0 ? (
+									<ThemedSelect
+										id="station-model-input"
+										theme={theme}
+										aria-label="Station Model"
+										value={stationModel}
+										onChange={setStationModel}
+										options={[
+											{ value: '', label: 'Station default' },
+											...stationModelList.map((m) => ({ value: m, label: m })),
+										]}
 									/>
-									<span className="text-sm" style={{ color: theme.colors.textMain }}>
-										I understand the risk and want to proceed
-									</span>
-								</label>
+								) : (
+									<FormInput
+										id="station-model-input"
+										theme={theme}
+										value={stationModel}
+										onChange={setStationModel}
+										placeholder={
+											stationModelsBusy
+												? 'Loading models from station...'
+												: 'Leave blank for station default'
+										}
+										monospace
+										heightClass="p-2"
+									/>
+								)}
 							</div>
-						</div>
+						)}
+
+						{/* Remote Working Directory (text input only - never opens local hub OS folder picker) */}
+						<FormInput
+							id="station-working-dir-input"
+							theme={theme}
+							label={`Working Directory on ${targetStation?.name ?? 'Station'}`}
+							value={workingDir}
+							onChange={handleWorkingDirChange}
+							placeholder="/path/to/project"
+							monospace
+							heightClass="p-2"
+						/>
+
+						{stationCreating && (
+							<div
+								className="flex items-center gap-2 p-2.5 rounded border text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								<Spinner size={14} color={theme.colors.accent} decorative />
+								<span>Creating agent on {targetStation?.name ?? 'Station'}...</span>
+							</div>
+						)}
+
+						{stationCreateError && (
+							<div
+								className="p-2.5 rounded border text-xs"
+								style={{
+									backgroundColor: `${theme.colors.error}15`,
+									borderColor: `${theme.colors.error}50`,
+									color: theme.colors.error,
+								}}
+							>
+								{stationCreateError}
+							</div>
+						)}
 					</div>
-				)}
-
-				{/* Additional Directories: extra read/write grants beyond the working dir */}
-				<AdditionalDirectoriesSection
-					theme={theme}
-					directories={additionalDirectories}
-					onChange={setAdditionalDirectories}
-					sshRemoteId={browseRemoteId}
-					nativelyEnforced={
-						!!agents.find((a) => a.id === selectedAgent)?.capabilities
-							?.supportsAdditionalDirectories
-					}
-				/>
-
-				{/* SSH Remote Execution - Top Level.
-				    Always rendered, even when no remotes are configured, so the
-				    "remote-controlled" toggle is reachable - it mirrors history
-				    to the local project dir for a Maestro SSH'd into this
-				    machine, independent of local SSH remote setup.
-				    Uses '_pending_' key when no agent selected, transfers to
-				    agent when selected. */}
-				<SshRemoteSelector
-					theme={theme}
-					sshRemotes={sshRemotes}
-					sshRemoteConfig={
-						agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_']
-					}
-					onSshRemoteConfigChange={(config) => {
-						setAgentSshRemoteConfigs((prev) => {
-							const newConfigs: Record<string, AgentSshRemoteConfig> = {
-								...prev,
-								_pending_: config,
-							};
-							if (selectedAgent) {
-								newConfigs[selectedAgent] = config;
+				) : (
+					<>
+						<AgentPickerGrid
+							theme={theme}
+							loading={loading}
+							sshConnectionError={sshConnectionError}
+							visibleAgents={visibleAgents}
+							availableProviderCount={providerCounts.available}
+							totalProviderCount={providerCounts.total}
+							providerLocationLabel={providerLocation}
+							showAllProviders={showAllProviders}
+							onShowAllProvidersChange={setShowAllProviders}
+							selectedAgent={selectedAgent}
+							expandedAgent={expandedAgent}
+							refreshingAgent={refreshingAgent}
+							debugInfo={debugInfo}
+							customAgentPaths={customAgentPaths}
+							customAgentArgs={customAgentArgs}
+							customAgentEnvVars={customAgentEnvVars}
+							enableMaestroPByAgent={enableMaestroPByAgent}
+							maestroPModeByAgent={maestroPModeByAgent}
+							maestroPPathByAgent={maestroPPathByAgent}
+							detectedMaestroPPath={detectedMaestroPPath}
+							agentConfigs={agentConfigs}
+							availableModels={{ ...availableModels, grok: grokOptions.models }}
+							loadingModels={{ ...loadingModels, grok: !!grokRequest && !grokOptions.loaded }}
+							onAgentSelect={(agentId) => setSelectedAgent(agentId)}
+							onAgentExpand={(agentId) => setExpandedAgent(agentId)}
+							onRefreshAgent={handleRefreshAgent}
+							onDismissDebug={() => setDebugInfo(null)}
+							onCustomPathChange={(agentId, value) => {
+								setCustomAgentPaths((prev) => ({ ...prev, [agentId]: value }));
+							}}
+							onCustomArgsChange={(agentId, value) => {
+								setCustomAgentArgs((prev) => ({ ...prev, [agentId]: value }));
+							}}
+							onEnableMaestroPChange={(agentId, value) => {
+								setEnableMaestroPByAgent((prev) => ({ ...prev, [agentId]: value }));
+							}}
+							onMaestroPModeChange={(agentId, value) => {
+								setMaestroPModeByAgent((prev) => ({ ...prev, [agentId]: value }));
+							}}
+							onMaestroPPathChange={(agentId, value) => {
+								setMaestroPPathByAgent((prev) => ({ ...prev, [agentId]: value }));
+							}}
+							onEnvVarKeyChange={(agentId, oldKey, newKey, value) => {
+								const currentVars = { ...customAgentEnvVars[agentId] };
+								delete currentVars[oldKey];
+								currentVars[newKey] = value;
+								setCustomAgentEnvVars((prev) => ({
+									...prev,
+									[agentId]: currentVars,
+								}));
+							}}
+							onEnvVarValueChange={(agentId, key, value) => {
+								setCustomAgentEnvVars((prev) => ({
+									...prev,
+									[agentId]: {
+										...prev[agentId],
+										[key]: value,
+									},
+								}));
+							}}
+							onEnvVarRemove={(agentId, key) => {
+								const currentVars = { ...customAgentEnvVars[agentId] };
+								delete currentVars[key];
+								setCustomAgentEnvVars((prev) => ({ ...prev, [agentId]: currentVars }));
+							}}
+							onEnvVarAdd={(agentId) => {
+								setCustomAgentEnvVars((prev) => ({
+									...prev,
+									[agentId]: withBlankEnvVarRow(prev[agentId] ?? {}),
+								}));
+							}}
+							onEnvVarsReplace={(agentId, vars) => {
+								setCustomAgentEnvVars((prev) => {
+									const newVars = { ...prev };
+									if (Object.keys(vars).length > 0) {
+										newVars[agentId] = vars;
+									} else {
+										delete newVars[agentId];
+									}
+									return newVars;
+								});
+							}}
+							onConfigChange={(agentId, key, value) => {
+								setAgentConfigs((prev) => ({
+									...prev,
+									[agentId]: {
+										...prev[agentId],
+										[key]: value,
+									},
+								}));
+							}}
+							onConfigBlur={() => {
+								// Draft edits belong to onCreate, never the provider's shared defaults.
+							}}
+							onRefreshModels={(agentId) => loadModelsForAgent(agentId, true)}
+							onTransferPendingSshConfig={(agentId) => {
+								setAgentSshRemoteConfigs((prev) => {
+									const pendingConfig = prev['_pending_'];
+									if (pendingConfig && !prev[agentId]) {
+										return {
+											...prev,
+											[agentId]: pendingConfig,
+										};
+									}
+									return prev;
+								});
+							}}
+							onLoadModelsForAgent={(agentId) => loadModelsForAgent(agentId)}
+							dynamicOptions={{
+								...dynamicOptions,
+								grok: {
+									[getEffortConfigKey(agents.find((a) => a.id === 'grok'))]: grokOptions.efforts,
+								},
+							}}
+							loadingDynamicOptions={{
+								...loadingDynamicOptions,
+								grok: !!grokRequest && !grokOptions.loaded,
+							}}
+							onLoadDynamicOptionsForAgent={loadDynamicOptionsForAgent}
+							codexAutoResetByAgent={codexAutoResetByAgent}
+							onCodexAutoResetChange={(agentId, value) =>
+								setCodexAutoResetByAgent((prev) => ({ ...prev, [agentId]: value }))
 							}
-							return newConfigs;
-						});
-					}}
-				/>
+							codexTransportByAgent={codexTransportByAgent}
+							onCodexTransportChange={(agentId, value) =>
+								setCodexTransportByAgent((prev) => ({ ...prev, [agentId]: value }))
+							}
+							harnessControlModeByAgent={harnessControlModeByAgent}
+							onHarnessControlModeChange={(agentId, value) =>
+								setHarnessControlModeByAgent((prev) => ({ ...prev, [agentId]: value }))
+							}
+							cyberAccessProgramByAgent={cyberAccessProgramByAgent}
+							onCyberAccessProgramChange={(agentId, value) =>
+								setCyberAccessProgramByAgent((prev) => ({ ...prev, [agentId]: value }))
+							}
+							codexModelAccess={codexModelAccess}
+						/>
+
+						{expandedAgent === 'grok' && (
+							<p className="text-xs" style={{ color: theme.colors.textDim }}>
+								{grokOptions.modelStatus !== 'discovered' &&
+									'Model discovery unavailable for this configuration; enter a model manually. '}
+								{grokOptions.effortStatus !== 'discovered' &&
+									'Effort discovery unavailable; enter an effort manually. '}
+								Configured values are preserved.
+							</p>
+						)}
+
+						{/* Agent Resilience: auto-retry toggles (default ON). Sits directly
+						    under the agent provider per design. */}
+						{selectedAgent && (
+							<AgentResilienceSection
+								theme={theme}
+								retryOnAvailabilityErrors={retryAvailabilityByAgent[selectedAgent] ?? true}
+								retryOnTokenExhaustion={retryTokenByAgent[selectedAgent] ?? true}
+								onChangeAvailability={(value) =>
+									setRetryAvailabilityByAgent((prev) => ({ ...prev, [selectedAgent]: value }))
+								}
+								onChangeTokenExhaustion={(value) =>
+									setRetryTokenByAgent((prev) => ({ ...prev, [selectedAgent]: value }))
+								}
+							/>
+						)}
+
+						{/* Working Directory */}
+						<FormInput
+							theme={theme}
+							label="Working Directory"
+							value={workingDir}
+							onChange={handleWorkingDirChange}
+							placeholder="Select directory..."
+							error={validation.errorField === 'directory' ? validation.error : undefined}
+							monospace
+							heightClass="p-2"
+							addon={
+								<button
+									onClick={handleSelectFolder}
+									className="p-2 rounded border transition-colors row-hover"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+									title={`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`}
+								>
+									<Folder className="w-5 h-5" />
+								</button>
+							}
+						/>
+
+						{/* Path status, drawn the same way for a local and a remote directory */}
+						{workingDir.trim() && (
+							<RemotePathStatus
+								theme={theme}
+								validation={isSshRemoteUnresolved ? UNRESOLVED_PATH_STATUS : remotePathValidation}
+							/>
+						)}
+
+						{/* Git repo hint - offer to `git init` when the selected dir isn't a repo */}
+						{workingDir.trim() && gitRepoStatus === 'not-repo' && (
+							<div
+								className="flex items-center gap-3 p-3 rounded border"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+								}}
+							>
+								<div className="flex-1">
+									<p className="text-sm" style={{ color: theme.colors.textMain }}>
+										Not a Git repository
+									</p>
+									{initRepoError && (
+										<p className="text-xs mt-1" style={{ color: theme.colors.error }}>
+											{initRepoError}
+										</p>
+									)}
+								</div>
+								<button
+									type="button"
+									onClick={handleInitRepo}
+									disabled={isInitializingRepo}
+									className="text-xs px-3 py-1.5 rounded border transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2"
+									style={{
+										backgroundColor: 'transparent',
+										borderColor: theme.colors.accent,
+										color: theme.colors.accent,
+										opacity: isInitializingRepo ? 0.6 : 1,
+										cursor: isInitializingRepo ? 'wait' : 'pointer',
+										['--tw-ring-color' as any]: theme.colors.accent,
+										['--tw-ring-offset-color' as any]: theme.colors.bgMain,
+									}}
+								>
+									{isInitializingRepo ? 'Initializing…' : 'Initialize as Git Repository'}
+								</button>
+							</div>
+						)}
+
+						{/* Directory Warning with Acknowledgment */}
+						{validation.warning && validation.warningField === 'directory' && (
+							<div
+								className="p-3 rounded border"
+								style={{
+									backgroundColor: theme.colors.warning + '15',
+									borderColor: theme.colors.warning + '50',
+								}}
+							>
+								<div className="flex items-start gap-2">
+									<AlertTriangle
+										className="w-4 h-4 flex-shrink-0 mt-0.5"
+										style={{ color: theme.colors.warning }}
+									/>
+									<div className="flex-1">
+										<p className="text-sm" style={{ color: theme.colors.textMain }}>
+											{validation.warning}
+										</p>
+										<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
+											We recommend using a unique directory for each managed agent.
+										</p>
+										<label className="flex items-center gap-2 mt-3 cursor-pointer">
+											<input
+												type="checkbox"
+												checked={directoryWarningAcknowledged}
+												onChange={(e) => setDirectoryWarningAcknowledged(e.target.checked)}
+												className="w-4 h-4 rounded"
+												style={{ accentColor: theme.colors.warning }}
+											/>
+											<span className="text-sm" style={{ color: theme.colors.textMain }}>
+												I understand the risk and want to proceed
+											</span>
+										</label>
+									</div>
+								</div>
+							</div>
+						)}
+
+						{/* Additional Directories: extra read/write grants beyond the working dir */}
+						<AdditionalDirectoriesSection
+							theme={theme}
+							directories={additionalDirectories}
+							onChange={setAdditionalDirectories}
+							sshRemoteId={browseRemoteId}
+							nativelyEnforced={
+								!!agents.find((a) => a.id === selectedAgent)?.capabilities
+									?.supportsAdditionalDirectories
+							}
+						/>
+
+						{/* SSH Remote Execution - Top Level.
+						    Always rendered, even when no remotes are configured, so the
+						    "remote-controlled" toggle is reachable - it mirrors history
+						    to the local project dir for a Maestro SSH'd into this
+						    machine, independent of local SSH remote setup.
+						    Uses '_pending_' key when no agent selected, transfers to
+						    agent when selected. */}
+						<SshRemoteSelector
+							theme={theme}
+							sshRemotes={sshRemotes}
+							sshRemoteConfig={
+								agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_']
+							}
+							onSshRemoteConfigChange={(config) => {
+								setAgentSshRemoteConfigs((prev) => {
+									const newConfigs: Record<string, AgentSshRemoteConfig> = {
+										...prev,
+										_pending_: config,
+									};
+									if (selectedAgent) {
+										newConfigs[selectedAgent] = config;
+									}
+									return newConfigs;
+								});
+							}}
+						/>
+					</>
+				)}
 
 				{/* New Session Message */}
 				<NudgeMessageField

@@ -14,6 +14,21 @@ import { createMergedSession } from './tabHelpers';
 import { prepareMaestroSystemPrompt } from './spawnHelpers';
 import { logger } from './logger';
 import { sharesHistoryInProject } from '../../shared/historySharing';
+import {
+	getSessionExecutionTarget,
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+	type ExecutionTarget,
+} from '../../shared/executionTarget';
+
+export {
+	getSessionExecutionTarget,
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+	type ExecutionTarget,
+};
 
 /**
  * Options for creating a session for a specific agent type.
@@ -324,6 +339,8 @@ export async function getAgentInfo(agentType: ToolType): Promise<{
  * Used to avoid importing full Session type in places where only SSH info is needed.
  */
 export interface SessionSshInfo {
+	/** Federation lift pointer (may point to a paired Zero-SSH station) */
+	liftedTo?: unknown;
 	/** SSH remote ID set after AI agent spawns */
 	sshRemoteId?: string;
 	/** SSH remote config set before spawn (user configuration) */
@@ -366,8 +383,10 @@ export function getSessionSshRemoteId(
 ): string | undefined {
 	// A remote id left on an agent with SSH switched off is stale: that agent runs on this
 	// machine, so its file operations must not go to the remote it used to run on.
+	// Paired Zero-SSH station sessions have no SSH remote config.
 	if (!session || !isSessionRemote(session)) return undefined;
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const id = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	return isPairedStationRemoteId(id) ? undefined : id;
 }
 
 /**
@@ -388,6 +407,7 @@ export function getSessionSshRemoteId(
  */
 export function isSessionRemote(session: SessionSshInfo | null | undefined): boolean {
 	if (!session) return false;
+	if (isPairedStationSession(session)) return false;
 	// SSH switched off in the agent's settings wins over the last spawn's `sshRemoteId`, which
 	// stays on the record until the next spawn: that agent now runs on this machine.
 	if (session.sessionSshRemoteConfig?.enabled === false) return false;
@@ -407,10 +427,11 @@ export function isSessionRemote(session: SessionSshInfo | null | undefined): boo
 export function buildSharedHistoryContext(
 	session: (SessionSshInfo & { cwd?: string }) | null | undefined
 ): { sshRemoteId: string; remoteCwd: string } | undefined {
-	if (!session) return undefined;
+	if (!session || isPairedStationSession(session)) return undefined;
 
 	const config = session.sessionSshRemoteConfig;
-	if (!config?.enabled || !config.remoteId) return undefined;
+	if (!config?.enabled || !config.remoteId || isPairedStationRemoteId(config.remoteId))
+		return undefined;
 
 	// Respect the History sharing toggle (opt-in, defaults to false)
 	if (!sharesHistoryInProject(config)) return undefined;

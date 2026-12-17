@@ -13,6 +13,26 @@
 import type { MirrorPeerSummary, PeerMirrorConnection } from './maestro-lib/client/peer-mirror';
 import type { AutoFederationSnapshot } from './federationAuto';
 import type { LiftSyncConflict, LiftSyncResolution } from './maestro-lib/agents/lift-settings-sync';
+import type { DiscoveryPairingState } from './lite-discovery';
+import type { AgentCreateInput, ProviderInfo } from './maestro-lib/client/types';
+import type { AgentRecord } from './maestro-lib/store/records';
+
+export type PairedStationTransportKind = 'tailscale' | 'lan' | 'cloudflare';
+
+export interface PairedStationTransport {
+	kind: PairedStationTransportKind;
+	origin: string;
+	tailscaleNodeId?: string;
+}
+
+export interface PairedStationConfig {
+	stationId: string;
+	displayName: string;
+	instanceId: string;
+	transport: PairedStationTransport;
+	enabled: boolean;
+	createdAt: number;
+}
 
 /**
  * The answer while the main-process peer mirror is not running: before boot started it, or after
@@ -38,6 +58,15 @@ export const FEDERATION_COMMAND_RESULT = 'federation_command_result';
  * every agent the peers' hosts run and which of them the Left Bar shows; `add-agent` adds one (the
  * Add Hosted Agent modal). Station actions manage this desktop's links and group collapse state.
  */
+export type FederationPairAction =
+	| 'pair-status'
+	| 'pair-start'
+	| 'pair-stop'
+	| 'pair-import'
+	| 'pair-request'
+	| 'pair-submit'
+	| 'pair-cancel';
+
 export type FederationCommandAction =
 	| 'peers'
 	| 'reconnect'
@@ -47,6 +76,12 @@ export type FederationCommandAction =
 	| 'resolve-conflict'
 	| 'hosted-agents'
 	| 'add-agent'
+	| 'paired-list'
+	| 'paired-remove'
+	| 'create-agent'
+	| 'providers'
+	| 'models'
+	| FederationPairAction
 	| FederationStationAction;
 
 export type FederationStationAction =
@@ -65,6 +100,18 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'resolve-conflict',
 	'hosted-agents',
 	'add-agent',
+	'paired-list',
+	'paired-remove',
+	'pair-status',
+	'pair-start',
+	'pair-stop',
+	'pair-import',
+	'pair-request',
+	'pair-submit',
+	'pair-cancel',
+	'create-agent',
+	'providers',
+	'models',
 	'stations',
 	'link-station',
 	'unlink-station',
@@ -168,9 +215,9 @@ export const FEDERATION_WINDOW_REQUEST_CHANNEL = 'federation:windowRequest';
 export interface FederationCommandRequest {
 	type: typeof FEDERATION_COMMAND;
 	action: FederationCommandAction;
-	/** `reconnect` only: a peer id, remote name, or remote id (prefix), as `findMirrorPeer()` reads it. */
+	/** `reconnect`, `create-agent`, `providers`, `models`: a peer id, remote name, or remote id (prefix), as `findMirrorPeer()` reads it. */
 	peer?: string;
-	/** Station writes: the exact SSH configuration ID. */
+	/** Station writes, `paired-remove`, `create-agent`, `providers`, `models`: exact remote or paired station ID. */
 	remoteId?: string;
 	/** `resolve-conflict` only: the hosted agent (`peer:agentId`). */
 	agent?: string;
@@ -184,6 +231,28 @@ export interface FederationCommandRequest {
 	group?: string;
 	/** `add-agent` only: leave the Left Bar selection where it is. */
 	background?: boolean;
+	/** `pair-start`: enable/disable Tailscale discovery. */
+	tailscale?: boolean;
+	/** `pair-start`: enable/disable LAN (mDNS) discovery. */
+	lan?: boolean;
+	/** `pair-import`: host invitation string or URL. */
+	invitation?: string;
+	/** `pair-request`: candidate key from discovery. */
+	key?: string;
+	/** `pair-request`: discovery generation number. */
+	generation?: number;
+	/** `pair-request`: display name for the paired station. */
+	name?: string;
+	/** `pair-request`: suppress interactive prompt on the remote host when true. */
+	silent?: boolean;
+	/** `pair-submit`: pairing PIN shown on the remote host. */
+	pin?: string;
+	/** `create-agent`: remote agent creation payload. */
+	createInput?: AgentCreateInput;
+	/** `models`: provider ID to list models for on the target peer. */
+	provider?: string;
+	/** `models`: bypass remote provider model cache when true. */
+	refresh?: boolean;
 }
 
 export interface FederationCommandResult {
@@ -202,4 +271,16 @@ export interface FederationCommandResult {
 	/** `add-agent`: the Left Bar row it made. */
 	added?: AddedHostedAgent;
 	stations?: FederationStationSummary[];
+	/** `paired-list`: all paired zero-SSH Federation stations. */
+	pairedStations?: PairedStationConfig[];
+	/** `paired-remove`: whether a matching paired station was removed. */
+	removed?: boolean;
+	/** `pair-*`: current discovery and pairing session state. */
+	pairState?: DiscoveryPairingState;
+	/** `create-agent`: the agent created on the remote peer host. */
+	createdAgent?: AgentRecord;
+	/** `providers`: providers reported by the remote peer host. */
+	providers?: ProviderInfo[];
+	/** `models`: model IDs reported by the remote peer host for the requested provider. */
+	models?: string[];
 }

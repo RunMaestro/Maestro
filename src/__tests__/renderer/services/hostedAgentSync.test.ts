@@ -6,6 +6,8 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync, syncHostedAgents } from '../../../renderer/services/hostedAgentSync';
+import * as crossAgentHandoff from '../../../renderer/services/crossAgentHandoff';
+import * as hostedQueuedTurn from '../../../renderer/services/hostedQueuedTurn';
 import {
 	HOST_QUEUE_START_GRACE_MS,
 	resetHostEntryClaims,
@@ -427,5 +429,30 @@ describe('hostedAgentSync', () => {
 			expect(useBatchStore.getState().batchRunStates.row?.mirrored).toBeUndefined();
 			expect(useBatchStore.getState().batchRunStates.row?.completedTasks).toBe(0);
 		});
+	});
+
+	it('drains only window-owned consults and deferred hand-offs under readOnlyProjection without releasing shared hand-offs', () => {
+		const fireMentionsSpy = vi.spyOn(hostedQueuedTurn, 'fireHostStartedMentions');
+		const drainDeferredSpy = vi.spyOn(crossAgentHandoff, 'drainDeferredHostedHandoffs');
+		const followHandoffsSpy = vi.spyOn(crossAgentHandoff, 'followHostedHandoffs');
+		const stop = startHostedAgentSync({ readOnlyProjection: true });
+		try {
+			hydrateHost('busy');
+			useSessionStore.setState({ sessions: [row()], activeSessionId: 'row' });
+			fireMentionsSpy.mockClear();
+			drainDeferredSpy.mockClear();
+			followHandoffsSpy.mockClear();
+
+			syncHostedAgents();
+
+			expect(fireMentionsSpy).toHaveBeenCalledTimes(1);
+			expect(drainDeferredSpy).toHaveBeenCalledWith('row');
+			expect(followHandoffsSpy).not.toHaveBeenCalled();
+		} finally {
+			stop();
+			fireMentionsSpy.mockRestore();
+			drainDeferredSpy.mockRestore();
+			followHandoffsSpy.mockRestore();
+		}
 	});
 });

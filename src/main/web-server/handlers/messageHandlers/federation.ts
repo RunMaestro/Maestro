@@ -19,7 +19,15 @@ import {
 	runAutoFederationNow,
 } from '../../../federation';
 import { requestFederationWindow } from '../../../federation/federation-window';
-import { findMirrorPeer } from '../../../../shared/maestro-lib/client/peer-mirror';
+import { getPairedStationsStore } from '../../../federation/paired-stations-store';
+import { removePairedStation } from '../../../federation/pairing-registry';
+const loadPairingSession = () => import('../../../federation/pairing-session');
+import {
+	findMirrorPeer,
+	type MirroredPeerAddress,
+	type MirrorPeerSummary,
+} from '../../../../shared/maestro-lib/client/peer-mirror';
+import type { AgentCreateInput } from '../../../../shared/maestro-lib/client/types';
 import {
 	FEDERATION_COMMAND_ACTIONS,
 	FEDERATION_COMMAND_RESULT,
@@ -31,6 +39,26 @@ import { LOG_CONTEXT } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 const ACTIONS: ReadonlySet<string> = new Set<FederationCommandAction>(FEDERATION_COMMAND_ACTIONS);
+
+function resolveTargetPeer(
+	peers: readonly MirrorPeerSummary[],
+	raw: Record<string, unknown>,
+	missingError: string
+): { ok: true; target: MirroredPeerAddress } | { ok: false; error: string } {
+	const remoteId = typeof raw.remoteId === 'string' ? raw.remoteId.trim() : '';
+	if (remoteId) {
+		return { ok: true, target: { remoteId } };
+	}
+	const ref = typeof raw.peer === 'string' ? raw.peer.trim() : '';
+	if (!ref) {
+		return { ok: false, error: missingError };
+	}
+	const match = findMirrorPeer(peers, ref);
+	if (!match.ok) {
+		return { ok: false, error: match.error };
+	}
+	return { ok: true, target: match.peer.peerId };
+}
 
 export async function handleFederationCommand(
 	ctx: MessageHandlerContext,
@@ -85,6 +113,100 @@ export async function handleFederationCommand(
 				return;
 			}
 			reply(await requestFederationWindow({ action, remoteId: remoteId.trim() }));
+			return;
+		}
+
+		const raw = message as Record<string, unknown>;
+
+		// Paired (zero-SSH) station store and pairing session live in main and work
+		// whether or not PeerMirrorService is currently active.
+		if (action === 'paired-list') {
+			reply({ success: true, pairedStations: getPairedStationsStore().list() });
+			return;
+		}
+		if (action === 'paired-remove') {
+			const stationId = raw.remoteId;
+			if (typeof stationId !== 'string' || !stationId.trim()) {
+				reply({ success: false, error: 'Name the paired station by its station ID' });
+				return;
+			}
+			const removed = await removePairedStation(stationId.trim());
+			reply({ success: true, removed });
+			return;
+		}
+		if (action === 'pair-status') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			reply({ success: true, pairState: session.status() });
+			return;
+		}
+		if (action === 'pair-start') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			const pairState = await session.start({
+				...(raw.tailscale !== undefined ? { tailscale: Boolean(raw.tailscale) } : {}),
+				...(raw.lan !== undefined ? { lan: Boolean(raw.lan) } : {}),
+			});
+			reply({ success: true, pairState });
+			return;
+		}
+		if (action === 'pair-stop') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			await session.stop();
+			reply({ success: true, pairState: session.status() });
+			return;
+		}
+		if (action === 'pair-import') {
+			const invitation = raw.invitation;
+			if (typeof invitation !== 'string' || !invitation.trim()) {
+				reply({ success: false, error: 'Host invitation required' });
+				return;
+			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			const pairState = await session.importInvitation(invitation);
+			reply({ success: true, pairState });
+			return;
+		}
+		if (action === 'pair-request') {
+			const { key, generation, name, silent } = raw;
+			if (typeof key !== 'string' || !key.trim()) {
+				reply({ success: false, error: 'Missing candidate key' });
+				return;
+			}
+			if (typeof generation !== 'number' || !Number.isInteger(generation)) {
+				reply({ success: false, error: 'Missing discovery generation' });
+				return;
+			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			const pairState = await session.request({
+				key: key.trim(),
+				generation,
+				name: typeof name === 'string' ? name : '',
+				...(silent === true ? { silent: true } : {}),
+			});
+			reply({ success: true, pairState });
+			return;
+		}
+		if (action === 'pair-submit') {
+			const pin = raw.pin;
+			if (typeof pin !== 'string' || !pin.trim()) {
+				reply({ success: false, error: 'PIN required' });
+				return;
+			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			const pairState = await session.submit(pin.trim());
+			reply({ success: true, pairState });
+			return;
+		}
+		if (action === 'pair-cancel') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
+			const session = await ensureSharedFederationPairingSession();
+			const pairState = await session.cancel();
+			reply({ success: true, pairState });
 			return;
 		}
 
@@ -150,6 +272,79 @@ export async function handleFederationCommand(
 					...(typeof group === 'string' && group.trim() ? { group: group.trim() } : {}),
 					...(background === true ? { background: true } : {}),
 				})
+			);
+			return;
+		}
+		if (action === 'create-agent') {
+			const resolved = resolveTargetPeer(
+				service.peers(),
+				raw,
+				'Name the station or peer to create the agent on'
+			);
+			if (!resolved.ok) {
+				reply({ success: false, error: resolved.error });
+				return;
+			}
+			const createInput = raw.createInput;
+			if (!createInput || typeof createInput !== 'object' || Array.isArray(createInput)) {
+				reply({ success: false, error: 'Missing agent creation input.' });
+				return;
+			}
+			const inputObj = createInput as Record<string, unknown>;
+			if (
+				typeof inputObj.name !== 'string' ||
+				!inputObj.name.trim() ||
+				typeof inputObj.provider !== 'string' ||
+				!inputObj.provider.trim() ||
+				typeof inputObj.cwd !== 'string' ||
+				!inputObj.cwd.trim()
+			) {
+				reply({ success: false, error: 'Agent creation input requires name, provider, and cwd.' });
+				return;
+			}
+			const created = await service.createAgent(resolved.target, createInput as AgentCreateInput);
+			reply(
+				created.ok
+					? { success: true, createdAgent: created.agent }
+					: { success: false, error: created.error }
+			);
+			return;
+		}
+		if (action === 'providers') {
+			const resolved = resolveTargetPeer(
+				service.peers(),
+				raw,
+				'Name the peer to list providers for'
+			);
+			if (!resolved.ok) {
+				reply({ success: false, error: resolved.error });
+				return;
+			}
+			const listed = await service.listProviders(resolved.target);
+			reply(
+				listed.ok
+					? { success: true, providers: listed.providers }
+					: { success: false, error: listed.error }
+			);
+			return;
+		}
+		if (action === 'models') {
+			const resolved = resolveTargetPeer(service.peers(), raw, 'Name the peer to list models for');
+			if (!resolved.ok) {
+				reply({ success: false, error: resolved.error });
+				return;
+			}
+			const provider = raw.provider;
+			if (typeof provider !== 'string' || !provider.trim()) {
+				reply({ success: false, error: 'Name the provider to list models for' });
+				return;
+			}
+			const refresh = raw.refresh === true ? true : raw.refresh === false ? false : undefined;
+			const listed = await service.listModels(resolved.target, provider.trim(), refresh);
+			reply(
+				listed.ok
+					? { success: true, models: listed.models }
+					: { success: false, error: listed.error }
 			);
 			return;
 		}

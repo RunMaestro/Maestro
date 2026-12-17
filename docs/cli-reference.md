@@ -2611,6 +2611,22 @@ Run an automatic Federation pass now: start stopped hosts, install where SSH age
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation paired`
+
+List paired zero-SSH Federation stations with transport and enabled status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation unpair <station-id>`
+
+Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows
@@ -2639,6 +2655,23 @@ Force the desktop to reconnect to a peer and reload its agent list
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation providers <peer>`
+
+List AI providers detected on a connected Federation peer or station
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation models <peer> <provider>`
+
+List available models for a provider on a connected Federation peer or station
+
+| Option      | Description                            | Default |
+| ----------- | -------------------------------------- | ------- |
+| `--refresh` | Bypass the remote provider model cache | -       |
+| `--json`    | Output as JSON (for scripting)         | -       |
+
 ## `maestro-cli federation conflicts`
 
 List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)
@@ -2656,6 +2689,70 @@ Settle a settings conflict using its listed target: take the host's value, keep 
 | `--take <side>`  | host or local                                        | -       |
 | `--value <text>` | A merged text to use instead (free-text fields only) | -       |
 | `--json`         | Output as JSON (for scripting)                       | -       |
+
+## `maestro-cli federation pair`
+
+Discover and pair zero-SSH Federation stations
+
+## `maestro-cli federation pair status`
+
+Show current zero-SSH discovery and pairing status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation pair start`
+
+Start discovering remote Maestro hosts for zero-SSH pairing
+
+| Option           | Description                    | Default |
+| ---------------- | ------------------------------ | ------- |
+| `--no-tailscale` | Disable Tailscale discovery    | -       |
+| `--lan`          | Enable LAN (mDNS) discovery    | -       |
+| `--json`         | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation pair stop`
+
+Stop zero-SSH discovery
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation pair import <invitation>`
+
+Import a host invitation URL or string for zero-SSH pairing
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation pair request <key>`
+
+Request pairing with a discovered candidate key
+
+| Option             | Description                                  | Default |
+| ------------------ | -------------------------------------------- | ------- |
+| `--generation <n>` | Discovery generation number from pair status | -       |
+| `--name <name>`    | Display name for the paired station          | -       |
+| `--json`           | Output as JSON (for scripting)               | -       |
+
+## `maestro-cli federation pair submit <pin>`
+
+Submit the pairing PIN displayed on the remote Maestro host
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation pair cancel`
+
+Cancel an in-progress zero-SSH pairing handshake
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli install-command <provider>`
 
@@ -2712,6 +2809,7 @@ Create a new agent in the Maestro desktop app
 | `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                          | -               |
 | `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution                                                                                                                                                    | -               |
 | `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                   | -               |
+| `--station <peer-or-station-id>`   | Create the agent on a federated station or peer (peer name, peer ID, or paired station ID)                                                                                                      | -               |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                | -               |
 | `--auto-run-folder <path>`         | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                                                                               | -               |
 | `--background`                     | Create the agent without selecting it (Left Bar selection stays put)                                                                                                                            | -               |

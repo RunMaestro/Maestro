@@ -1,6 +1,7 @@
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DiscoverySource, ConnectionDescriptor } from '../../../shared/lite-discovery';
 export const PROTOCOL = 'maestro-device-pairing/1';
+export type PairedDevicePurpose = 'lite' | 'federation';
 /** Explicit host approval grants full operator access to a revocable paired device. */
 export const SCOPE = 'host.control';
 export const LEGACY_PIN_TTL = 120000;
@@ -45,6 +46,7 @@ export interface Challenge extends Descriptor, Route {
 	clientNonce: string;
 	hostNonce: string;
 	clientName: string;
+	purpose?: PairedDevicePurpose;
 	issuedAt?: number;
 	expiresAt: number;
 }
@@ -74,11 +76,18 @@ export interface LocalRequest extends RemoteStatus {
 	requestId: string;
 	clientName: string;
 	endpoint: string;
+	purpose?: PairedDevicePurpose;
 	pin?: string;
 }
 export function identifiers(c: Challenge) {
 	return {
-		client: JSON.stringify([PROTOCOL, c.requestId, c.clientNonce, c.clientName]),
+		client: JSON.stringify([
+			PROTOCOL,
+			c.requestId,
+			c.clientNonce,
+			c.clientName,
+			...(c.purpose === 'federation' ? [c.purpose] : []),
+		]),
 		server: JSON.stringify([
 			PROTOCOL,
 			c.hostNonce,

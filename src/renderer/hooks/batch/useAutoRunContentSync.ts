@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { logger } from '../../utils/logger';
 import { reconcileDiskContent } from '../../utils/autoRunDraft';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 
 export interface UseAutoRunContentSyncParams {
 	content: string;
@@ -18,6 +20,8 @@ export interface UseAutoRunContentSyncParams {
 	 * (the editor is read-only and must track the agent's progress).
 	 */
 	diskWins?: boolean;
+	/** Paired Zero-SSH station sessions cannot save to hub-local disk. */
+	isPairedStation?: boolean;
 }
 
 export interface UseAutoRunContentSyncReturn {
@@ -42,6 +46,7 @@ export function useAutoRunContentSync({
 	externalSavedContent,
 	onExternalSavedContentChange,
 	diskWins = false,
+	isPairedStation = false,
 }: UseAutoRunContentSyncParams): UseAutoRunContentSyncReturn {
 	// Local content state for responsive typing
 	// Always use internal state for immediate feedback, but sync with external state when provided
@@ -169,7 +174,17 @@ export function useAutoRunContentSync({
 	// editing (during rapid session switches). The file watcher will pick up the
 	// change and update the correct session's content.
 	const handleSave = useCallback(async () => {
-		if (!folderPath || !selectedFile || !isDirty) return;
+		const session = selectSessionById(sessionId)(useSessionStore.getState());
+		if (
+			!folderPath ||
+			!selectedFile ||
+			!isDirty ||
+			isPairedStation ||
+			isPairedStationRemoteId(sshRemoteId) ||
+			isPairedStationSession(session)
+		) {
+			return;
+		}
 
 		try {
 			await (window as any).maestro.autorun.writeDoc(
@@ -182,7 +197,16 @@ export function useAutoRunContentSync({
 		} catch (err) {
 			logger.error('Failed to save:', undefined, err);
 		}
-	}, [folderPath, selectedFile, localContent, isDirty, setSavedContent, sshRemoteId]);
+	}, [
+		sessionId,
+		folderPath,
+		selectedFile,
+		localContent,
+		isDirty,
+		isPairedStation,
+		setSavedContent,
+		sshRemoteId,
+	]);
 
 	// Revert function - discard changes
 	const handleRevert = useCallback(() => {

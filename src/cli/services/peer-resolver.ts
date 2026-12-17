@@ -72,6 +72,8 @@ export type PeerErrorCode =
 	| 'forward-failed'
 	/** The forward is up, but the host's bridge did not attach. */
 	| 'connect-failed'
+	/** The paired device credential was revoked or is no longer authorized. */
+	| 'pairing-revoked'
 	/** The host has no such agent, or the name matches more than one. */
 	| 'agent-not-found'
 	/** The connection to the host dropped during a call, or mid-turn. Nothing is retried. */
@@ -301,7 +303,7 @@ export async function connectPeer(
 	requireFederationRemote(remote);
 	const peer = peerIdFor(remote, deps.readRemotes());
 
-	let opened: PeerClient;
+	let opened: PeerClient<SshForwardLease>;
 	try {
 		opened = await connectPeerClient(peer, remote, deps);
 	} catch (error) {

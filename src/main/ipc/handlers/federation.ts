@@ -11,9 +11,12 @@
  * peer refuse with `FEDERATION_NOT_RUNNING_MESSAGE`. Pushes go out on `federation:event` and
  * `federation:reset` (see `src/main/federation/index.ts`).
  *
- * Web interface: the channels that drive a mirrored or hosted agent (`act`, `snapshot`,
- * `transcript`, `reconnect`, the History reads and edits, and the `event` / `reset` pushes) are on
- * the web-desktop allowlist (`bridgeDenyList.ts`). Host lifecycle and automatic Federation are not.
+ * Web interface: remote-safe read, station link/unlink, and hosted-agent controls (`act`,
+ * `snapshot`, `transcript`, `reconnect`, `stations`, `linkStation`, `unlinkStation`,
+ * `createAgent`, `listProviders`, `listModels`, the History reads and edits, and the `event` /
+ * `reset` / `stationsChanged` pushes) are allowlisted in `bridgeDenyList.ts`. Pairing,
+ * paired-station management, host lifecycle, and lift mutations stay desktop-only (marked via
+ * `markDesktopOnlyChannel` and sender-verified).
  */
 
 import { app, ipcMain } from 'electron';
@@ -23,8 +26,26 @@ import type {
 	MirroredPeerAddress,
 	MirrorPeerSummary,
 } from '../../../shared/maestro-lib/client/peer-mirror';
+import type { AgentCreateInput, ProviderInfo } from '../../../shared/maestro-lib/client/types';
+import type { DiscoveryPairingState } from '../../../shared/lite-discovery';
 import type { LogEntryRecord } from '../../../shared/maestro-lib/store/transcript';
 import type { PeerMirrorService } from '../../federation';
+import type { FederationStationsStore, LinkedStationRecord } from '../../federation/stations-store';
+import type {
+	PairedStationConfig,
+	PairedStationsStore,
+} from '../../federation/paired-stations-store';
+import {
+	ensureSharedFederationPairingSession,
+	removePairedStation,
+	setSharedFederationPairingSession,
+	setSharedFederationPairingSessionFactory,
+	setSharedFederationSafeSend,
+} from '../../federation/pairing-registry';
+import type { FederationPairingSession } from '../../federation/pairing-session';
+import type { DeviceCredentials } from '../../lite/device-credentials';
+import { markDesktopOnlyChannel } from '../desktop-only-channels';
+import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
 import type { ComeHomeReport, ComeHomeRunner } from '../../federation/come-home';
 import { COME_HOME_REPORT_CHANNEL } from '../../../shared/federationComeHome';
 import type { AutoFederationSnapshot } from '../../../shared/federationAuto';
@@ -60,7 +81,12 @@ import type {
 	DesktopLiftOptions,
 	DesktopLiftRuntime,
 } from '../../federation/lift';
-import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
+import {
+	createHandlerOpts,
+	requireDependency,
+	withErrorLogging,
+	withIpcErrorLogging,
+} from '../../utils/ipcHandler';
 import { setFederationWindow } from '../../federation/federation-window';
 import {
 	historyLookbackCutoff,
@@ -107,9 +133,48 @@ export type FederationHandlerDeps = Omit<DesktopLiftRuntime, 'service'> & {
 	getCueHistoryGroups?: CueHistoryGroupsQuery;
 	/** Store the SSH remote list: Stop Host and Remove Host switch the remote's Federation off. */
 	writeSshRemotes?(remotes: SshRemoteConfig[]): void;
+	/** Returns this Maestro instance's own host ID so pairing refuses self-pairing. */
+	getSelfInstanceId?(): string | undefined;
+	/** Optional override for the linked stations store (defaults to singleton). */
+	stationsStore?: FederationStationsStore;
+	/** Optional override for the paired stations store (defaults to singleton). */
+	pairedStationsStore?: PairedStationsStore;
+	/** Optional override for the pairing session (tests). */
+	pairingSession?: FederationPairingSession;
+	/** Optional override for device credentials (tests / shared instance). */
+	deviceCredentials?: DeviceCredentials;
 };
 
 const LOG_CONTEXT = '[Federation]';
+const FEDERATION_STATIONS_CHANGED_CHANNEL = 'federation:stationsChanged';
+const FEDERATION_PAIR_STATE_CHANNEL = 'federation:pairState';
+
+/** Desktop-only Federation pairing and paired-station channels. */
+export const FEDERATION_DESKTOP_ONLY_CHANNELS = [
+	'federation:listPairedStations',
+	'federation:removePairedStation',
+	'federation:pairStatus',
+	'federation:pairStart',
+	'federation:pairStop',
+	'federation:pairImport',
+	'federation:pairRequest',
+	'federation:pairSubmit',
+	'federation:pairCancel',
+	FEDERATION_PAIR_STATE_CHANNEL,
+] as const;
+
+function assertDesktopOnlySender(event: unknown, channel: string): void {
+	if (isBridgeInvokeEvent(event)) {
+		throw new Error(`Channel "${channel}" is restricted to the Maestro desktop app.`);
+	}
+	if (!event || typeof event !== 'object') {
+		throw new Error(`Channel "${channel}" is restricted to the Maestro desktop app.`);
+	}
+	const raw = event as { sender?: unknown; senderFrame?: unknown };
+	if (!raw.sender || raw.senderFrame === null) {
+		throw new Error(`Channel "${channel}" is restricted to the Maestro desktop app.`);
+	}
+}
 
 /**
  * A send's images as the bytes a local spawn would hand the provider. A staged image the store
@@ -742,6 +807,329 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				});
 			}
 		)
+	);
+
+	// -------------------------------------------------------------------------
+	// Stations persistence (linked stations in Left Bar)
+	// -------------------------------------------------------------------------
+	const resolveStationsStore = async (): Promise<FederationStationsStore> =>
+		deps.stationsStore ?? (await loadFederation()).getFederationStationsStore();
+
+	const resolvePairedStationsStore = async (): Promise<PairedStationsStore> =>
+		deps.pairedStationsStore ?? (await loadFederation()).getPairedStationsStore();
+
+	ipcMain.handle(
+		'federation:stations',
+		withIpcErrorLogging(
+			opts('stations'),
+			async (): Promise<LinkedStationRecord[]> => (await resolveStationsStore()).list()
+		)
+	);
+	ipcMain.handle(
+		'federation:linkStation',
+		withIpcErrorLogging(
+			opts('linkStation'),
+			async (input: unknown): Promise<LinkedStationRecord[]> => {
+				if (!input || typeof input !== 'object' || Array.isArray(input)) {
+					throw new Error('Missing linked station payload');
+				}
+				const raw = input as Record<string, unknown>;
+				const remoteId = requireId(raw.remoteId, 'remote id');
+				const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : remoteId;
+				const peerId =
+					typeof raw.peerId === 'string' && raw.peerId.trim() ? raw.peerId.trim() : undefined;
+				const store = await resolveStationsStore();
+				await store.link({ remoteId, name, ...(peerId ? { peerId } : {}) });
+				const links = await store.list();
+				deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
+				return links;
+			}
+		)
+	);
+	ipcMain.handle(
+		'federation:unlinkStation',
+		withIpcErrorLogging(
+			opts('unlinkStation'),
+			async (remoteId: unknown): Promise<LinkedStationRecord[]> => {
+				const id = requireId(remoteId, 'remote id');
+				const store = await resolveStationsStore();
+				await store.unlink(id);
+				const links = await store.list();
+				deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, links);
+				return links;
+			}
+		)
+	);
+	ipcMain.handle(
+		'federation:migrateStations',
+		withIpcErrorLogging(
+			opts('migrateStations'),
+			async (records: unknown): Promise<LinkedStationRecord[]> => {
+				const list = Array.isArray(records) ? (records as LinkedStationRecord[]) : [];
+				const store = await resolveStationsStore();
+				const beforeIds = new Set((await store.list()).map((item) => item.remoteId));
+				const after = await store.migrateFromRenderer(list);
+				const changed = after.some((item) => !beforeIds.has(item.remoteId));
+				if (changed) {
+					deps.safeSend?.(FEDERATION_STATIONS_CHANGED_CHANNEL, after);
+				}
+				return after;
+			}
+		)
+	);
+
+	// -------------------------------------------------------------------------
+	// Remote agent creation, providers, and models
+	// -------------------------------------------------------------------------
+	ipcMain.handle(
+		'federation:createAgent',
+		withIpcErrorLogging(
+			opts('createAgent'),
+			async (
+				peerId: unknown,
+				input: unknown
+			): Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }> => {
+				const service = (await loadFederation()).getPeerMirrorService();
+				if (!service) return { ok: false, error: FEDERATION_NOT_RUNNING_MESSAGE };
+				if (!input || typeof input !== 'object' || Array.isArray(input)) {
+					return { ok: false, error: 'Missing agent creation input.' };
+				}
+				return service.createAgent(readPeerAddress(peerId), input as AgentCreateInput);
+			}
+		)
+	);
+	ipcMain.handle(
+		'federation:listProviders',
+		withIpcErrorLogging(
+			opts('listProviders'),
+			async (
+				peerId: unknown
+			): Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }> => {
+				const service = (await loadFederation()).getPeerMirrorService();
+				if (!service) return { ok: false, error: FEDERATION_NOT_RUNNING_MESSAGE };
+				return service.listProviders(readPeerAddress(peerId));
+			}
+		)
+	);
+	ipcMain.handle(
+		'federation:listModels',
+		withIpcErrorLogging(
+			opts('listModels'),
+			async (
+				peerId: unknown,
+				providerId: unknown,
+				refresh?: unknown
+			): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> => {
+				const service = (await loadFederation()).getPeerMirrorService();
+				if (!service) return { ok: false, error: FEDERATION_NOT_RUNNING_MESSAGE };
+				return service.listModels(
+					readPeerAddress(peerId),
+					requireId(providerId, 'provider id'),
+					refresh === true
+				);
+			}
+		)
+	);
+
+	// -------------------------------------------------------------------------
+	// Desktop-only zero-SSH pairing and paired station management (P0.7)
+	// -------------------------------------------------------------------------
+	markDesktopOnlyChannel(FEDERATION_PAIR_STATE_CHANNEL);
+
+	setSharedFederationSafeSend(deps.safeSend ?? null);
+	if (deps.pairingSession) {
+		setSharedFederationPairingSession(deps.pairingSession);
+		setSharedFederationPairingSessionFactory(null);
+	} else {
+		setSharedFederationPairingSession(null);
+		setSharedFederationPairingSessionFactory(async () => {
+			const [mod, pairedStationsStore, stationsStore] = await Promise.all([
+				import('../../federation/pairing-session'),
+				resolvePairedStationsStore(),
+				resolveStationsStore(),
+			]);
+			const session = new mod.FederationPairingSession({
+				pairedStationsStore,
+				stationsStore,
+				credentials: deps.deviceCredentials ?? mod.getFederationDeviceCredentials(),
+				selfInstanceId: deps.getSelfInstanceId,
+				safeSend: deps.safeSend,
+				reconcilePeerMirror: (stationId) => {
+					const service = getPeerMirrorService();
+					if (stationId) service?.reconnectPairedStation(stationId);
+					else service?.reconcile();
+				},
+			});
+			if (typeof app?.once === 'function') {
+				app.once('will-quit', () => {
+					session.close();
+				});
+			}
+			return session;
+		});
+	}
+
+	const ensurePairingSession = (): Promise<FederationPairingSession> => {
+		if (deps.pairingSession) return Promise.resolve(deps.pairingSession);
+		return ensureSharedFederationPairingSession();
+	};
+
+	const handleDesktopOnly = <TArgs extends unknown[], TResult>(
+		channel: string,
+		operation: string,
+		handler: (...args: TArgs) => Promise<TResult>
+	): void => {
+		markDesktopOnlyChannel(channel);
+		const wrapped = withErrorLogging(opts(operation), handler);
+		ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+			assertDesktopOnlySender(event, channel);
+			return wrapped(...(args as TArgs));
+		});
+	};
+
+	handleDesktopOnly(
+		'federation:listPairedStations',
+		'listPairedStations',
+		async (): Promise<PairedStationConfig[]> => (await resolvePairedStationsStore()).list()
+	);
+
+	handleDesktopOnly(
+		'federation:removePairedStation',
+		'removePairedStation',
+		async (stationId: unknown): Promise<boolean> => {
+			const id = requireId(stationId, 'station id');
+			const [pairedStationsStore, stationsStore] = await Promise.all([
+				resolvePairedStationsStore(),
+				resolveStationsStore(),
+			]);
+			return removePairedStation(id, {
+				pairedStationsStore,
+				stationsStore,
+				deviceCredentials: deps.deviceCredentials,
+				safeSend: deps.safeSend,
+			});
+		}
+	);
+
+	handleDesktopOnly(
+		'federation:pairStatus',
+		'pairStatus',
+		async (): Promise<DiscoveryPairingState> => (await ensurePairingSession()).status()
+	);
+
+	const activeDiscoverySenders = new Set<number>();
+	const trackDiscoverySender = (sender: Electron.WebContents | undefined): void => {
+		if (!sender || typeof sender.id !== 'number') return;
+		if (activeDiscoverySenders.has(sender.id)) return;
+		activeDiscoverySenders.add(sender.id);
+		if (typeof sender.once === 'function') {
+			sender.once('destroyed', () => {
+				if (!activeDiscoverySenders.delete(sender.id)) return;
+				if (activeDiscoverySenders.size === 0) {
+					void ensurePairingSession()
+						.then((session) => session.stop())
+						.catch(() => undefined);
+				}
+			});
+		}
+	};
+
+	markDesktopOnlyChannel('federation:pairStart');
+	const wrappedPairStart = withErrorLogging(
+		opts('pairStart'),
+		async (
+			sender: Electron.WebContents | undefined,
+			config: unknown
+		): Promise<DiscoveryPairingState> => {
+			const raw =
+				config !== undefined &&
+				config !== null &&
+				typeof config === 'object' &&
+				!Array.isArray(config)
+					? (config as Record<string, unknown>)
+					: {};
+			if (raw.tailscale !== undefined && typeof raw.tailscale !== 'boolean') {
+				throw new Error('tailscale discovery option must be a boolean');
+			}
+			if (raw.lan !== undefined && typeof raw.lan !== 'boolean') {
+				throw new Error('lan discovery option must be a boolean');
+			}
+			trackDiscoverySender(sender);
+			return (await ensurePairingSession()).start({
+				...(raw.tailscale !== undefined ? { tailscale: raw.tailscale } : {}),
+				...(raw.lan !== undefined ? { lan: raw.lan } : {}),
+			});
+		}
+	);
+	ipcMain.handle('federation:pairStart', async (event, config: unknown) => {
+		assertDesktopOnlySender(event, 'federation:pairStart');
+		return wrappedPairStart(event.sender, config);
+	});
+
+	markDesktopOnlyChannel('federation:pairStop');
+	const wrappedPairStop = withErrorLogging(
+		opts('pairStop'),
+		async (sender: Electron.WebContents | undefined): Promise<void> => {
+			if (sender && typeof sender.id === 'number') {
+				activeDiscoverySenders.delete(sender.id);
+				if (activeDiscoverySenders.size > 0) return;
+			}
+			await (await ensurePairingSession()).stop();
+		}
+	);
+	ipcMain.handle('federation:pairStop', async (event) => {
+		assertDesktopOnlySender(event, 'federation:pairStop');
+		return wrappedPairStop(event.sender);
+	});
+
+	handleDesktopOnly(
+		'federation:pairImport',
+		'pairImport',
+		async (invitation: unknown): Promise<DiscoveryPairingState> => {
+			if (typeof invitation !== 'string' || !invitation.trim()) {
+				throw new Error('Host invitation required');
+			}
+			return (await ensurePairingSession()).importInvitation(invitation);
+		}
+	);
+
+	handleDesktopOnly(
+		'federation:pairRequest',
+		'pairRequest',
+		async (payload: unknown): Promise<DiscoveryPairingState> => {
+			if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+				throw new Error('Pairing request payload required');
+			}
+			const raw = payload as Record<string, unknown>;
+			const key = requireId(raw.key, 'candidate key');
+			if (typeof raw.generation !== 'number' || !Number.isInteger(raw.generation)) {
+				throw new Error('Missing discovery generation');
+			}
+			const name = typeof raw.name === 'string' ? raw.name : '';
+			return (await ensurePairingSession()).request({
+				key,
+				generation: raw.generation,
+				name,
+				...(raw.silent === true ? { silent: true } : {}),
+			});
+		}
+	);
+
+	handleDesktopOnly(
+		'federation:pairSubmit',
+		'pairSubmit',
+		async (pin: unknown): Promise<DiscoveryPairingState> => {
+			if (typeof pin !== 'string' || !pin.trim()) {
+				throw new Error('PIN required');
+			}
+			return (await ensurePairingSession()).submit(pin);
+		}
+	);
+
+	handleDesktopOnly(
+		'federation:pairCancel',
+		'pairCancel',
+		async (): Promise<DiscoveryPairingState> => (await ensurePairingSession()).cancel()
 	);
 }
 
