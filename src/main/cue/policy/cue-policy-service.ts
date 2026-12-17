@@ -153,6 +153,8 @@ export interface CueActionEvaluationRequest {
 	safeFix?: CuePolicySafeFix;
 	/** When true and a matching `'once'` waiver authorizes this action, atomically consume it (`remainingUses: 1 -> 0`). */
 	consumeOnceWaiver?: boolean;
+	/** Skip `'once'` waivers entirely (a lookup that must not see or spend one). */
+	excludeOnceWaivers?: boolean;
 	runId?: string;
 }
 
@@ -2629,6 +2631,7 @@ export class CuePolicyService {
 				now: evaluatedAt,
 			});
 			for (const waiver of waivers) {
+				if (request.excludeOnceWaivers && waiver.scope === 'once') continue;
 				const check = checkWaiverAgainstContext(waiver, {
 					policyId: composed.policyId,
 					projectRoot: request.projectRoot,

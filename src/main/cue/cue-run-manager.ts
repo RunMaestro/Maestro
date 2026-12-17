@@ -829,7 +829,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		subscriptionName: string,
 		event: CueEvent,
 		settings?: CueSettings,
-		dispatchPolicy?: CueDispatchPolicyContext
+		dispatchPolicy?: CueDispatchPolicyContext,
+		action?: CueSubscription['action'],
+		command?: CueCommand
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
@@ -869,16 +871,24 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 		}
 
-		const budgetLimits = getEffectiveDailyBudgetLimits(settings);
-		if (budgetLimits && approvedGuard !== 'cost_cap') {
+		// A shell command spawns no model and records no usage, so the rolling 24h
+		// USD/token cap cannot apply to it. `mode: cli` stays gated: it can hand
+		// work to an agent.
+		const spendsNoBudget = action === 'command' && command?.mode === 'shell';
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
+		const budgetLimits = spendsNoBudget ? undefined : getEffectiveDailyBudgetLimits(settings);
+		if (
+			budgetLimits &&
+			approvedGuard !== 'cost_cap' &&
+			!guards.isGuardLifted('cost_cap', rateSubKey)
+		) {
 			const budgetDecision = guards.checkDailyBudget(budgetLimits);
 			if (!budgetDecision.allowed) {
 				return denyGuard('cost_cap', budgetDecision, 'Daily Cue budget cap reached');
 			}
 		}
 
-		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
-		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
 		const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
 		const policySettings =
 			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
@@ -892,7 +902,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					asPositiveFinite(dispatchPolicy?.maxRunsPerHour) ??
 					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
 					DEFAULT_MAX_RUNS_PER_HOUR);
-		if (approvedGuard !== 'rate_limit') {
+		if (approvedGuard !== 'rate_limit' && !guards.isGuardLifted('rate_limit', rateSubKey)) {
 			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
 				return denyGuard(
@@ -1078,7 +1088,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.subscriptionName,
 				entry.event,
 				settings,
-				entry.dispatchPolicy
+				entry.dispatchPolicy,
+				entry.action,
+				entry.command
 			);
 			if (guardHit) {
 				if (
@@ -2157,7 +2169,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					subscriptionName,
 					event,
 					settings,
-					dispatchPolicy
+					dispatchPolicy,
+					action,
+					command
 				);
 				if (guardHit) {
 					const hasTimedRetry =

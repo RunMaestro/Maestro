@@ -472,6 +472,82 @@ describe('CB-03-02: CueRuntimeGuards & CueRunManager enforcement (F-05, PM-08)',
 	});
 });
 
+describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waivers', () => {
+	function makeCappedManager(guards: CueRuntimeGuards, hits: string[]) {
+		const started: string[] = [];
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 5, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			onRuntimeGuardHit: (hit) => hits.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.subscriptionName);
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		return { manager, started };
+	}
+
+	it('admits a shell command run past the USD cap but still blocks prompt and cli runs', async () => {
+		const guards = new CueRuntimeGuards();
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		const hits: string[] = [];
+		const { manager, started } = makeCappedManager(guards, hits);
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+
+		manager.execute('s1', '', ev(), 'shell-poll', undefined, 0, undefined, 'command', {
+			mode: 'shell',
+			shell: 'echo hi',
+		});
+		manager.execute('s1', 'summarize', ev(), 'agent-prompt');
+		manager.execute('s1', '', ev(), 'cli-send', undefined, 0, undefined, 'command', {
+			mode: 'cli',
+			cli: { command: 'send', target: 'other', message: 'hi' },
+		});
+
+		await manager.whenIdle();
+		expect(started).toEqual(['shell-poll']);
+		expect(hits).toEqual(['cost_cap:agent-prompt', 'cost_cap:cli-send']);
+	});
+
+	it('a waiver lift admits the lifted subscription only, and revoking the waiver ends it', async () => {
+		let waiverActive = true;
+		const guards = new CueRuntimeGuards({ isWaiverActive: () => waiverActive });
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		guards.liftGuard('cost_cap', 's1\u0000lifted', {
+			waiverId: 'w-1',
+			expiresAt: Date.now() + 60_000,
+		});
+		const hits: string[] = [];
+		const { manager, started } = makeCappedManager(guards, hits);
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+
+		manager.execute('s1', 'go', ev(), 'lifted');
+		manager.execute('s1', 'go', ev(), 'other');
+		await manager.whenIdle();
+		expect(started).toEqual(['lifted']);
+		expect(hits).toEqual(['cost_cap:other']);
+
+		waiverActive = false;
+		manager.execute('s1', 'go', ev(), 'lifted');
+		await manager.whenIdle();
+		expect(started).toEqual(['lifted']);
+		expect(hits).toEqual(['cost_cap:other', 'cost_cap:lifted']);
+	});
+
+	it('a lift ends at its expiry', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		guards.liftGuard('rate_limit', 'k', { waiverId: 'w', expiresAt: now + 1000 }, now);
+		expect(guards.isGuardLifted('rate_limit', 'k', now + 999)).toBe(true);
+		expect(guards.isGuardLifted('cost_cap', 'k', now + 999)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 'k', now + 1000)).toBe(false);
+	});
+});
+
 describe('CB-03-02: Config validator hardening & static cycle detection', () => {
 	it('detects static agent.completed cycles via source_sub and agent graphs', () => {
 		const subCycle = detectCueSubscriptionCycles([

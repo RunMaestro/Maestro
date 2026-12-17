@@ -561,8 +561,8 @@ export class CueEngine {
 						sessionName: session?.name ?? hit.sessionId,
 						triggerSource: hit.event.type,
 					});
-					void gate
-						.parkOrBlock({
+					const parkHit = () =>
+						gate.parkOrBlock({
 							policyId,
 							tier,
 							chokePoint: 'execute',
@@ -591,7 +591,67 @@ export class CueEngine {
 							},
 							violation,
 							guardKind: hit.guardKind,
-						})
+						});
+					const liftableGuard =
+						hit.guardKind === 'cost_cap' || hit.guardKind === 'rate_limit'
+							? hit.guardKind
+							: undefined;
+					const policySessionId = hit.dispatchPolicy?.sourceSessionId ?? hit.sessionId;
+					// A waiver the user already granted for this policy lifts the guard
+					// for its TTL; re-run the trigger instead of parking an escalation.
+					const liftThenRun = async (): Promise<boolean> => {
+						if (!liftableGuard) return false;
+						let waiver: { waiverId: string; expiresAt: number } | null = null;
+						try {
+							waiver = await gate.findGuardWaiver({
+								policyId,
+								sessionId: policySessionId,
+								subscriptionName: hit.subscriptionName,
+								pipelineName: hit.pipelineName,
+								projectRoot: effectiveProjectRoot,
+							});
+						} catch (err) {
+							meteredOnLog(
+								'warn',
+								`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; parking an escalation instead: ${errorText(err)}`
+							);
+							return false;
+						}
+						if (!waiver) return false;
+						this.runtimeGuards.liftGuard(
+							liftableGuard,
+							`${policySessionId}\u0000${hit.subscriptionName}`,
+							waiver
+						);
+						meteredOnLog(
+							'info',
+							`[CUE] "${hit.subscriptionName}" ${liftableGuard} lifted by waiver ${waiver.waiverId} until ${new Date(waiver.expiresAt).toISOString()}`
+						);
+						if (!this.enabled || this.drainInProgress) return true;
+						this.runManager.execute(
+							hit.sessionId,
+							hit.prompt,
+							hit.event,
+							hit.subscriptionName,
+							hit.outputPrompt,
+							hit.chainDepth,
+							hit.cliOutput,
+							hit.action,
+							hit.command,
+							undefined,
+							hit.pipelineName,
+							hit.chainRootId,
+							hit.parentEventId,
+							hit.notify,
+							hit.autoRun,
+							hit.turnSettings,
+							undefined,
+							hit.dispatchPolicy
+						);
+						return true;
+					};
+					void liftThenRun()
+						.then((lifted) => (lifted ? undefined : parkHit()))
 						.catch((err) => {
 							meteredOnLog(
 								'error',

@@ -54,6 +54,9 @@ export interface CueUsageBudgetSample {
 	timestamp?: number;
 }
 
+/** Runtime guards a `cue.risk.cost-or-rate-cap-bypass` waiver can lift. */
+export type CueLiftableGuardKind = 'cost_cap' | 'rate_limit';
+
 export interface CueDailyBudgetLimits {
 	maxCostUsdPerDay?: number | null;
 	maxTokensPerDay?: number | null;
@@ -178,6 +181,8 @@ export class CueRuntimeGuards {
 	private readonly dailyUsage: StoredDailyUsageSample[] = [];
 	private readonly dailyCostBumps: TimedGrant[] = [];
 	private readonly dailyTokenBumps: TimedGrant[] = [];
+	/** Waiver-backed windows in which a guard does not apply to one subscription. */
+	private readonly guardLifts = new Map<string, TimedGrant[]>();
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
 
@@ -630,6 +635,45 @@ export class CueRuntimeGuards {
 		}
 	}
 
+	/**
+	 * Lift a guard (`cost_cap` or `rate_limit`) for one subscription until
+	 * `expiresAt`, backed by a granted `cue.risk.cost-or-rate-cap-bypass` waiver.
+	 * Revoking the waiver ends the lift at once (checked through `isWaiverActive`).
+	 */
+	liftGuard(
+		guardKind: CueLiftableGuardKind,
+		subKey: string,
+		lift: { expiresAt: number; waiverId: string },
+		now: number = Date.now()
+	): void {
+		const waiverId = normalizeWaiverId(lift.waiverId);
+		if (!subKey || !waiverId || !Number.isFinite(lift.expiresAt) || lift.expiresAt <= now) return;
+		const key = `${guardKind}\u0000${subKey}`;
+		if (!this.guardLifts.has(key) && this.guardLifts.size >= MAX_RATE_LIMIT_BONUS_KEYS) {
+			for (const [k, grants] of this.guardLifts) {
+				pruneAndSumTimedGrants(grants, now);
+				if (grants.length === 0) this.guardLifts.delete(k);
+			}
+		}
+		const grants = this.guardLifts.get(key) ?? [];
+		addTimedGrant(grants, 1, lift.expiresAt, now, waiverId);
+		this.guardLifts.set(key, grants);
+	}
+
+	/** Whether a waiver-backed lift of `guardKind` is live for this subscription. */
+	isGuardLifted(
+		guardKind: CueLiftableGuardKind,
+		subKey: string,
+		now: number = Date.now()
+	): boolean {
+		const key = `${guardKind}\u0000${subKey}`;
+		const grants = this.guardLifts.get(key);
+		if (!grants) return false;
+		const live = pruneAndSumTimedGrants(grants, now, this.isWaiverActive) > 0;
+		if (grants.length === 0) this.guardLifts.delete(key);
+		return live;
+	}
+
 	private findOldestUsageTimestamp(
 		predicate: (item: StoredDailyUsageSample) => boolean
 	): number | undefined {
@@ -749,6 +793,7 @@ export class CueRuntimeGuards {
 		this.dailyUsage.length = 0;
 		this.dailyCostBumps.length = 0;
 		this.dailyTokenBumps.length = 0;
+		this.guardLifts.clear();
 		this.activeRunsByRoot.clear();
 		this.lastRunEndedByRoot.clear();
 	}

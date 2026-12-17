@@ -1172,6 +1172,92 @@ subscriptions:
 		});
 	});
 
+	it('folds repeat cost-cap hits on one subscription into the pending escalation (issue #2381)', async () => {
+		const opened: string[] = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onEscalationOpened: (summary) => opened.push(summary.escalationId),
+		});
+		const costInput = (subscriptionName: string) =>
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				subscriptionName,
+				dispatchContext: { prompt: 'heartbeat', guardKind: 'cost_cap' },
+			});
+
+		const first = await gate.parkEscalation(costInput('heartbeat'));
+		clockMs += 60_000;
+		const second = await gate.parkEscalation(costInput('heartbeat'));
+		const third = await gate.parkEscalation(costInput('heartbeat'));
+		expect(second.escalation.escalationId).toBe(first.escalation.escalationId);
+		expect(third.escalation.escalationId).toBe(first.escalation.escalationId);
+
+		// A different subscription, or a different guard, still gets its own.
+		const otherSub = await gate.parkEscalation(costInput('other'));
+		const rateHit = await gate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'heartbeat',
+				dispatchContext: { prompt: 'heartbeat', guardKind: 'rate_limit' },
+			})
+		);
+		expect(otherSub.escalation.escalationId).not.toBe(first.escalation.escalationId);
+		expect(rateHit.escalation.escalationId).not.toBe(first.escalation.escalationId);
+		expect(opened).toHaveLength(3);
+		expect(await gate.listPending()).toHaveLength(3);
+
+		// Once the first is resolved, the next hit opens a fresh escalation.
+		await gate.abortEscalation({
+			escalationId: first.escalation.escalationId,
+			correlationToken: first.escalation.correlationToken,
+			actorSurface: 'desktop-ui',
+		});
+		const afterAbort = await gate.parkEscalation(costInput('heartbeat'));
+		expect(afterAbort.escalation.escalationId).not.toBe(first.escalation.escalationId);
+
+		// Chain-depth hits are per chain root and never fold.
+		const chainA = await gate.parkEscalation(buildSampleParkInput());
+		const chainB = await gate.parkEscalation(buildSampleParkInput());
+		expect(chainB.escalation.escalationId).not.toBe(chainA.escalation.escalationId);
+	});
+
+	it('finds a granted duration waiver for the cost-cap policy and ignores revoked or once waivers (issue #2381)', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const lookup = {
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			sessionId: 'session-1',
+			subscriptionName: 'heartbeat',
+			projectRoot: tempDir,
+		};
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+
+		await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'once',
+			actorSurface: 'cli-ws',
+		});
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+
+		const waiver = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'duration',
+			durationMs: 12 * 60 * 60_000,
+			actorSurface: 'cli-ws',
+		});
+		const found = await gate.findGuardWaiver(lookup);
+		expect(found).toEqual({ waiverId: waiver.waiverId, expiresAt: waiver.expiresAt });
+		expect(gate.isGuardBypassActive({ waiverId: waiver.waiverId })).toBe(true);
+
+		await policyService.revokeWaiver(waiver.waiverId, { actorSurface: 'cli-ws', reason: 'done' });
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+		expect(gate.isGuardBypassActive({ waiverId: waiver.waiverId })).toBe(false);
+	});
+
 	it('passes remaining waiver lifetime during crash recovery and skips expired or revoked waivers', async () => {
 		const liveGate = new CueEscalationGate({
 			policyService,
