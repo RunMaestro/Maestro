@@ -61,6 +61,7 @@ import {
 	toggleQueuedItemPaused,
 } from '../../../renderer/services/queuedPrompt';
 import { registerDispatchDepsProvider } from '../../../renderer/stores/retryStore';
+import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -909,6 +910,53 @@ describe('sendQueuedItemNow', () => {
 });
 
 describe('settled queue actions (maestro-cli queue, a hosted card reaching its host)', () => {
+	it('does not acknowledge a send returned to the queue for translation review', async () => {
+		const queued: QueuedItem = {
+			id: 'held',
+			timestamp: 0,
+			tabId: 'b',
+			type: 'message',
+			text: 'continue',
+		};
+		seed({ executionQueue: [queued] });
+		registerDispatchDepsProvider(() => ({}) as never);
+		let finish!: () => void;
+		const dispatch = vi
+			.spyOn(useAgentStore.getState(), 'processQueuedItem')
+			.mockImplementation(async () => {
+				await new Promise<void>((resolve) => {
+					finish = resolve;
+				});
+				useSessionStore.getState().setSessions((sessions) =>
+					sessions.map((session) => ({
+						...session,
+						executionQueue: [
+							{
+								...queued,
+								paused: true,
+							},
+						],
+					}))
+				);
+				return false;
+			});
+		try {
+			let settled = false;
+			const result = sendQueuedItemNowSettled('session-1', queued.id).then((sent) => {
+				settled = true;
+				return sent;
+			});
+			await Promise.resolve();
+			expect(settled).toBe(false);
+			finish();
+			expect(await result).toBe(false);
+			expect(currentQueue()).toEqual([{ ...queued, paused: true }]);
+		} finally {
+			dispatch.mockRestore();
+			registerDispatchDepsProvider(null);
+		}
+	});
+
 	const hostMocks = [
 		mergeMirrorQueuedItem,
 		editMirrorQueuedItem,
