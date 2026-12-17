@@ -355,14 +355,11 @@ export function syncHostedAgents(): void {
 				return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
 			},
 		};
-		// A consult of a turn the host queued fires in the window that armed it (its own
-		// `mentionsAwaitingHostStart` map), including secondary windows and web-desktop tabs.
+		// A consult or hand-off armed by this window fires in the window that armed it (its own
+		// `mentionsAwaitingHostStart` / `deferredHostedHandoffs` maps), including secondary windows
+		// and web-desktop tabs.
 		fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
-		if (!readOnlyProjection) {
-			// A hand-off armed on a turn the host runs releases when the host's turn ends, with the
-			// answer the host saved.
-			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
-		}
+		followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
 		if (session.id !== activeSessionId || !hosted.connected) continue;
 		const tabId = next.activeTabId;
 		if (!hosted.input.agent.aiTabs?.some((tab) => tab.id === tabId)) continue;
@@ -388,7 +385,7 @@ export function syncHostedAgents(): void {
  * Start following. Returns the stop. `announcesRunEnds`: this window owns app-wide effects
  * (`useIsLifecycleOwner()`), so it raises a hosted run's end toast, once for the app.
  * `readOnlyProjection`: secondary windows and web-desktop tabs project live state without running
- * hub-owned autonomous writes, retries, or hand-offs.
+ * hub-owned autonomous writes or retries (while still draining window-owned consults and hand-offs).
  */
 export function startHostedAgentSync(
 	options: { announcesRunEnds?: boolean; readOnlyProjection?: boolean } = {}

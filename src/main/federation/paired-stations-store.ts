@@ -13,23 +13,13 @@ import { generateUUID } from '../../shared/uuid';
 import { parseStoreJson } from '../../shared/maestro-lib/store/corrupt-store';
 import { getAppUserDataDir } from '../utils/app-user-data';
 import { createJsonStoreFile, type JsonStoreFile } from '../utils/json-store-file';
+import type {
+	PairedStationConfig,
+	PairedStationTransport,
+	PairedStationTransportKind,
+} from '../../shared/federationCommands';
 
-export type PairedStationTransportKind = 'tailscale' | 'lan' | 'cloudflare';
-
-export interface PairedStationTransport {
-	kind: PairedStationTransportKind;
-	origin: string;
-	tailscaleNodeId?: string;
-}
-
-export interface PairedStationConfig {
-	stationId: string;
-	displayName: string;
-	instanceId: string;
-	transport: PairedStationTransport;
-	enabled: boolean;
-	createdAt: number;
-}
+export type { PairedStationConfig, PairedStationTransport, PairedStationTransportKind };
 
 interface PairedStationsFileData {
 	version: 1;

@@ -431,7 +431,7 @@ describe('hostedAgentSync', () => {
 		});
 	});
 
-	it('still fires window-owned hosted @mention consults under readOnlyProjection while skipping shared hand-offs', () => {
+	it('still drains window-owned hosted @mention consults and hand-offs under readOnlyProjection', () => {
 		const fireMentionsSpy = vi.spyOn(hostedQueuedTurn, 'fireHostStartedMentions');
 		const followHandoffsSpy = vi.spyOn(crossAgentHandoff, 'followHostedHandoffs');
 		const stop = startHostedAgentSync({ readOnlyProjection: true });
@@ -444,7 +444,7 @@ describe('hostedAgentSync', () => {
 			syncHostedAgents();
 
 			expect(fireMentionsSpy).toHaveBeenCalledTimes(1);
-			expect(followHandoffsSpy).not.toHaveBeenCalled();
+			expect(followHandoffsSpy).toHaveBeenCalledTimes(1);
 		} finally {
 			stop();
 			fireMentionsSpy.mockRestore();

@@ -25,18 +25,9 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
 import { ThemedSelect } from './shared/ThemedSelect';
 
-export interface PairedStationConfig {
-	stationId: string;
-	displayName: string;
-	instanceId: string;
-	transport: {
-		kind: 'tailscale' | 'lan' | 'cloudflare';
-		origin: string;
-		tailscaleNodeId?: string;
-	};
-	enabled: boolean;
-	createdAt: number;
-}
+import type { PairedStationConfig } from '../../shared/federationCommands';
+
+export type { PairedStationConfig };
 
 interface PairingFederationBridge {
 	listPairedStations?: () => Promise<PairedStationConfig[]>;
