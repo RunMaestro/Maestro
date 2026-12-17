@@ -181,6 +181,7 @@ export function formatTokens(tokens: number): string {
  * @returns Formatted string (e.g., "500", "1.5K", "2.3M", "5.8B")
  */
 export function formatTokensCompact(tokens: number): string {
+	if (tokens >= 1_000_000_000_000) return `${(tokens / 1_000_000_000_000).toFixed(1)}T`;
 	if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;

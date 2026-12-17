@@ -2692,30 +2692,31 @@ Print the full command reference (Markdown, or --format json)
 
 Create a new agent in the Maestro desktop app
 
-| Option                            | Description                                                                                                                              | Default         |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `-d, --cwd <path>`                | Working directory for the agent                                                                                                          | -               |
-| `-t, --type <type>`               | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok) | `"claude-code"` |
-| `--kind <kind>`                   | Session kind: agent (default) \| conversation (Studio quick thread)                                                                      | -               |
-| `-g, --group <id>`                | Group ID to assign the agent to                                                                                                          | -               |
-| `--nudge <message>`               | Nudge message appended to every user message                                                                                             | -               |
-| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                                        | -               |
-| `--custom-path <path>`            | Custom binary path for the agent                                                                                                         | -               |
-| `--custom-args <args>`            | Custom CLI arguments for the agent                                                                                                       | -               |
-| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                                                        | `[]`            |
-| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                                                      | -               |
-| `--effort <level>`                | Effort/reasoning level override                                                                                                          | -               |
-| `--context-window <size>`         | Context window size in tokens                                                                                                            | -               |
-| `--provider-path <path>`          | Custom provider path                                                                                                                     | -               |
-| `--codex-transport <transport>`   | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                       | -               |
-| `--control-mode <mode>`           | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                   | -               |
-| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                                             | -               |
-| `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                            | -               |
-| `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                         | -               |
-| `--auto-run-folder <path>`        | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                        | -               |
-| `--background`                    | Create the agent without selecting it (Left Bar selection stays put)                                                                     | -               |
-| `--focus`                         | Select the new agent after creating it (default)                                                                                         | -               |
-| `--json`                          | Output as JSON (for scripting)                                                                                                           | -               |
+| Option                             | Description                                                                                                                                                                                     | Default         |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `-d, --cwd <path>`                 | Working directory for the agent                                                                                                                                                                 | -               |
+| `-t, --type <type>`                | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok)                                                        | `"claude-code"` |
+| `--kind <kind>`                    | Session kind: agent (default) \| conversation (Studio quick thread)                                                                                                                             | -               |
+| `-g, --group <id>`                 | Group ID to assign the agent to                                                                                                                                                                 | -               |
+| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                    | -               |
+| `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                               | -               |
+| `--custom-path <path>`             | Custom binary path for the agent                                                                                                                                                                | -               |
+| `--custom-args <args>`             | Custom CLI arguments for the agent                                                                                                                                                              | -               |
+| `--env <KEY=VALUE>`                | Environment variable (repeatable)                                                                                                                                                               | `[]`            |
+| `--model <model>`                  | Model override (e.g., sonnet, opus)                                                                                                                                                             | -               |
+| `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                 | -               |
+| `--cyber-access-program <program>` | Codex Cyber Access Program every turn requests: default (follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment) | -               |
+| `--context-window <size>`          | Context window size in tokens                                                                                                                                                                   | -               |
+| `--provider-path <path>`           | Custom provider path                                                                                                                                                                            | -               |
+| `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                              | -               |
+| `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                          | -               |
+| `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution                                                                                                                                                    | -               |
+| `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                   | -               |
+| `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                | -               |
+| `--auto-run-folder <path>`         | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                                                                               | -               |
+| `--background`                     | Create the agent without selecting it (Left Bar selection stays put)                                                                                                                            | -               |
+| `--focus`                          | Select the new agent after creating it (default)                                                                                                                                                | -               |
+| `--json`                           | Output as JSON (for scripting)                                                                                                                                                                  | -               |
 
 ## `maestro-cli duplicate-agent <agent>`
 
@@ -2807,39 +2808,40 @@ Remove an agent from the Maestro desktop app, or, given peer:agent, from that pe
 
 Update an existing agent's group, working directory, and per-agent settings
 
-| Option                             | Description                                                                                                                         | Default |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-g, --group <id>`                 | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                          | -       |
-| `-d, --cwd <path>`                 | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                  | -       |
-| `--ssh-remote <id-or-name>`        | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                         | -       |
-| `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                        | -       |
-| `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                           | -       |
-| `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                       | -       |
-| `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                         | -       |
-| `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                | -       |
-| `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                            | -       |
-| `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                                      | `[]`    |
-| `--clear-env`                      | Clear all per-agent environment variables                                                                                           | -       |
-| `--model <model>`                  | Model override (e.g. sonnet, opus; empty string clears)                                                                             | -       |
-| `--effort <level>`                 | Effort/reasoning level override (empty string clears)                                                                               | -       |
-| `--context-window <size>`          | Context window size in tokens (0 or "none" clears)                                                                                  | -       |
-| `--token-source <mode>`            | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                | -       |
-| `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                            | -       |
-| `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
-| `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                              | -       |
-| `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
-| `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                       | -       |
-| `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                              | -       |
-| `--unarchive`                      | Restore an archived Studio thread                                                                                                   | -       |
-| `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                         | -       |
-| `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below) | -       |
-| `--force`                          | Alias for --accept-translation-limitations                                                                                          | -       |
-| `--dry-run`                        | Plan provider migration without native writes (requires --provider)                                                                 | -       |
-| `--accept-translation-limitations` | Accept the reported unverified or partial conversion limitations                                                                    | -       |
-| `--migration <action>`             | Migration operation: plan \| apply \| status \| recover \| rollback                                                                 | -       |
-| `--migration-plan <id>`            | Use the reviewed plan or inspect/recover a specific operation ID                                                                    | -       |
-| `--translation-resource <path>`    | Select one user-level resource (repeatable; no account-global import)                                                               | `[]`    |
-| `--json`                           | Output as JSON (for scripting)                                                                                                      | -       |
+| Option                             | Description                                                                                                                                                                                             | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-g, --group <id>`                 | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                                                                                              | -       |
+| `-d, --cwd <path>`                 | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                                                                                      | -       |
+| `--ssh-remote <id-or-name>`        | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                             | -       |
+| `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                                                                                            | -       |
+| `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                               | -       |
+| `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                                                                                           | -       |
+| `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                             | -       |
+| `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                                                                                    | -       |
+| `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                | -       |
+| `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                                                                                                          | `[]`    |
+| `--clear-env`                      | Clear all per-agent environment variables                                                                                                                                                               | -       |
+| `--model <model>`                  | Model override (e.g. sonnet, opus; empty string clears)                                                                                                                                                 | -       |
+| `--effort <level>`                 | Effort/reasoning level override (empty string clears)                                                                                                                                                   | -       |
+| `--cyber-access-program <program>` | Codex Cyber Access Program every turn requests: default (clears; follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment) | -       |
+| `--context-window <size>`          | Context window size in tokens (0 or "none" clears)                                                                                                                                                      | -       |
+| `--token-source <mode>`            | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                    | -       |
+| `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                                                                                                | -       |
+| `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                      | -       |
+| `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                  | -       |
+| `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                         | -       |
+| `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                           | -       |
+| `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                  | -       |
+| `--unarchive`                      | Restore an archived Studio thread                                                                                                                                                                       | -       |
+| `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                                                                                             | -       |
+| `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)                                                                     | -       |
+| `--force`                          | Alias for --accept-translation-limitations                                                                                                                                                              | -       |
+| `--dry-run`                        | Plan provider migration without native writes (requires --provider)                                                                                                                                     | -       |
+| `--accept-translation-limitations` | Accept the reported unverified or partial conversion limitations                                                                                                                                        | -       |
+| `--migration <action>`             | Migration operation: plan \| apply \| status \| recover \| rollback                                                                                                                                     | -       |
+| `--migration-plan <id>`            | Use the reviewed plan or inspect/recover a specific operation ID                                                                                                                                        | -       |
+| `--translation-resource <path>`    | Select one user-level resource (repeatable; no account-global import)                                                                                                                                   | `[]`    |
+| `--json`                           | Output as JSON (for scripting)                                                                                                                                                                          | -       |
 
 ## `maestro-cli rename-agent <agent-id> <new-name>`
 
@@ -2944,6 +2946,14 @@ Show, set, or clear your own Cloudflare tunnel, so the remote URL stays the same
 | `--name <tunnel>`     | Name or UUID of a tunnel made with `cloudflared tunnel create`                    | -       |
 | `--clear`             | Forget the named tunnel and go back to quick tunnels                              | -       |
 | `--json`              | Output as JSON (for scripting)                                                    | -       |
+
+## `maestro-cli live stable-link [action]`
+
+One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli tab`
 

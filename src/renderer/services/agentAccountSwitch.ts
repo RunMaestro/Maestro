@@ -21,6 +21,8 @@ import { getRetryEntry } from '../stores/retryStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
+import { isWebDesktop } from '../utils/runtimeContext';
+import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
 import {
 	getAccountKeyHelpers,
@@ -201,6 +203,15 @@ async function moveAgentToAccount(
 	// always writes the blank override instead of short-circuiting.
 	const targetIsDefault = target === resolveAgentAccountKey(session.toolType, {}, homeDir);
 	if (fromAccountKey === target && !targetIsDefault) {
+		// The live agent is right, but the stored one may still name another dir
+		// (everything outside this renderer reads that one). Asking for the switch
+		// again must repair it, so the live record is saved, not just compared.
+		updateSessionWith(sessionId, (s) => ({
+			...s,
+			customEnvVarsDisabled: withoutParkedVar(s.customEnvVarsDisabled, config.envVar),
+		}));
+		const saveError = await saveAgentRecord(sessionId);
+		if (saveError) return { ok: false, error: saveError };
 		return { ok: true, unchanged: true, missingConversations: 0 };
 	}
 	// Only a directory Maestro lists is a switch target. Anything else would point
@@ -273,17 +284,10 @@ async function moveAgentToAccount(
 			homeDir,
 			targetAccountKey: target,
 		});
-		// A parked copy of the same var would be unreachable state that re-enabling
-		// could resurrect over the switch.
-		let parked = s.customEnvVarsDisabled;
-		if (parked && config.envVar in parked) {
-			parked = { ...parked };
-			delete parked[config.envVar];
-		}
 		return {
 			...s,
 			customEnvVars: nextEnv,
-			customEnvVarsDisabled: parked,
+			customEnvVarsDisabled: withoutParkedVar(s.customEnvVarsDisabled, config.envVar),
 			aiTabs: missing.size
 				? s.aiTabs.map((tab) => forgetMissingConversation(tab, missing))
 				: s.aiTabs,
@@ -301,7 +305,46 @@ async function moveAgentToAccount(
 		};
 	});
 
+	const saveError = await saveAgentRecord(sessionId);
+	if (saveError) return { ok: false, error: saveError };
 	return { ok: true, missingConversations: missing.size };
+}
+
+/**
+ * A parked copy of the config-dir var would be unreachable state that
+ * re-enabling could resurrect over the switch.
+ */
+function withoutParkedVar(
+	parked: Session['customEnvVarsDisabled'],
+	envVar: string
+): Session['customEnvVarsDisabled'] {
+	if (!parked || !(envVar in parked)) return parked;
+	const rest = { ...parked };
+	delete rest[envVar];
+	return rest;
+}
+
+/**
+ * Write the live agent to the store now, so a switch is on disk before it is
+ * reported done: `maestro-cli show agent` and every other reader of the stored
+ * agent would otherwise see the old account until the debounced save. A browser
+ * client leaves it to that save, which carries the baseline the host needs.
+ * Returns why it failed, or null.
+ */
+async function saveAgentRecord(sessionId: string): Promise<string | null> {
+	if (isWebDesktop()) return null;
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!session) return 'That agent no longer exists.';
+	const failed = `${session.name} uses the new account now, but the change could not be saved`;
+	try {
+		const saved = await window.maestro.sessions.setMany(
+			[prepareSessionForPersistence(session)],
+			[]
+		);
+		return saved === false ? `${failed}.` : null;
+	} catch (err) {
+		return `${failed}: ${err instanceof Error ? err.message : String(err)}`;
+	}
 }
 
 function busyError(session: Session): SwitchAgentAccountResult {

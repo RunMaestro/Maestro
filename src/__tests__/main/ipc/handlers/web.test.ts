@@ -461,6 +461,7 @@ describe('web handlers', () => {
 				remoteControl: false,
 				remoteControlUrl: null,
 				namedTunnel: null,
+				stableLink: null,
 			});
 		});
 

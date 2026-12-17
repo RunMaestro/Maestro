@@ -1,3 +1,5 @@
+import type { StableLinkSummary } from './stableLink';
+
 /**
  * Live mode (the web interface switch) state, and the wire shape of the
  * `live_command` message - the CLI half of the Left Bar LIVE pill.
@@ -31,6 +33,11 @@ export interface LiveModeStatus {
 	 * Control uses a quick tunnel. Optional so older pushes still parse.
 	 */
 	namedTunnel?: NamedTunnelSummary | null;
+	/**
+	 * The fixed link through runmaestro.ai, or null while it is off. Optional so
+	 * older pushes still parse.
+	 */
+	stableLink?: StableLinkSummary | null;
 }
 
 /**
@@ -39,7 +46,13 @@ export interface LiveModeStatus {
  */
 export type LiveModeStateEvent = Pick<
 	LiveModeStatus,
-	'live' | 'url' | 'remoteControl' | 'remoteControlUrl' | 'remoteControlError' | 'namedTunnel'
+	| 'live'
+	| 'url'
+	| 'remoteControl'
+	| 'remoteControlUrl'
+	| 'remoteControlError'
+	| 'namedTunnel'
+	| 'stableLink'
 >;
 
 /** What starting or stopping Remote Control answers. */
@@ -69,6 +82,8 @@ export const LIVE_COMMAND_RESULT = 'live_command_result';
  * do not replace the server, so they answer after the switch, not before.
  * `tunnel-config-get` / `tunnel-config-set` read and save the user's own
  * Cloudflare tunnel (`namedTunnelConfig` on the message; null clears it).
+ * `stable-link-get` / `stable-link-set` read and change the fixed link through
+ * runmaestro.ai (`stableLinkAction` on the message).
  */
 export const LIVE_COMMAND_ACTIONS = [
 	'status',
@@ -78,6 +93,8 @@ export const LIVE_COMMAND_ACTIONS = [
 	'remote-off',
 	'tunnel-config-get',
 	'tunnel-config-set',
+	'stable-link-get',
+	'stable-link-set',
 ] as const;
 
 export type LiveCommandAction = (typeof LIVE_COMMAND_ACTIONS)[number];
@@ -104,6 +121,8 @@ export interface LiveCommandResult {
 	namedTunnel?: NamedTunnelSummary | null;
 	/** `tunnel-config-set`: set when a running tunnel was restarted onto the new setting. */
 	tunnel?: { success: boolean; url?: string; error?: string };
+	/** `stable-link-*`: the stable link (never its write key), or null while it is off. */
+	stableLink?: StableLinkSummary | null;
 }
 
 // ============================================================================

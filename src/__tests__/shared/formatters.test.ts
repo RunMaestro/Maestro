@@ -186,6 +186,12 @@ describe('shared/formatters', () => {
 			expect(formatTokensCompact(1000000)).toBe('1.0M');
 			expect(formatTokensCompact(2500000)).toBe('2.5M');
 		});
+
+		it('formats trillion token counts with a T suffix', () => {
+			expect(formatTokensCompact(999_000_000_000)).toBe('999.0B');
+			expect(formatTokensCompact(1_000_000_000_000)).toBe('1.0T');
+			expect(formatTokensCompact(2_162_500_000_000)).toBe('2.2T');
+		});
 	});
 
 	// ==========================================================================

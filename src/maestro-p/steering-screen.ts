@@ -17,8 +17,9 @@ const RULE_RE = /^[─-]{40,}$/;
 // title, and on a resumed fork "(Branch N)", into it (2.1.341, observed on a
 // session carried to another account). Still an allowlist: a run of `─`, one
 // label, and a closing run of `─`, nothing else. The label holds no `─`, no box
-// side and no prompt or selector glyph, and the `─` outnumber its characters,
-// so a dialog row or a transcript line never reads as a border.
+// side and no prompt or selector glyph, and the row is as wide as the box's
+// bottom rule (a long title leaves few dashes) or the `─` outnumber the label's
+// characters, so a dialog row or a transcript line never reads as a border.
 const LABELED_RULE_RE = /^(─{4,}) +([^─│›❯>\s](?:[^─│›❯>]*[^─│›❯>\s])?) +(─+)$/u;
 const RULE_MIN_WIDTH = 40;
 
@@ -26,11 +27,16 @@ function isPlainRule(line: string): boolean {
 	return RULE_RE.test(line);
 }
 
-/** A plain rule, or the top border with claude's one embedded label. */
-function isTopBorder(line: string): boolean {
+/**
+ * A plain rule, or the top border with claude's one embedded label, of a box
+ * whose bottom rule is `boxWidth` cells wide.
+ */
+function isTopBorder(line: string, boxWidth: number): boolean {
 	if (isPlainRule(line)) return true;
 	const match = LABELED_RULE_RE.exec(line);
-	if (!match || [...line].length < RULE_MIN_WIDTH) return false;
+	const width = [...line].length;
+	if (!match || width < RULE_MIN_WIDTH) return false;
+	if (width === boxWidth) return true;
 	const dashes = match[1].length + match[3].length;
 	return dashes > [...match[2]].length;
 }
@@ -58,8 +64,9 @@ export function findEditorRegion(screen: string): string[] | null {
 	let bottom = lines.length - 1;
 	while (bottom >= 0 && !isPlainRule(lines[bottom])) bottom -= 1;
 	if (bottom < 2) return null;
+	const boxWidth = lines[bottom].length;
 	let top = bottom - 1;
-	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !isTopBorder(lines[top])) {
+	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !isTopBorder(lines[top], boxWidth)) {
 		top -= 1;
 	}
 	if (top < 0 || bottom - top - 1 > MAX_EDITOR_ROWS) return null;

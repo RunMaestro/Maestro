@@ -121,6 +121,8 @@ describe('system IPC handlers', () => {
 		stopRemoteControl: ReturnType<typeof vi.fn>;
 		getNamedTunnel: ReturnType<typeof vi.fn>;
 		setNamedTunnel: ReturnType<typeof vi.fn>;
+		getStableLink: ReturnType<typeof vi.fn>;
+		setStableLink: ReturnType<typeof vi.fn>;
 	};
 	let deps: SystemHandlerDependencies;
 
@@ -167,6 +169,8 @@ describe('system IPC handlers', () => {
 			stopRemoteControl: vi.fn(),
 			getNamedTunnel: vi.fn(() => null),
 			setNamedTunnel: vi.fn(),
+			getStableLink: vi.fn(() => null),
+			setStableLink: vi.fn(),
 		};
 		vi.mocked(getLiveModeController).mockReturnValue(mockLiveMode as any);
 
@@ -208,6 +212,8 @@ describe('system IPC handlers', () => {
 				'tunnel:getStatus',
 				'tunnel:getNamedTunnel',
 				'tunnel:setNamedTunnel',
+				'tunnel:getStableLink',
+				'tunnel:setStableLink',
 				// App handlers
 				'app:getDiagnostics',
 				// DevTools handlers
@@ -1247,6 +1253,27 @@ describe('system IPC handlers', () => {
 			const result = await handlers.get('tunnel:getStatus')!({} as any);
 
 			expect(result).toEqual({ isRunning: false, url: null, error: null });
+		});
+	});
+
+	describe('tunnel:getStableLink / tunnel:setStableLink', () => {
+		it('changes the link through the Live mode controller and relays its answer', async () => {
+			const answer = { success: true, stableLink: { slug: 'slug' } };
+			mockLiveMode.setStableLink.mockResolvedValue(answer);
+
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'rotate')).toBe(answer);
+			expect(mockLiveMode.setStableLink).toHaveBeenCalledWith('rotate');
+		});
+
+		it('reads null and refuses a change before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getStableLink')!({} as any)).toBeNull();
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'on')).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				stableLink: null,
+			});
 		});
 	});
 
