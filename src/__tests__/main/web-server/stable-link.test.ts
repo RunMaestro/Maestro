@@ -132,6 +132,7 @@ describe('stable link relay client', () => {
 			.mockResolvedValue(respond(200));
 
 		const first = publishStableLink(store, 'https://a.trycloudflare.com');
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 		const second = publishStableLink(store, null);
 		release(respond(200));
 		await Promise.all([first, second]);
