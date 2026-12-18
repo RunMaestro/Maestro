@@ -221,7 +221,15 @@ describe('DelegationEdgeEditor', () => {
 			const existing = screen.getByTestId('delegation-edge-editor-existing');
 			expect(existing).toHaveTextContent('Alpha may consult Beta');
 			expect(existing).toHaveTextContent(PEER_GRANT_LABELS.group);
-			expect(existing).toHaveTextContent('overrides the grant');
+			expect(existing).toHaveTextContent('that row overrides it');
+		});
+
+		it('names the Group Lead rule for an edge it derived, which belongs to no grant', () => {
+			renderEditor({ existing: edge('a', 'b', { source: 'lead' }) });
+
+			expect(screen.getByTestId('delegation-edge-editor-existing')).toHaveTextContent(
+				'Alpha may consult Beta through the Group Lead rule.'
+			);
 		});
 	});
 

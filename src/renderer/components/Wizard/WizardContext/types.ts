@@ -79,8 +79,6 @@ export interface WizardState {
 	peerAgents: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
-	subLeadPeerAccess?: PeerAccess;
-	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	detectedAgentPath: string | null;
@@ -164,8 +162,6 @@ export interface SerializableWizardState {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
-	subLeadPeerAccess?: PeerAccess;
-	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	conversationHistory: WizardMessage[];

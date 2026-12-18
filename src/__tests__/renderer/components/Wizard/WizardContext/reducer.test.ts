@@ -82,23 +82,6 @@ describe('WizardContext reducer internals', () => {
 		expect(withAll.worktreePeerAccess).toEqual({ read: true, write: false });
 	});
 
-	it('sets the lead grants like any other grant, one field at a time', () => {
-		const withLeads = wizardReducer(initialState, {
-			type: 'SET_PEER_GRANT',
-			field: 'leadPeerAccess',
-			access: { read: true, write: false },
-		});
-		const withSubLeads = wizardReducer(withLeads, {
-			type: 'SET_PEER_GRANT',
-			field: 'subLeadPeerAccess',
-			access: { read: true, write: true },
-		});
-
-		expect(withSubLeads.leadPeerAccess).toEqual({ read: true, write: false });
-		expect(withSubLeads.subLeadPeerAccess).toEqual({ read: true, write: true });
-		expect(withSubLeads.groupPeerAccess).toBeUndefined();
-	});
-
 	it('switches a grant off by storing it as absent', () => {
 		const on = wizardReducer(initialState, {
 			type: 'SET_PEER_GRANT',

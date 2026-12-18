@@ -940,8 +940,6 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		const grants = [
 			{ label: 'Group peers:', report: agent.peers.groupGrant, needsGroup: true },
 			{ label: 'Worktree peers:', report: agent.peers.worktreeGrant, needsGroup: false },
-			{ label: 'Sub-group leads:', report: agent.peers.subLeadGrant, needsGroup: true },
-			{ label: 'Group leads:', report: agent.peers.leadGrant, needsGroup: false },
 			{ label: 'All agents:', report: agent.peers.allGrant, needsGroup: false },
 		];
 		if (rows.length > 0 || grants.some(({ report }) => report?.on)) {
@@ -2668,8 +2666,6 @@ export function describeGroupDefaultValue(
 		}
 		case 'groupPeerAccess':
 		case 'worktreePeerAccess':
-		case 'subLeadPeerAccess':
-		case 'leadPeerAccess':
 		case 'allPeerAccess':
 			return value ? peerAccessLabel(value as { read: boolean; write: boolean }) : 'off';
 		case 'additionalDirectories': {

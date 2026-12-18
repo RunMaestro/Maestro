@@ -336,7 +336,7 @@ describe('prepareMaestroSystemPromptCli', () => {
 
 		it('tells a Group Lead that it leads, and marks the leads in the table', async () => {
 			vi.mocked(readSessions).mockReturnValue([]);
-			const lead = me({ groupPeerAccess: RW, leadPeerAccess: R });
+			const lead = me({ groupPeerAccess: RW });
 			const result = await prepareMaestroSystemPromptCli(lead, {
 				readAgents: () => [lead, alpha, { ...bravo, groupId: 'g-other' }],
 				readGroups: () => [

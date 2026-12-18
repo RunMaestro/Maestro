@@ -22,8 +22,6 @@ export const initialState: WizardState = {
 	peerAgents: [],
 	groupPeerAccess: undefined,
 	worktreePeerAccess: undefined,
-	subLeadPeerAccess: undefined,
-	leadPeerAccess: undefined,
 	allPeerAccess: undefined,
 	isGitRepo: false,
 	detectedAgentPath: null,

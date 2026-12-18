@@ -46,7 +46,7 @@ import {
 	DEFAULT_PEER_ACCESS,
 	hasAnyPeerAccess,
 	PEER_ACCESS_CONTROLS,
-	PEER_GRANT_LABELS,
+	derivedPeerSourcePhrase,
 	PEER_NOTE_PLACEHOLDER,
 } from '../../../shared/peerAgents';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -223,7 +223,7 @@ export function DelegationEdgeEditor({
 				<p data-testid="delegation-edge-editor-existing" style={{ color: colors.textDim }}>
 					{existing.source === 'explicit'
 						? `This edge exists: ${delegationAccessSentence(existingKind, sourceName, targetName)}. Saving changes it.`
-						: `${delegationAccessSentence(existingKind, sourceName, targetName)} through the "${PEER_GRANT_LABELS[existing.source]}" grant of ${sourceName}. Saving writes a row for ${targetName} in the Peers of ${sourceName}, and that row overrides the grant for this one agent.`}
+						: `${delegationAccessSentence(existingKind, sourceName, targetName)} through the ${derivedPeerSourcePhrase(existing.source, sourceName)}. Saving writes a row for ${targetName} in the Peers of ${sourceName}, and that row overrides it for this one agent.`}
 				</p>
 			)}
 
@@ -301,8 +301,8 @@ export function DelegationEdgeEditor({
 						}
 						title={
 							existing.source === 'explicit'
-								? `Removes the row for ${targetName} from the Peers of ${sourceName}. A group, worktree or all-agents grant that covers ${targetName} then applies again`
-								: `The "${PEER_GRANT_LABELS[existing.source]}" grant of ${sourceName} made this edge, so there is no row to delete. This writes a row with no access for ${targetName}, which excludes it from the grant`
+								? `Removes the row for ${targetName} from the Peers of ${sourceName}. A group, worktree or all-agents grant, or the Group Lead rule, that covers ${targetName} then applies again`
+								: `The ${derivedPeerSourcePhrase(existing.source, sourceName)} made this edge, so there is no row to delete. This writes a row with no access for ${targetName}, which excludes it`
 						}
 						className="mr-auto"
 						testId="delegation-edge-editor-delete"

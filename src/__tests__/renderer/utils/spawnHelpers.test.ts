@@ -571,15 +571,26 @@ describe('prepareMaestroSystemPrompt', () => {
 
 			it('renders nothing, and never reads the fleet, for an agent with no peer configuration', async () => {
 				const getState = vi.spyOn(useSessionStore, 'getState');
-				const result = await prepareMaestroSystemPrompt({ session: me });
+				const result = await prepareMaestroSystemPrompt({ session: { ...me, groupId: undefined } });
 				expect(result).toBe('BASE\n\n');
 				expect(getState).not.toHaveBeenCalled();
+			});
+
+			it('reads only the group list for an agent in a group with no lead', async () => {
+				const getState = vi.spyOn(useSessionStore, 'getState');
+				const result = await prepareMaestroSystemPrompt({ session: me });
+				expect(result).toBe('BASE\n\n');
+				expect(getState).toHaveBeenCalledTimes(1);
 			});
 
 			it('does not read the fleet for a row that grants nothing and has no grant to exclude from', async () => {
 				const getState = vi.spyOn(useSessionStore, 'getState');
 				const result = await prepareMaestroSystemPrompt({
-					session: { ...me, peerAgents: [{ sessionId: 'peer-a', read: false, write: false }] },
+					session: {
+						...me,
+						groupId: undefined,
+						peerAgents: [{ sessionId: 'peer-a', read: false, write: false }],
+					},
 				});
 				expect(result).toBe('BASE\n\n');
 				expect(getState).not.toHaveBeenCalled();
@@ -594,21 +605,16 @@ describe('prepareMaestroSystemPrompt', () => {
 				expect(result).not.toContain('Alpha');
 			});
 
-			it("tells a group's lead it leads, and reads no store for a lead with no peers", async () => {
+			it("tells a group's lead it leads, and gives it its team with no grant set", async () => {
 				const savedGroups = useSessionStore.getState().groups;
 				useSessionStore.setState({
 					groups: [{ id: 'group-1', name: 'Docs', leadAgentId: me.id } as never],
 				});
 				try {
-					const getState = vi.spyOn(useSessionStore, 'getState');
-					expect(await prepareMaestroSystemPrompt({ session: me })).toBe('BASE\n\n');
-					expect(getState).not.toHaveBeenCalled();
-					getState.mockRestore();
-
-					const result = await prepareMaestroSystemPrompt({
-						session: { ...me, peerAgents: [{ sessionId: 'peer-a', ...R }] },
-					});
+					const result = await prepareMaestroSystemPrompt({ session: me });
 					expect(result).toContain('**You lead Docs.**');
+					expect(result).toContain('| Alpha | `peer-a` | Consult + Delegate |');
+					expect(result).not.toContain('Bravo');
 				} finally {
 					useSessionStore.setState({ groups: savedGroups });
 				}

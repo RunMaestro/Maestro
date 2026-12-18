@@ -18,14 +18,17 @@
  * The sources, drawn broadest first:
  *
  *   1. The all-agents grant: every other agent, including agents created later.
- *   2. The group leads grant: the lead of every group (`src/shared/groupLead.ts`).
- *   3. The sub-group leads grant: the leads of the groups nested in this one's.
- *   4. The group grant: every other agent in this agent's own group.
- *   5. The worktree grant: the worktree parent, the sibling worktrees and this
+ *   2. The group grant: every other agent in this agent's own group.
+ *   3. The worktree grant: the worktree parent, the sibling worktrees and this
  *      agent's own worktree children.
- *   6. Explicit rows: one named agent each.
+ *   4. Explicit rows: one named agent each.
  *
- * An explicit row OVERRIDES what the grants gave that agent. It does not
+ * The Group Lead rule (`GROUP_LEAD_REACH`) has no control here: naming a lead
+ * in Group Settings is its whole configuration. The section only says what it
+ * gives this agent, under the intro.
+ *
+ * An explicit row OVERRIDES what the grants and the Group Lead rule gave that
+ * agent. It does not
  * add to them. So, unlike an Additional Directory, a row with NEITHER square
  * lit is not inert: it is an exclusion, and it removes that agent from a grant
  * that would otherwise cover it. Nothing here may drop such a
@@ -44,7 +47,7 @@
  */
 
 import React, { useCallback, useMemo } from 'react';
-import { Award, GitBranch, ListTree, Network, Plus, Trash2, Users } from 'lucide-react';
+import { Award, GitBranch, Network, Plus, Trash2, Users } from 'lucide-react';
 
 import {
 	DEFAULT_PEER_ACCESS,
@@ -83,7 +86,7 @@ export interface PeerAgentsSectionProps {
 	onGrantChange: (field: PeerGrantField, access: PeerAccess | undefined) => void;
 	/** Live fleet for the picker and for the "N agents" hints. */
 	availableAgents: PeerAgentOption[];
-	/** Live groups, for the lead counts of the two lead grants. */
+	/** Live groups, for the line on what the Group Lead rule gives this agent. */
 	groups?: readonly PeerRosterGroup[];
 	/** The agent being edited; excluded from the picker. Absent on create. */
 	selfSessionId?: string;
@@ -206,17 +209,25 @@ function groupCountHint(count: number, groupName: string | undefined): string {
 	return `${count} other ${count === 1 ? 'agent' : 'agents'} ${where}`;
 }
 
-function leadsHint(count: number): string {
-	if (count === 0)
-		return 'No group has a lead yet. Pick one in Group Settings; a new lead is covered.';
-	return `The lead of every group, ${count} today. A new lead is covered.`;
-}
-
-function subLeadsHint(count: number, nestedGroups: number, groupName: string | undefined): string {
-	const where = groupName?.trim() ? groupName.trim() : 'this group';
-	if (nestedGroups === 0)
-		return `No groups are nested in ${where} yet. Their leads are covered once there are.`;
-	return `The leads of the groups nested in ${where}: ${count} of ${nestedGroups} have one today.`;
+/**
+ * What the Group Lead rule gives the agent being edited, or undefined when it
+ * gives nothing (no group, or a group with no lead).
+ */
+function groupLeadLine(
+	leads: ReadonlyMap<string, PeerRosterGroup>,
+	agents: readonly PeerAgentOption[],
+	selfSessionId: string | undefined,
+	groupId: string | undefined
+): string | undefined {
+	const led = selfSessionId ? leads.get(selfSessionId) : undefined;
+	if (led) {
+		return `This agent leads ${led.name}: it consults and delegates to its members and to the leads of groups nested in it, and consults the other leads. No grant is needed.`;
+	}
+	if (!groupId) return undefined;
+	const lead = [...leads].find(([, group]) => group.id === groupId);
+	if (!lead) return undefined;
+	const leadName = agents.find((agent) => agent.id === lead[0])?.name ?? 'Its lead';
+	return `${leadName} leads ${lead[1].name}: this agent can consult it. No grant is needed.`;
 }
 
 /** What a grant row says when the agent is in no group and the grant needs one. */
@@ -308,11 +319,7 @@ export function PeerAgentsSection({
 		() => resolveGroupLeads(groups, availableAgents),
 		[groups, availableAgents]
 	);
-	const otherLeadCount = [...leads.keys()].filter((id) => id !== selfSessionId).length;
-	const nestedGroups = groupId ? groups.filter((group) => group.parentGroupId === groupId) : [];
-	const nestedLeadCount = [...leads.values()].filter(
-		(group) => !!groupId && group.parentGroupId === groupId
-	).length;
+	const leadLine = groupLeadLine(leads, availableAgents, selfSessionId, groupId);
 
 	// A grant that needs a group, left on an agent that has since left its
 	// group, stays editable so the user can still switch it off.
@@ -324,23 +331,6 @@ export function PeerAgentsSection({
 			hint: allAgentsHint(pickable.length),
 			consultTitle: 'Consult every other agent',
 			delegateTitle: 'Delegate to every other agent',
-		},
-		{
-			field: 'leadPeerAccess',
-			icon: <Award className="w-3 h-3" />,
-			hint: leadsHint(otherLeadCount),
-			consultTitle: 'Consult the group leads',
-			delegateTitle: 'Delegate to the group leads',
-		},
-		{
-			field: 'subLeadPeerAccess',
-			icon: <ListTree className="w-3 h-3" />,
-			hint: groupId
-				? subLeadsHint(nestedLeadCount, nestedGroups.length, groupName)
-				: noGroupHint(!!grants.subLeadPeerAccess),
-			consultTitle: 'Consult the sub-group leads',
-			delegateTitle: 'Delegate to the sub-group leads',
-			disabled: needsGroup('subLeadPeerAccess'),
 		},
 		{
 			field: 'groupPeerAccess',
@@ -374,6 +364,16 @@ export function PeerAgentsSection({
 				lets it delegate: the work lands in the peer's live tab. A row for a named agent overrides
 				the grants above it, so a row with neither square lit excludes that agent.
 			</p>
+			{leadLine && (
+				<p
+					className="flex items-start gap-1.5 text-xs mb-2"
+					style={{ color: theme.colors.textDim }}
+					data-testid="peer-agents-group-lead-line"
+				>
+					<Award className="w-3 h-3 mt-0.5 shrink-0" />
+					<span>{leadLine}</span>
+				</p>
+			)}
 
 			<div className="space-y-2">
 				{grantRows.map((row) => (
