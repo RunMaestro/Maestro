@@ -17,7 +17,9 @@
  * nothing moves until the person picks the host's value, theirs, or a merge
  * (`FederationSettingsConflictsModal`, `maestro-cli federation conflicts`). A host that refuses a
  * change keeps its value, and it comes back here with a toast. A peer that is down holds every
- * change for later; the connection coming back runs the sync again.
+ * change for later; the connection coming back runs the sync again. A connected host that does
+ * not answer (its window is gone or stuck) is asked the same thing again only after a wait that
+ * doubles each time, not on every mirror refresh: each ask holds one of its renderer callbacks.
  *
  * One writer: only the lifecycle owner runs it (`useLiftedAgentSettingsSync`). The pointer's
  * agreed state (the baseline) is kept per agent in this window's local storage.
@@ -79,6 +81,17 @@ const TRANSIENT_CODES: ReadonlySet<ClientErrorCode> = new Set([
 	'timeout',
 	'unauthorized',
 ]);
+/** The first wait before a host that did not answer is sent the same pushes again. */
+const HOLD_BASE_MS = 30_000;
+/** The longest wait: a host that recovers takes its held change within this. */
+const HOLD_MAX_MS = 5 * 60_000;
+
+/** Pushes a transient failure stopped: sent again unchanged only once `until` passes. */
+interface PushHold {
+	signature: string;
+	attempt: number;
+	until: number;
+}
 
 type FailedAnswer = Extract<MirroredActionAnswer, { ok: false }>;
 
@@ -305,9 +318,11 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const pointersInFlight = new Set<string>();
 	/** Conflict ids already announced per target, so a toast is raised once per new conflict. */
 	const announced = new Map<string, Set<string>>();
+	/** Per target, the pushes a host did not answer, so a mirror refresh does not resend them. */
+	const holds = new Map<string, PushHold>();
 	let rerun = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const echoTimers = new Set<ReturnType<typeof setTimeout>>();
+	const laterTimers = new Set<ReturnType<typeof setTimeout>>();
 	let disposed = false;
 
 	const schedule = () => {
@@ -318,6 +333,15 @@ export function startLiftedAgentSettingsSync(): () => void {
 		}, RUN_DELAY_MS);
 	};
 	scheduleSync = schedule;
+
+	/** Run a pass after `ms` (an echo wait or a hold ends). */
+	const scheduleLater = (ms: number) => {
+		const laterTimer = setTimeout(() => {
+			laterTimers.delete(laterTimer);
+			schedule();
+		}, ms);
+		laterTimers.add(laterTimer);
+	};
 
 	const runAll = () => {
 		const { sessions, sessionsReadOk } = useSessionStore.getState();
@@ -344,7 +368,11 @@ export function startLiftedAgentSettingsSync(): () => void {
 				rerun = true;
 				continue;
 			}
-			if (peer?.connection !== 'connected') continue;
+			if (peer?.connection !== 'connected') {
+				// A link that drops and comes back sends what it holds at once.
+				holds.delete(key);
+				continue;
+			}
 			if (remoteId && !hostReportIsCurrent(peer)) continue;
 			const host = peer.agents.find((agent) => agent.id === pointer.agentId);
 			if (host) void syncPointer(key, session, peer.peerId, host, remoteId);
@@ -358,6 +386,10 @@ export function startLiftedAgentSettingsSync(): () => void {
 			}
 			const found = connectedHostAgent(peers, key);
 			if (found) void syncPending(key, found, edit);
+			else holds.delete(key);
+		}
+		for (const key of [...holds.keys()]) {
+			if (!targets.has(key)) holds.delete(key);
 		}
 		// Conflicts of an agent nothing here edits any more have nothing left to settle.
 		for (const key of Object.keys(hosted.conflicts)) {
@@ -444,6 +476,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 				);
 			}
 			const outcome = await sendPushes(
+				key,
 				session.name,
 				peerId,
 				host.id,
@@ -489,6 +522,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			});
 			reportConflicts(key, peer.peerId, host, plan, remoteId);
 			const outcome = await sendPushes(
+				key,
 				host.name,
 				peer.peerId,
 				host.id,
@@ -534,8 +568,12 @@ export function startLiftedAgentSettingsSync(): () => void {
 			Object.entries(awaiting.get(key) ?? {}).filter(([, echo]) => echo.until > now)
 		);
 
-	/** Run the plan's host calls in order; stop at the first one the peer could not take. */
+	/**
+	 * Run the plan's host calls in order; stop at the first one the peer could not take. Calls a
+	 * host did not answer are held under `key`: the same calls go again only once the hold ends.
+	 */
 	const sendPushes = async (
+		key: string,
 		agentName: string,
 		peerId: string,
 		hostAgentId: string,
@@ -546,22 +584,23 @@ export function startLiftedAgentSettingsSync(): () => void {
 		let baseline = plan.baseline;
 		let refused = false;
 		const settledIds: string[] = [];
+		const signatureFrom = (index: number) =>
+			JSON.stringify(plan.pushes.slice(index).map((push) => push.action));
+		const hold = holds.get(key);
+		if (hold && hold.signature === signatureFrom(0) && Date.now() < hold.until) {
+			return { baseline, refused, settledIds };
+		}
+		holds.delete(key);
 		const expect = (ids: readonly string[]) => {
 			const until = Date.now() + ECHO_WAIT_MS;
 			for (const id of ids) {
 				const entry = plan.pushed[id];
 				if (entry) echoes[id] = { before: entry.host, until };
 			}
-			if (ids.length > 0) {
-				// If the host's record never changes, the wait ends and the host's value is read again.
-				const echoTimer = setTimeout(() => {
-					echoTimers.delete(echoTimer);
-					schedule();
-				}, ECHO_WAIT_MS + RUN_DELAY_MS);
-				echoTimers.add(echoTimer);
-			}
+			// If the host's record never changes, the wait ends and the host's value is read again.
+			if (ids.length > 0) scheduleLater(ECHO_WAIT_MS + RUN_DELAY_MS);
 		};
-		for (const push of plan.pushes) {
+		for (const [index, push] of plan.pushes.entries()) {
 			if (typeof address !== 'string') {
 				const peer = Object.values(usePeerMirrorStore.getState().peers).find(
 					(candidate) => candidate.remoteId === address.remoteId
@@ -588,7 +627,16 @@ export function startLiftedAgentSettingsSync(): () => void {
 				}
 				continue;
 			}
-			if (isTransient(answer)) break;
+			if (isTransient(answer)) {
+				// The host may be back on the next refresh, or stuck for hours: wait longer each time
+				// the same calls go unanswered, so a stuck host is not asked every few seconds.
+				const signature = signatureFrom(index);
+				const attempt = hold?.signature === signature ? hold.attempt + 1 : 0;
+				const wait = Math.min(HOLD_MAX_MS, HOLD_BASE_MS * 2 ** attempt);
+				holds.set(key, { signature, attempt, until: Date.now() + wait });
+				scheduleLater(wait + RUN_DELAY_MS);
+				break;
+			}
 			// Refused: every pushed field settles at the value sent, so next pass the host's value
 			// reads as the change and comes back here. What the host did apply waits for its echo.
 			refused = true;
@@ -633,7 +681,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 		offSettings();
 		offHosted();
 		if (timer) clearTimeout(timer);
-		for (const echoTimer of echoTimers) clearTimeout(echoTimer);
-		echoTimers.clear();
+		for (const laterTimer of laterTimers) clearTimeout(laterTimer);
+		laterTimers.clear();
 	};
 }

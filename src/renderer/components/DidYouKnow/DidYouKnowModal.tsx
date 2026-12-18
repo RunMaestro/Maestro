@@ -316,11 +316,19 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 	const header = (
 		<header className="dyk-header flex items-center gap-2 text-sm">
 			<Lightbulb className="h-4 w-4" style={{ color: theme.colors.accent }} aria-hidden />
-			<h1 className="font-semibold">Did You Know?</h1>
-			<span className="dyk-count ml-auto mr-2 text-xs" style={{ color: dimColor }}>
+			<h1 className="min-w-0 truncate font-semibold">Did You Know?</h1>
+			<span className="dyk-count ml-auto shrink-0 text-xs" style={{ color: dimColor }}>
 				{index} of {total}
 			</span>
-			<EscCloseButton theme={theme} onClose={onClose} />
+			{/* The gallery paints the X and the hint in its own tone (velvet or ivory). */}
+			<EscCloseButton
+				theme={theme}
+				onClose={onClose}
+				variant="close"
+				className="dyk-close"
+				hintClassName="dyk-esc-hint"
+				unstyled={!isReading}
+			/>
 		</header>
 	);
 	const footer = (
@@ -341,18 +349,21 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 					Show me
 				</button>
 			)}
-			{!isReading && (
-				<button
-					type="button"
-					className="dyk-dismiss rounded py-2 text-xs hover:underline"
-					onClick={() => {
-						dismissForever();
-						onClose();
-					}}
-				>
-					Don't show this again
-				</button>
-			)}
+			{/* A real button in both modes: the way to stop these must be as easy to
+			    find as the tips themselves. */}
+			<button
+				type="button"
+				className="dyk-dismiss rounded border px-3 py-2 font-medium hover:bg-white/10"
+				style={
+					isReading ? { borderColor: theme.colors.border, color: theme.colors.textMain } : undefined
+				}
+				onClick={() => {
+					dismissForever();
+					onClose();
+				}}
+			>
+				Don't show this again
+			</button>
 			{(isReading || tip.docsSlug) && (
 				<button
 					type="button"

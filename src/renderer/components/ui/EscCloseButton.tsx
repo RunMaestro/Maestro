@@ -16,11 +16,16 @@
  *   - `inline` (default) sits in a flex row next to the search input.
  *   - `adornment` is absolutely positioned inside a `relative` input wrapper,
  *     matching the in-panel filter bars.
+ *   - `close` is a modal header's way out for people who do not know the
+ *     ESC pill means "close": a full-size X button with an "esc to close"
+ *     hint beside it. Only the hint carries `data-shortcut-hint`, so a phone
+ *     drops the dead key and keeps the X.
  *
  * Usage:
  * ```tsx
  * <EscCloseButton theme={theme} onClose={onClose} />
  * <EscCloseButton theme={theme} onClose={clearFilter} variant="adornment" label="Clear filter (Esc)" />
+ * <EscCloseButton theme={theme} onClose={onClose} variant="close" />
  * ```
  */
 
@@ -29,34 +34,45 @@ import type { CSSProperties, MouseEvent } from 'react';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { isCoarsePointer } from '../../utils/touch';
+import { ShortcutKeys } from './ShortcutHint';
 
 export interface EscCloseButtonProps {
 	theme: Theme;
 	/** Invoked on click. Should do exactly what pressing Escape does. */
 	onClose: () => void;
 	/** Layout variant. Defaults to 'inline'. */
-	variant?: 'inline' | 'adornment';
-	/** Tooltip and accessible label. Defaults to 'Close (Esc)'. */
+	variant?: 'inline' | 'adornment' | 'close';
+	/** Tooltip and accessible label. Defaults to 'Close (Esc)', or 'Close' for `close`. */
 	label?: string;
-	/** Extra class names appended after the variant classes. */
+	/** Extra class names appended after the variant classes (the button). */
 	className?: string;
+	/** `close` only: extra class names on the "esc to close" hint. */
+	hintClassName?: string;
+	/**
+	 * Draw no theme colors, so the host stylesheet paints the control (a surface
+	 * with its own palette, such as the Did You Know gallery).
+	 */
+	unstyled?: boolean;
 	/** Inline style overrides. */
 	style?: CSSProperties;
-	/** Test id for automated tests. */
+	/** Test id for automated tests (the button). */
 	testId?: string;
 }
 
 const VARIANT_CLASSES: Record<NonNullable<EscCloseButtonProps['variant']>, string> = {
 	inline: '',
 	adornment: 'absolute right-2 top-1/2 -translate-y-1/2',
+	close: '',
 };
 
 export function EscCloseButton({
 	theme,
 	onClose,
 	variant = 'inline',
-	label = 'Close (Esc)',
+	label,
 	className = '',
+	hintClassName = '',
+	unstyled = false,
 	style,
 	testId,
 }: EscCloseButtonProps) {
@@ -74,6 +90,52 @@ export function EscCloseButton({
 		onClose();
 	};
 
+	const colors: CSSProperties = unstyled
+		? {}
+		: {
+				backgroundColor: hovered ? theme.colors.border : theme.colors.bgMain,
+				color: hovered ? theme.colors.textMain : theme.colors.textDim,
+			};
+
+	if (variant === 'close') {
+		return (
+			<span className="inline-flex items-center gap-2 shrink-0">
+				{/* Decorative for assistive tech: the button announces its key. */}
+				<span
+					className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs select-none ${hintClassName}`.trim()}
+					style={unstyled ? undefined : { color: theme.colors.textDim }}
+					data-shortcut-hint=""
+					aria-hidden="true"
+				>
+					<ShortcutKeys theme={theme} keys={['Escape']} />
+					to close
+				</span>
+				<button
+					type="button"
+					onClick={handleClick}
+					onMouseDown={(e) => e.stopPropagation()}
+					onMouseEnter={() => setHovered(true)}
+					onMouseLeave={() => setHovered(false)}
+					title={label ?? 'Close'}
+					aria-label={label ?? 'Close'}
+					aria-keyshortcuts="Escape"
+					data-testid={testId}
+					className={`inline-flex items-center justify-center rounded-md shrink-0 transition-colors cursor-pointer focus-visible:ring-2 ${
+						isTouch ? 'h-10 w-10' : 'h-8 w-8'
+					} ${className}`.trim()}
+					style={{
+						...colors,
+						// Outlined so it reads as a button, not a stray glyph.
+						...(unstyled ? {} : { border: `1px solid ${theme.colors.border}` }),
+						...style,
+					}}
+				>
+					<X className="w-5 h-5" aria-hidden />
+				</button>
+			</span>
+		);
+	}
+
 	return (
 		<button
 			type="button"
@@ -81,17 +143,13 @@ export function EscCloseButton({
 			onMouseDown={(e) => e.stopPropagation()}
 			onMouseEnter={() => setHovered(true)}
 			onMouseLeave={() => setHovered(false)}
-			title={label}
-			aria-label={label}
+			title={label ?? 'Close (Esc)'}
+			aria-label={label ?? 'Close (Esc)'}
 			data-testid={testId}
 			className={`${VARIANT_CLASSES[variant]} ${
 				isTouch ? 'p-1.5' : 'px-2 py-0.5'
 			} rounded text-xs font-bold shrink-0 transition-colors cursor-pointer focus-visible:ring-2 ${className}`.trim()}
-			style={{
-				backgroundColor: hovered ? theme.colors.border : theme.colors.bgMain,
-				color: hovered ? theme.colors.textMain : theme.colors.textDim,
-				...style,
-			}}
+			style={{ ...colors, ...style }}
 		>
 			{isTouch ? <X className="w-4 h-4" /> : 'ESC'}
 		</button>

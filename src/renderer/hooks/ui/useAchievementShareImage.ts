@@ -6,14 +6,19 @@
  * cache for the surface's lifetime, and global stats read when the card is
  * DRAWN rather than when Share was clicked. The stats stream in over seconds,
  * and a closure over the prop froze the click-time value (usually null).
+ *
+ * A draw with no painting named uses the one last chosen in the preview, so
+ * the Usage Dashboard popover shares the same card About does.
  */
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { AutoRunStats, LeaderboardRegistration, MaestroUsageStats } from '../../types';
+import type { AchievementCardBackgroundId } from '../../../shared/achievementCardBackgrounds';
 import {
 	ACHIEVEMENT_SHARE_STATS_WAIT_MS,
 	createRemoteImageLoader,
 	prewarmAchievementShareImages,
+	readRememberedAchievementCardBackground,
 	renderAchievementShareImage,
 	type AchievementShareGlobalStats,
 } from '../../utils/achievementShareImage';
@@ -69,11 +74,17 @@ export function useAchievementShareImage({
 		prewarmAchievementShareImages(loadRemoteImageRef.current, leaderboardRegistration);
 	}, [leaderboardRegistration]);
 
-	/** Draw the card as a PNG data URL. */
+	/** Draw the card as a PNG data URL, on `background` or the one last chosen. */
 	const generate = useCallback(
-		() =>
+		(background?: AchievementCardBackgroundId) =>
 			renderAchievementShareImage(
-				{ autoRunStats, usageStats, handsOnTimeMs, leaderboardRegistration },
+				{
+					autoRunStats,
+					usageStats,
+					handsOnTimeMs,
+					leaderboardRegistration,
+					background: background ?? readRememberedAchievementCardBackground(),
+				},
 				{ loadRemoteImage: loadRemoteImageRef.current, resolveGlobalStats }
 			),
 		[autoRunStats, usageStats, handsOnTimeMs, leaderboardRegistration, resolveGlobalStats]

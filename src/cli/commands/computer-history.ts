@@ -39,6 +39,11 @@ import {
 	observedPlatformFor,
 } from '../../shared/computer-history/exclusions';
 import { GIB, describeDigestWriter, isDigestSource } from '../../shared/computer-history/config';
+import {
+	readRedactionMarker,
+	redactStoredSegments,
+	type StoredRedactionCounts,
+} from '../../shared/computer-history/reredact';
 import { parseDurationInput, parseTimeInput } from '../../shared/timeInput';
 import {
 	fenceUntrusted,
@@ -780,6 +785,53 @@ export async function computerHistoryClear(
 	console.log(
 		formatSuccess(
 			`Deleted ${result.deletedSegments as number} segment(s), ${formatSize((result.freedBytes as number) ?? 0)}.`
+		)
+	);
+}
+
+// ----------------------------------------------------------------------------
+// redact
+// ----------------------------------------------------------------------------
+
+/**
+ * Re-redact stored text with the current rules (the desktop also does this
+ * once per rules version at start). `--dry-run` only counts, straight from
+ * disk, so it works with the app closed; the rewrite goes through the app so
+ * it can skip the segment being written.
+ */
+export async function computerHistoryRedact(
+	options: JsonOption & { dryRun?: boolean }
+): Promise<void> {
+	let counts: StoredRedactionCounts;
+	if (options.dryRun) {
+		counts = await redactStoredSegments({ storeDir: storeDir(), dryRun: true });
+	} else {
+		const result = await writeCommand('redact', {}, options.json);
+		counts = result as unknown as StoredRedactionCounts;
+	}
+	const marker = await readRedactionMarker(storeDir());
+	const lastVersion = marker?.version ?? null;
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				dryRun: counts.dryRun,
+				version: counts.version,
+				lastVersion,
+				segments: counts.segments,
+				changedSegments: counts.changedSegments,
+				changedEvents: counts.changedEvents,
+				skippedOpen: counts.skippedOpen,
+			})
+		);
+		return;
+	}
+	const verb = counts.dryRun ? 'Would re-redact' : 'Re-redacted';
+	const skipped = counts.skippedOpen > 0 ? `; skipped the open segment` : '';
+	const last = lastVersion === null ? 'never' : `v${lastVersion}`;
+	console.log(
+		formatSuccess(
+			`${verb} ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s) with rules v${counts.version}${skipped}. Store last re-redacted: ${last}.`
 		)
 	);
 }

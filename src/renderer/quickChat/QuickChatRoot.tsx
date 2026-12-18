@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
 	EMPTY_QUICK_CHAT_SNAPSHOT,
+	newChatFirstRouteFlip,
 	QUICK_CHAT_COMPACT_HEIGHT,
 	type QuickChatCommand,
 	type QuickChatMessage,
@@ -455,6 +456,7 @@ function QuickChatWindow() {
 	);
 	// The main window's Jump to Bottom chord, as the user bound it (Cmd+Shift+J).
 	const jumpToBottomKeys = useSettingsStore((s) => s.shortcuts.jumpToBottom?.keys);
+	const dailyMode = useSettingsStore((s) => s.quickChatSettings.defaultTab === 'daily');
 	useAutosizeTextarea({
 		textareaRef,
 		value: draft,
@@ -554,20 +556,25 @@ function QuickChatWindow() {
 			draft.length === 0 &&
 			images.length === 0 &&
 			snapshot.messages.length === 0 &&
-			!snapshot.busy &&
-			(snapshot.next.kind === 'new' || snapshot.next.kind === 'auto');
-		if (untouched) {
-			void run({
-				type: 'setTab',
-				choice: { kind: snapshot.next.kind === 'new' ? 'auto' : 'new' },
-			}).then(() => textareaRef.current?.focus());
+			!snapshot.busy;
+		const flip = newChatFirstRouteFlip(snapshot.next, untouched, dailyMode);
+		if (flip) {
+			void run({ type: 'setTab', choice: { kind: flip } }).then(() => textareaRef.current?.focus());
 			return;
 		}
 		setDraft('');
 		setImages([]);
 		freshChatRef.current = true;
 		void run({ type: 'new' }).then(() => textareaRef.current?.focus());
-	}, [run, draft, images.length, snapshot.messages.length, snapshot.busy, snapshot.next.kind]);
+	}, [
+		run,
+		draft,
+		images.length,
+		snapshot.messages.length,
+		snapshot.busy,
+		snapshot.next,
+		dailyMode,
+	]);
 	// Anything staged makes the chat no longer fresh, even if it is removed again.
 	useEffect(() => {
 		if (images.length > 0) freshChatRef.current = false;
@@ -774,11 +781,10 @@ function QuickChatWindow() {
 					? 'Your next message starts a new tab, and the chat continues there.'
 					: 'Maestro finds the tab that fits your message. Pick one to choose it yourself.';
 	// Before the first message, a second Cmd+N flips between the two defaults.
-	// Daily tab mode keeps today's tab: Cmd+N there only starts a fresh chat.
-	const tabHintWithToggle =
-		!hasConversation && (next.kind === 'new' || next.kind === 'auto')
-			? `${tabHint} Press ${shortcutText(['Meta', QUICK_CHAT_KEYS.newChat])} again to switch between Choose tab and New tab.`
-			: tabHint;
+	// Daily tab mode does not: Cmd+N there steps between today's tab and a new tab.
+	const tabHintWithToggle = newChatFirstRouteFlip(next, !hasConversation, dailyMode)
+		? `${tabHint} Press ${shortcutText(['Meta', QUICK_CHAT_KEYS.newChat])} again to switch between Choose tab and New tab.`
+		: tabHint;
 	const tabButton = (
 		<QuickChatTooltip
 			theme={theme}

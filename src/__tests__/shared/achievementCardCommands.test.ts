@@ -22,6 +22,20 @@ describe('parseAchievementCardCommandRequest', () => {
 		expect(parseAchievementCardCommandRequest({}).ok).toBe(false);
 		expect(parseAchievementCardCommandRequest({ action: 'save' }).ok).toBe(false);
 	});
+
+	it('carries a background, resolved to its id, and rejects one that names no painting', () => {
+		expect(
+			parseAchievementCardCommandRequest({ action: 'render', background: 'spotlight' })
+		).toEqual({ ok: true, request: { action: 'render', background: 'spotlight' } });
+		expect(parseAchievementCardCommandRequest({ action: 'copy', background: '2' })).toEqual({
+			ok: true,
+			request: { action: 'copy', background: 'velvet-curtain' },
+		});
+		expect(parseAchievementCardCommandRequest({ action: 'render', background: 'nope' }).ok).toBe(
+			false
+		);
+		expect(parseAchievementCardCommandRequest({ action: 'render', background: 3 }).ok).toBe(false);
+	});
 });
 
 describe('normalizeAchievementCardCommandResult', () => {
@@ -39,6 +53,15 @@ describe('normalizeAchievementCardCommandResult', () => {
 			fileName: 'maestro-achievement-level-8.png',
 			copied: true,
 		});
+	});
+
+	it('names the painting the card was drawn on, and drops one it does not know', () => {
+		expect(
+			normalizeAchievementCardCommandResult({ success: true, dataUrl: PNG, background: 'art-deco' })
+		).toEqual({ success: true, dataUrl: PNG, background: 'art-deco' });
+		expect(
+			normalizeAchievementCardCommandResult({ success: true, dataUrl: PNG, background: 'mural' })
+		).toEqual({ success: true, dataUrl: PNG });
 	});
 
 	it('turns a success without a PNG into a failure', () => {

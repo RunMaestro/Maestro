@@ -5689,6 +5689,19 @@ Delete recorded history: everything since a time, or all of it
 maestro-cli computer-history clear --since 1h
 ```
 
+## `maestro-cli computer-history redact`
+
+Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+
+| Option      | Description                                                                  | Default |
+| ----------- | ---------------------------------------------------------------------------- | ------- |
+| `--dry-run` | Count what would change without writing (reads the store; app may be closed) | -       |
+| `--json`    | Output as JSON (for scripting)                                               | -       |
+
+```bash
+maestro-cli computer-history redact --dry-run
+```
+
 ## `maestro-cli computer-history enable-accessibility`
 
 macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed
@@ -9701,7 +9714,7 @@ maestro-cli quick-chat send "What changed on main today?"
 
 ## `maestro-cli quick-chat new`
 
-Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)
+Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted). In Daily tab mode it alternates between today's chat and a new tab
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -10325,11 +10338,13 @@ maestro-cli leaderboard-standing --json
 
 Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
 
-| Option               | Description                                     | Default |
-| -------------------- | ----------------------------------------------- | ------- |
-| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
-| `--copy`             | Put the card on the clipboard                   | -       |
-| `--json`             | Output the result as JSON                       | -       |
+| Option                   | Description                                                                              | Default |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `-o, --output <png>`     | Write the PNG here (no save dialog; ~ expanded)                                          | -       |
+| `--copy`                 | Put the card on the clipboard                                                            | -       |
+| `--background <n\|name>` | The painting to draw on, by number or name (default: the one last chosen in the preview) | -       |
+| `--list-backgrounds`     | List the paintings and exit                                                              | -       |
+| `--json`                 | Output the result as JSON                                                                | -       |
 
 ```bash
 maestro-cli achievement-card --output ~/Desktop/achievements.png

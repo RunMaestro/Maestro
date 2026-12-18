@@ -655,6 +655,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'computer-history rules remove': ['maestro-cli computer-history rules remove <rule-id>'],
 	'computer-history clear': ['maestro-cli computer-history clear --since 1h'],
+	'computer-history redact': ['maestro-cli computer-history redact --dry-run'],
 	'computer-history enable-accessibility': ['maestro-cli computer-history enable-accessibility'],
 	'computer-history config': [
 		'maestro-cli computer-history config --retention-days 30 --digests on',
