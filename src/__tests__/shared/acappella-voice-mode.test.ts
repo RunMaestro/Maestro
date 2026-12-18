@@ -29,6 +29,7 @@ import {
 import { QUICK_CHAT_SCOPE_ROUTER_ID } from '../../shared/acappella/quick-chat-scope';
 import type { RosterAgent } from '../../shared/acappella/protocol';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
+import type { OperatorAction } from '../../shared/acappella/operator';
 import type { OperatorPlan } from '../../shared/acappella/operator-intent';
 
 const ROSTER: RosterAgent[] = [
@@ -524,6 +525,24 @@ describe('operatorPlanActs', () => {
 	};
 	const tentativeAsk: OperatorPlan = { ...ask, tentative: true };
 	const refuse: OperatorPlan = { kind: 'refuse', spoken: 'No.', tentative: true };
+
+	it('types at certain reach only what was dictated: the rest is words for the agent', () => {
+		const typed: OperatorAction = { kind: 'composer-input', text: 'auth bug' };
+		const terminal: OperatorAction = { kind: 'terminal-input', text: 'npm test', submit: true };
+		const acts = (...actions: OperatorAction[]) =>
+			operatorPlanActs({ kind: 'run', actions }, 'certain');
+
+		expect(acts({ kind: 'composer-input', text: 'auth bug', dictated: true })).toBe(true);
+		expect(acts(typed)).toBe(false);
+		expect(acts(terminal)).toBe(false);
+		// One typing step makes the whole line the agent's.
+		expect(acts(action, terminal)).toBe(false);
+		expect(
+			operatorPlanActs({ kind: 'confirm', action: terminal, question: 'Run it?' }, 'certain')
+		).toBe(false);
+		// Conductor mode addresses Maestro itself, so all of them act there.
+		expect(operatorPlanActs({ kind: 'run', actions: [typed, terminal] }, 'full')).toBe(true);
+	});
 
 	it('acts on any certain plan at full reach, a question included', () => {
 		expect([run, confirm, ask].map((plan) => operatorPlanActs(plan, 'full'))).toEqual([

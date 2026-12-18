@@ -95,8 +95,12 @@ export type OperatorAction =
 	/**
 	 * Type into the box that has focus, or the composer of the tab in front, as
 	 * `maestro-cli nav type` does. `submit` sends it ("dictate ... and send it").
+	 * `dictated` marks a sentence that opened with the word "dictate", which is
+	 * never a request for an agent; "type X here" can be ("type errors show up
+	 * here"), so only a dictated line is typed while the session talks to an agent
+	 * (`operatorPlanActs()`).
 	 */
-	| { kind: 'composer-input'; text: string; submit?: boolean }
+	| { kind: 'composer-input'; text: string; submit?: boolean; dictated?: true }
 	/**
 	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
 	 * without it the text waits at the prompt ("type ..."). The session only
@@ -471,6 +475,16 @@ const TYPE_INTO_BOX = new RegExp(
 );
 
 /**
+ * "type" and "enter" as the first word of a NAME: "type errors", "type
+ * checking", "the enter key". A sentence that opens with one is about that
+ * thing, however it ends.
+ */
+const TYPE_NOUN_PHRASE = new RegExp(
+	`${RAW_LEAD}(?:type\\s+(?:errors?|check(?:s|ing|er)?|safety|system|annotations?|definitions?|hints?|inference|mismatch(?:es)?|guards?|alias(?:es)?|casts?|parameters?|signatures?|assertions?|declarations?|imports?)|enter\\s+(?:keys?|button|keypress(?:es)?))\\b`,
+	'i'
+);
+
+/**
  * Words to type into the box that has focus, or null. Read from the RAW
  * utterance, so the text keeps the punctuation a recogniser wrote.
  *
@@ -492,8 +506,11 @@ export function matchDictation(
 		const send = DICTATE_SEND.exec(dictated);
 		const text = (send ? send[1] : dictated).replace(/[\s,]+$/, '');
 		if (!text) return null;
-		return { kind: 'composer-input', text, ...(send ? { submit: true } : {}) };
+		return { kind: 'composer-input', text, ...(send ? { submit: true } : {}), dictated: true };
 	}
+	// "Type errors show up here" and "enter key does nothing in the search box"
+	// are about a thing called that, not words for a box.
+	if (TYPE_NOUN_PHRASE.test(utterance)) return null;
 	const placed = TYPE_INTO_COMPOSER.exec(utterance) ?? TYPE_INTO_BOX.exec(utterance);
 	const text = placed?.[1].replace(/[\s,]+$/, '');
 	return text ? { kind: 'composer-input', text } : null;
@@ -814,13 +831,28 @@ export const OPERATOR_REACHING_KINDS: ReadonlySet<OperatorAction['kind']> = new 
 ]);
 
 /**
- * Actions that type into a box on this computer (`maestro-cli nav type`). A
- * paired device can never type by voice, so the session refuses them from one
- * by name; unlike {@link OPERATOR_REACHING_KINDS} they need no spoken "yes".
+ * Actions that type into a box on this computer: the box that has focus
+ * (`maestro-cli nav type`) or a terminal. A paired device can never type by
+ * voice, so the session refuses them from one by name; unlike
+ * {@link OPERATOR_REACHING_KINDS} they need no spoken "yes".
  */
 export const OPERATOR_TYPING_KINDS: ReadonlySet<OperatorAction['kind']> = new Set([
 	'composer-input',
+	'terminal-input',
 ]);
+
+/**
+ * Whether an action is one only this computer's own microphone may ask for:
+ * it reaches past the interface, types into a box, or opens a tab on a web
+ * address (a browse by another name). The ONE test the session's paired-device
+ * gate asks, so a new action kind is refused or allowed in a single place.
+ */
+export function operatorActionNeedsThisComputer(action: OperatorAction): boolean {
+	if (OPERATOR_REACHING_KINDS.has(action.kind) || OPERATOR_TYPING_KINDS.has(action.kind)) {
+		return true;
+	}
+	return action.kind === 'open-tab' && action.url !== undefined;
+}
 
 /** Said after typing a command heard without a press. */
 export function terminalRunQuestionLine(tabName: string | undefined): string {

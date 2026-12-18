@@ -41,6 +41,7 @@ import {
 } from '../../../../main/acappella/audio/vad';
 import type { SttCallbacks, SttProvider } from '../../../../shared/acappella/providers';
 import type { VoiceSessionState } from '../../../../shared/acappella/session-state';
+import { EARLY_LOOK_MAX_UTTERANCE_MS } from '../../../../shared/acappella/voice-controls';
 
 // ---------------------------------------------------------------------------
 // Signal generators
@@ -791,6 +792,18 @@ describe('early look', () => {
 		await settle();
 
 		expect(first.flushes + next.flushes).toBe(0);
+	});
+
+	it('does not look at a pause in a long utterance', () => {
+		const onSpeechPause = vi.fn<SpeechPauseHandler>(async () => true);
+		const { h } = looking(onSpeechPause);
+
+		// Someone explaining something: far past the few words a command is.
+		h.push(tone(), Math.ceil(EARLY_LOOK_MAX_UTTERANCE_MS / ACAPPELLA_AUDIO_FRAME_MS) + 10);
+		h.push(silence(), PAUSE_FRAMES);
+
+		expect(onSpeechPause).not.toHaveBeenCalled();
+		expect(h.stt.peeks).toBe(0);
 	});
 
 	it('never asks about a recogniser that cannot peek', () => {

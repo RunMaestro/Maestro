@@ -4571,7 +4571,10 @@ voice
 		'Run one line through the voice Operator as if it were said in Conductor mode: plan it, then move the interface. No microphone or session needed, nothing is spoken, and no prompt is sent (requires the desktop app and A Cappella)'
 	)
 	.option('--dry-run', 'Show the plan and run nothing')
-	.option('-y, --yes', 'Answer yes: run a plan that asks first, and submit a terminal run')
+	.option(
+		'-y, --yes',
+		'Answer yes: run a plan that asks first, submit a terminal run, send dictated words'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceSay);
 

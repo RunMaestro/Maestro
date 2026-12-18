@@ -395,10 +395,41 @@ describe('WhisperSttProvider', () => {
 			expect(partials).toEqual(['next tab']);
 			expect(finals).toEqual([]);
 
-			// The utterance is still whole: its final is one decode of all of it.
+			// Nothing was said since the peek, so its words are the final: the
+			// endpoint publishes them without decoding the same audio a second time.
+			await provider.flush();
+			expect(finals).toEqual(['next tab']);
+			expect(harness.transcribe).toHaveBeenCalledTimes(1);
+
+			// The utterance is over: a second endpoint has nothing left to publish.
+			await provider.flush();
+			expect(finals).toEqual(['next tab']);
+		});
+
+		it('decodes the final again once more speech follows the peek', async () => {
+			const harness = whisperEngine('next tab');
+			const { provider, finals } = await started(harness.engine);
+			for (let i = 0; i < 12; i++) provider.feed(frame(), { speech: true });
+			await provider.peek();
+
+			// Silence after the peek changes nothing; one more spoken frame does.
+			provider.feed(frame(), { speech: false });
+			provider.feed(frame(), { speech: true });
 			await provider.flush();
 			expect(finals).toEqual(['next tab']);
 			expect(harness.transcribe).toHaveBeenCalledTimes(2);
+		});
+
+		it('takes the final from the peek when only silence follows it', async () => {
+			const harness = whisperEngine('next tab');
+			const { provider, finals } = await started(harness.engine);
+			for (let i = 0; i < 12; i++) provider.feed(frame(), { speech: true });
+			await provider.peek();
+
+			for (let i = 0; i < 20; i++) provider.feed(frame(), { speech: false });
+			await provider.flush();
+			expect(finals).toEqual(['next tab']);
+			expect(harness.transcribe).toHaveBeenCalledTimes(1);
 		});
 
 		it('has nothing to give before enough speech, or before the session', async () => {
@@ -473,11 +504,11 @@ describe('WhisperSttProvider', () => {
 			const second = provider.flush();
 			look.finish('open the');
 			await peeking;
-			(await gate.pass(1)).finish('open the auth tab');
 			await Promise.all([first, second]);
 
-			expect(finals).toEqual(['open the auth tab']);
-			expect(gate.transcribe).toHaveBeenCalledTimes(2);
+			// Nothing followed the peek, so its words are the one final.
+			expect(finals).toEqual(['open the']);
+			expect(gate.transcribe).toHaveBeenCalledTimes(1);
 		});
 
 		it('gives nothing when the session ends during the pass', async () => {
@@ -879,6 +910,8 @@ describe('WhisperSttProvider with voice-activity hints', () => {
 		provider.feed(new Int16Array(320));
 		await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
 
+		// More is said while the partial decodes, so its words are not the final.
+		provider.feed(new Int16Array(320));
 		const flushed = provider.flush();
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		// The final has not started a second decode over the same session.

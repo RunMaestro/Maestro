@@ -199,6 +199,33 @@ describe('runNavigateCommand: type into the composer', () => {
 		expect(getDraftText(liveTab())).toBe('');
 	});
 
+	it.each([
+		['a password field', '<input type="password" />'],
+		['a read-only field', '<input type="text" readonly />'],
+		['a terminal', '<div class="xterm"><textarea></textarea></div>'],
+	])('refuses %s instead of sending the composer draft', async (_what, html) => {
+		const host = mount<HTMLElement>(html);
+		(host.querySelector('textarea') ?? host).focus();
+
+		const typed = await runNavigateCommand({ action: 'type', text: 'hunter2', submit: true });
+		expect(typed.success).toBe(false);
+		expect(typed.error).toContain('does not take typed text');
+		// Nothing moved to the tab in front, and nothing went to its agent.
+		expect(getDraftText(liveTab())).toBe('Look at');
+		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([]);
+
+		const erased = await runNavigateCommand({ action: 'erase', text: 'at' });
+		expect(erased.success).toBe(false);
+		expect(getDraftText(liveTab())).toBe('Look at');
+	});
+
+	it('still uses the composer when focus is on a control that holds no text', async () => {
+		mount<HTMLInputElement>('<input type="checkbox" />').focus();
+
+		const result = await runNavigateCommand({ action: 'type', text: 'the login test' });
+		expect(result).toMatchObject({ success: true, typedInto: 'composer' });
+	});
+
 	it('refuses with no agent open', async () => {
 		useSessionStore.setState({ sessions: [], activeSessionId: '' });
 		expect(await runNavigateCommand({ action: 'type', text: 'hi' })).toEqual({

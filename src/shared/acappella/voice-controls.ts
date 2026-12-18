@@ -168,6 +168,14 @@ export const THOUGHT_JUDGE_TIMEOUT_MS = 600;
 export const DEFAULT_EARLY_LOOK_SILENCE_MS = 250;
 
 /**
+ * The longest utterance an early look reads. A command the look may end is a
+ * few words; past this the speaker is explaining something, and a peek would
+ * decode a long buffer for an answer that is always no, holding the decoder
+ * while the real endpoint waits behind it.
+ */
+export const EARLY_LOOK_MAX_UTTERANCE_MS = 6000;
+
+/**
  * Whether the early look may end an utterance at a pause (`controls.earlyCommands`).
  *
  * On by default: it is the difference between "next tab" running when you stop
@@ -245,8 +253,19 @@ export const PENDING_DROP_PHRASES = [
 	'cancel that',
 ] as const;
 
-/** Keep the thought open at the unfinished-sentence wait, counted from now. */
-export const PENDING_WAIT_PHRASES = ['hold on', 'wait', 'one second'] as const;
+/**
+ * Keep the thought open at the unfinished-sentence wait, counted from now.
+ *
+ * Only phrases that are never the end of a request. A bare "wait" and "one
+ * second" are: "set the retry delay to", a pause, "one second" must send "one
+ * second", not swallow it.
+ */
+export const PENDING_WAIT_PHRASES = [
+	'hold on',
+	'hang on',
+	'wait a second',
+	'give me a second',
+] as const;
 
 /** What a dropped thought flashes on screen. */
 export const PENDING_DROPPED_LINE = 'Dropped';

@@ -115,8 +115,9 @@ describe('matchPendingControl', () => {
 		['Nevermind.', 'drop', 'nevermind'],
 		['cancel that', 'drop', 'cancel that'],
 		['Hold on...', 'wait', 'hold on'],
-		['Wait.', 'wait', 'wait'],
-		['one second', 'wait', 'one second'],
+		['hang on', 'wait', 'hang on'],
+		['Wait a second.', 'wait', 'wait a second'],
+		['give me a second', 'wait', 'give me a second'],
 	])('reads %j said on its own as %s', (text, control, phrase) => {
 		expect(matchPendingControl(text)).toEqual({ control, phrase });
 	});
@@ -131,6 +132,9 @@ describe('matchPendingControl', () => {
 	it('reads ordinary words and empty text as nothing', () => {
 		expect(matchPendingControl('send the report')).toBeNull();
 		expect(matchPendingControl('wait for the build')).toBeNull();
+		// Both can be the END of a request ("set the retry delay to ... one second").
+		expect(matchPendingControl('Wait.')).toBeNull();
+		expect(matchPendingControl('one second')).toBeNull();
 		expect(matchPendingControl('')).toBeNull();
 		expect(matchPendingControl('...')).toBeNull();
 	});

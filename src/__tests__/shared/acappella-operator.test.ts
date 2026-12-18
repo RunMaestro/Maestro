@@ -572,14 +572,17 @@ describe('Operator typing', () => {
 		expect(matchDictation('Dictate Hello, world. How are you?')).toEqual({
 			kind: 'composer-input',
 			text: 'Hello, world. How are you?',
+			dictated: true,
 		});
 		expect(matchDictation('OK, dictate: ship it on Friday!')).toEqual({
 			kind: 'composer-input',
 			text: 'ship it on Friday!',
+			dictated: true,
 		});
 		expect(matchOperatorCommand('dictate the release notes', ROSTER)).toEqual({
 			kind: 'composer-input',
 			text: 'the release notes',
+			dictated: true,
 		});
 	});
 
@@ -588,11 +591,13 @@ describe('Operator typing', () => {
 			kind: 'composer-input',
 			text: 'looks good to me',
 			submit: true,
+			dictated: true,
 		});
 		expect(matchDictation('dictate LGTM and send it')).toEqual({
 			kind: 'composer-input',
 			text: 'LGTM',
 			submit: true,
+			dictated: true,
 		});
 	});
 
@@ -617,6 +622,10 @@ describe('Operator typing', () => {
 		// "write" needs the composer named; a box by place takes only "type".
 		'write the validation in the field',
 		'write the check here',
+		// "type" and "enter" as the first word of a name: the sentence is about it.
+		'Type errors show up here.',
+		'Enter key does nothing in the search box.',
+		'type checking is slow in the box',
 		// "Dictate" alone arms dictation mode; "dictated" is a word in a sentence.
 		'dictate',
 		'Dictate.',

@@ -25,6 +25,7 @@
  */
 
 import { voiceScopeAgentId } from './document-scope';
+import { OPERATOR_TYPING_KINDS, type OperatorAction } from './operator';
 import type { OperatorPlan } from './operator-intent';
 import type { AgentVoiceScope, RosterAgent, VoiceScope } from './protocol';
 import { isQuickChatScope, QUICK_CHAT_SCOPE_ROUTER_ID } from './quick-chat-scope';
@@ -147,11 +148,26 @@ export function operatorReach(
 /**
  * Whether a plan is acted on as a whole command at this reach, with no model
  * asked. `full` takes any plan that is not tentative (a question included);
- * `certain` takes only a non-tentative `run` or `confirm`; `none` takes nothing.
+ * `certain` takes only a non-tentative `run` or `confirm` whose every action
+ * {@link actsWhileTalkingToAnAgent}; `none` takes nothing.
  */
 export function operatorPlanActs(plan: OperatorPlan | null, reach: OperatorReach): boolean {
 	if (!plan || plan.tentative || reach === 'none') return false;
-	return reach === 'full' || plan.kind === 'run' || plan.kind === 'confirm';
+	if (reach === 'full') return true;
+	if (plan.kind === 'confirm') return actsWhileTalkingToAnAgent(plan.action);
+	return plan.kind === 'run' && plan.actions.every(actsWhileTalkingToAnAgent);
+}
+
+/**
+ * Whether an action is one the session takes for itself in Tab and Agent mode,
+ * where the listener is an agent. Moving the screen is. Typing is not: "run npm
+ * test" and "type errors show up here" are what people say TO an agent, so
+ * there they are its message. The one typing line that stays a command is one
+ * that opened with "dictate", a word no request starts with.
+ */
+function actsWhileTalkingToAnAgent(action: OperatorAction): boolean {
+	if (action.kind === 'composer-input') return action.dictated === true;
+	return !OPERATOR_TYPING_KINDS.has(action.kind);
 }
 
 /**

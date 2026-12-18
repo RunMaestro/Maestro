@@ -415,6 +415,17 @@ export class UtteranceComposer {
 		this.heldOpen = false;
 	}
 
+	/**
+	 * Drop what is buffered because the speaker took it back ("scratch that").
+	 * Unlike {@link cancel} it keeps a push-to-talk hold: the control is still
+	 * down, so what is said next is still ended by its release, not by a pause.
+	 */
+	drop(): void {
+		const held = this.heldOpen;
+		this.cancel();
+		this.heldOpen = held;
+	}
+
 	dispose(): void {
 		this.disposed = true;
 		this.cancel();

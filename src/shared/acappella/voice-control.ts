@@ -169,6 +169,9 @@ export const VOICE_SAY_NOT_A_COMMAND = 'Not a command. Spoken, this would be sen
 /** What `voice say` answers for a terminal run it typed but did not submit. */
 export const VOICE_SAY_RUN_HELD = 'Typed, not run. Pass --yes to run it.';
 
+/** What `voice say` answers for dictated words it typed but did not send ("dictate ... and send it"). */
+export const VOICE_SAY_SEND_HELD = 'Typed, not sent. Pass --yes to send it.';
+
 /**
  * How a `voice say` line ended:
  *

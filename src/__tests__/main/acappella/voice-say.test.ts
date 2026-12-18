@@ -25,6 +25,7 @@ import {
 import {
 	VOICE_SAY_NOT_A_COMMAND,
 	VOICE_SAY_RUN_HELD,
+	VOICE_SAY_SEND_HELD,
 } from '../../../shared/acappella/voice-control';
 import type { OperatorAction, OperatorResult } from '../../../shared/acappella/operator';
 import type { RosterAgent } from '../../../shared/acappella/protocol';
@@ -156,6 +157,21 @@ describe('sayOperatorLine', () => {
 		expect(result.outcome).toBe('question');
 		expect(result.line).toBe(VOICE_SAY_RUN_HELD);
 		expect(result.steps[0]).toMatchObject({ action: 'terminal-input', ok: true, held: true });
+	});
+
+	it('types dictated words and holds the send without yes: no prompt reaches an agent', async () => {
+		const { operate, performed } = recordingExecutor();
+
+		const held = await sayOperatorLine('dictate ship it and send it', door(operate));
+		expect(performed).toEqual([
+			expect.objectContaining({ kind: 'composer-input', text: 'ship it', submit: false }),
+		]);
+		expect(held.outcome).toBe('question');
+		expect(held.line).toBe(VOICE_SAY_SEND_HELD);
+
+		const sent = await sayOperatorLine('dictate ship it and send it', door(operate), { yes: true });
+		expect(performed[1]).toMatchObject({ kind: 'composer-input', text: 'ship it', submit: true });
+		expect(sent.outcome).toBe('ran');
 	});
 
 	it('submits a terminal run when yes was given', async () => {

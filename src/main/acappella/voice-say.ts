@@ -3,14 +3,15 @@
  *
  * One typed line goes through the planner and the executor a spoken sentence in
  * Conductor mode uses (`operator-line.ts`), with no microphone and no voice
- * session. It never speaks, never touches a running session, and never sends a
- * prompt to an agent: the executor only moves the interface, and a `go-to`
- * reaches its agent with an empty prompt.
+ * session. It never speaks, never touches a running session, and without `yes`
+ * never sends a prompt to an agent: the executor only moves the interface, and
+ * a `go-to` reaches its agent with an empty prompt.
  *
  * It follows the session's rules for what a sentence heard without a press may
- * do. A `confirm` plan runs only with `yes`. A terminal run ("run ls in the
- * terminal") is typed and left waiting, as a spoken one waits for "yes", unless
- * `yes` was given.
+ * do. A `confirm` plan runs only with `yes`. Anything that would SUBMIT is typed
+ * and left waiting unless `yes` was given: a terminal run ("run ls in the
+ * terminal"), as a spoken one waits for "yes", and dictated words that end in
+ * "and send it", which would otherwise put a prompt in front of an agent.
  */
 
 import { describeOperatorPlan } from '../../shared/acappella/operator-intent';
@@ -19,6 +20,7 @@ import type { RosterAgent } from '../../shared/acappella/protocol';
 import {
 	VOICE_SAY_NOT_A_COMMAND,
 	VOICE_SAY_RUN_HELD,
+	VOICE_SAY_SEND_HELD,
 	type VoiceSayOutcome,
 	type VoiceSayResult,
 	type VoiceSayStep,
@@ -69,9 +71,11 @@ export async function sayOperatorLine(
 	let choices: string[] | undefined;
 
 	const step = async (action: OperatorAction): Promise<boolean> => {
-		// Heard without a press, a run is typed and waits for "yes". `--yes` is the press.
-		const held =
-			action.kind === 'terminal-input' && action.submit && !action.target && !options.yes;
+		// Heard without a press, a run is typed and waits for "yes". `--yes` is the
+		// press, for a terminal run and for words that would be sent to an agent.
+		const heldRun = action.kind === 'terminal-input' && action.submit === true && !action.target;
+		const heldSend = action.kind === 'composer-input' && action.submit === true;
+		const held = (heldRun || heldSend) && !options.yes;
 		const performed: OperatorAction = held ? { ...action, submit: false } : action;
 		try {
 			const result = await deps.operate(performed, { roster });
@@ -88,7 +92,7 @@ export async function sayOperatorLine(
 			}
 			if (ranHeld) {
 				outcome = 'question';
-				line = VOICE_SAY_RUN_HELD;
+				line = heldSend ? VOICE_SAY_SEND_HELD : VOICE_SAY_RUN_HELD;
 				return false;
 			}
 			return true;

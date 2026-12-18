@@ -104,6 +104,9 @@ const CLOSING_PHRASES: readonly string[] = [
 	'please',
 ];
 
+/** "please" straight after the words that only start a request: "can you please", "and please". */
+const PLEASE_AFTER_LEAD = /(?:^|\s)(?:you|we|i|just|and|then|also|now)\s+please$/;
+
 /** A comma or an ellipsis at the end of the raw text: the recogniser heard the voice carry on. */
 const TRAILING_CONTINUATION = /(?:,|\.{2,}|\u2026)["'\u201d\u2019)]*\s*$/;
 
@@ -116,6 +119,10 @@ export function thoughtEnd(text: string): ThoughtEnd {
 
 	const words = normalized.split(' ');
 	if (OPEN_ENDING_WORDS.has(words[words.length - 1])) return 'open';
+
+	// "Can you please" has not asked for anything yet: a courtesy word closes a
+	// request only once there is one in front of it.
+	if (PLEASE_AFTER_LEAD.test(normalized)) return 'open';
 
 	for (const phrase of CLOSING_PHRASES) {
 		if (normalized === phrase || normalized.endsWith(` ${phrase}`)) return 'closed';

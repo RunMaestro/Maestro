@@ -546,6 +546,23 @@ describe('UtteranceComposer', () => {
 			expect(settled.map((u) => u.text)).toEqual(['after the cancel']);
 		});
 
+		it('outlives a take-back: the control is still down', () => {
+			const { composer, settled } = makeComposer({ settleMs: 900 });
+
+			composer.holdOpen();
+			composer.add('look at the auth module', 0.9);
+			composer.drop();
+			expect(composer.pending).toBe('');
+			expect(composer.holdingOpen).toBe(true);
+
+			// What is said next still waits for the release, not for a pause.
+			composer.add('look at the billing module', 0.9);
+			vi.advanceTimersByTime(60_000);
+			expect(settled).toEqual([]);
+			composer.armImmediateSettle();
+			expect(settled.map((u) => u.text)).toEqual(['look at the billing module']);
+		});
+
 		it('says it is held from the press until the release or a cancel', () => {
 			// The early look reads this: a sentence is not over while the key is down.
 			const { composer } = makeComposer();

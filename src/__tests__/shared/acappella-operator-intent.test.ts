@@ -10,6 +10,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	MAX_PLAN_ACTIONS,
 	OPERATOR_NO_CONTROL,
 	commandCouldGrow,
 	instantCommandPlan,
@@ -376,15 +377,15 @@ describe('planOperatorIntent: repeats', () => {
 		);
 	});
 
+	it('caps a whole line of counted walks, not only each count', () => {
+		// Two counts of five would be ten walks: each is in its cap, the line is not.
+		expect(actions('Next tab five times. Next tab five times.')).toEqual(
+			times(walk('tab', 'next'), MAX_PLAN_ACTIONS)
+		);
+	});
+
 	describe('again', () => {
-		const PHRASES = [
-			'again',
-			'Do that again.',
-			'once more',
-			'Same again.',
-			'repeat that',
-			'One more time.',
-		];
+		const PHRASES = ['again', 'Do that again.', 'once more', 'Same again.', 'One more time.'];
 		const withLast = (utterance: string, lastActions: OperatorAction[]) =>
 			planOperatorIntent(utterance, { ...context, lastActions });
 
@@ -393,6 +394,16 @@ describe('planOperatorIntent: repeats', () => {
 				{ kind: 'navigate', request: { action: 'tab', direction: 'next' } },
 			];
 			expect(withLast(utterance, last)).toEqual({ kind: 'run', actions: last });
+		});
+
+		it('leaves a request that ends in "again" to the agent it was said to', () => {
+			const last: OperatorAction[] = [
+				{ kind: 'navigate', request: { action: 'tab', direction: 'next' } },
+			];
+			// "Run it again" reruns an agent's work; "repeat that" asks for speech.
+			for (const utterance of ['run it again', 'Run that again.', 'repeat that', 'repeat it']) {
+				expect(withLast(utterance, last), utterance).toBeNull();
+			}
 		});
 
 		it('repeats every action of the last plan when each is safe to repeat', () => {
@@ -445,23 +456,26 @@ describe('planOperatorIntent: commands that remove something', () => {
 });
 
 describe('planOperatorIntent: dictating one line', () => {
-	const typing = (text: string, submit?: boolean) => [
-		{ kind: 'composer-input', text, ...(submit ? { submit: true } : {}) },
+	/** Words typed because a box was named: "type X here". */
+	const typing = (text: string) => [{ kind: 'composer-input', text }];
+	/** Words typed because the sentence opened with "dictate". */
+	const dictated = (text: string, submit?: boolean) => [
+		{ kind: 'composer-input', text, ...(submit ? { submit: true } : {}), dictated: true },
 	];
 
 	it.each([
-		['Dictate Hello, world. How are you?', typing('Hello, world. How are you?')],
-		['dictate looks good to me, and send it.', typing('looks good to me', true)],
+		['Dictate Hello, world. How are you?', dictated('Hello, world. How are you?')],
+		['dictate looks good to me, and send it.', dictated('looks good to me', true)],
 		['Type auth bug here.', typing('auth bug')],
 		['type auth bug in the box', typing('auth bug')],
 		['type auth bug into the field', typing('auth bug')],
 		['type auth bug into the input', typing('auth bug')],
 		// The text is words, whatever it says: no count, no steps, no length cap.
-		['dictate see you twice', typing('see you twice')],
-		['dictate open settings and then next tab', typing('open settings and then next tab')],
+		['dictate see you twice', dictated('see you twice')],
+		['dictate open settings and then next tab', dictated('open settings and then next tab')],
 		[
 			'dictate the migration ran twice on staging because the lock was released before the second worker started',
-			typing(
+			dictated(
 				'the migration ran twice on staging because the lock was released before the second worker started'
 			),
 		],
@@ -470,7 +484,7 @@ describe('planOperatorIntent: dictating one line', () => {
 	});
 
 	it('acts at once in every scope the Operator reaches, with no confirmation and no early end', () => {
-		for (const utterance of ['dictate hello', 'dictate hello and send it', 'type hello here']) {
+		for (const utterance of ['dictate hello', 'dictate hello and send it']) {
 			const result = plan(utterance);
 			expect(result?.kind, utterance).toBe('run');
 			expect(operatorPlanActs(result, 'full'), utterance).toBe(true);
@@ -479,6 +493,16 @@ describe('planOperatorIntent: dictating one line', () => {
 			expect(isInstantPlan(result), utterance).toBe(false);
 		}
 	});
+
+	it.each(['type hello here', 'Run npm test.', 'run git status in the terminal'])(
+		'leaves "%s" to the agent in Tab and Agent mode: it is what people say to one',
+		(utterance) => {
+			const result = plan(utterance);
+			expect(result?.kind, utterance).toBe('run');
+			expect(operatorPlanActs(result, 'full'), utterance).toBe(true);
+			expect(operatorPlanActs(result, 'certain'), utterance).toBe(false);
+		}
+	);
 
 	it.each([
 		'type check the repo',

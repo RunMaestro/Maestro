@@ -57,7 +57,7 @@ import { VOICE_DICTATING_LABEL } from '../../shared/acappella/hud-state';
 import {
 	matchTerminalRunAnswer,
 	OPERATOR_REACHING_KINDS,
-	OPERATOR_TYPING_KINDS,
+	operatorActionNeedsThisComputer,
 	navigationAction,
 	TERMINAL_RUN_LEFT_TYPED,
 	terminalRunQuestionLine,
@@ -1802,8 +1802,12 @@ export class VoiceSessionService {
 				} else if (this.composer.composing) {
 					// "send it", "scratch that", "hold on" said on their own steer the
 					// thought being collected. With nothing collected they are speech.
+					// A closer said after a thought left hanging ("after you write the
+					// email", then "send it") is the end of that sentence, not an order.
 					const control = matchPendingControl(text);
-					if (control) {
+					const endsOpenThought =
+						control?.control === 'send' && thoughtEnd(this.composer.pending) === 'open';
+					if (control && !endsOpenThought) {
 						this.runPendingControl(control);
 						return;
 					}
@@ -2313,6 +2317,9 @@ export class VoiceSessionService {
 		}
 		if (mode === 'push-to-talk' && previous !== 'push-to-talk') this.setListening(false);
 		else if (mode !== 'push-to-talk' && previous === 'push-to-talk') this.setListening(true);
+		// Wake word mode means "act only on the phrase". Dictation types every
+		// line with no phrase, so the two cannot both hold: the mode asked for wins.
+		if (mode === 'wake-word' && previous !== 'wake-word') this.disarmDictation({ quiet: true });
 		// After the gate: opening it counts as a press, which would wake.
 		this.clearAwakeTimer();
 		this.awake = mode !== 'wake-word';
@@ -2641,7 +2648,8 @@ export class VoiceSessionService {
 				this.composer.flush(phrase);
 				return;
 			case 'drop':
-				this.composer.cancel();
+				// `drop`, not `cancel`: a push-to-talk key still down keeps its hold.
+				this.composer.drop();
 				// Clears the held partial and its countdown on every HUD.
 				this.emit('partial-transcript', { text: '', stability: 1 });
 				// On this computer's screen only for its own turn, as the tick is: a
@@ -2827,13 +2835,19 @@ export class VoiceSessionService {
 			logger.info(`Voice session not re-bound: ${blocker}`, LOG_CONTEXT);
 			return false;
 		}
+		// A walk the session itself ran moves the focus, and a surface that follows
+		// focus re-binds in the same mode. That is the walk landing, not a new
+		// conversation: "again" and a count said next still mean that walk.
+		const sameMode = voiceScopeMode(this.scope) === voiceScopeMode(scope);
 		this.scope = scope;
-		this.lastOperatorActions = [];
+		if (!sameMode) {
+			this.lastOperatorActions = [];
+			this.clearCountTopUp();
+		}
 		this.refreshListeningGate();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
 		this.clearPendingOperatorQuestion();
-		this.clearCountTopUp();
 		this.conversation.clear();
 		// Dictation was armed for the box the old binding had in front of it.
 		this.disarmDictation({ quiet: true });
@@ -3067,10 +3081,7 @@ export class VoiceSessionService {
 
 		// A paired device hears the same words the microphone does, so it may not
 		// reach past the interface on this computer, nor type into its boxes.
-		if (
-			this.origin.kind !== 'local' &&
-			(OPERATOR_REACHING_KINDS.has(action.kind) || OPERATOR_TYPING_KINDS.has(action.kind))
-		) {
+		if (this.origin.kind !== 'local' && operatorActionNeedsThisComputer(action)) {
 			await this.speakLine(OPERATOR_REMOTE_REFUSAL, turn, 'acappella.operatorRefusal');
 			return false;
 		}
@@ -3237,6 +3248,9 @@ export class VoiceSessionService {
 		// the one that ran: a correction replays its prompt, and in a document
 		// conversation that prompt is the one carrying the document over.
 		this.lastDispatch = { decision: bound, result };
+		// A request went to an agent since the last interface command, so "again"
+		// said next is about that request, not about a walk from before it.
+		if (result.promptSent) this.lastOperatorActions = [];
 		// The discussion that produced this request is finished. Carrying it into
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
@@ -3684,6 +3698,7 @@ export class VoiceSessionService {
 		this.busyGateTimer = null;
 		this.routeAbort?.abort();
 		this.routeAbort = null;
+		this.abortThoughtJudge();
 		this.turn += 1;
 		this.timer = null;
 		this.utteranceEnding = null;

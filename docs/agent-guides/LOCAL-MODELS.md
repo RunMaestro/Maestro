@@ -50,6 +50,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
 - **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`
+- **Whether a voice action is refused for a paired device:** `operatorActionNeedsThisComputer()`, `OPERATOR_REACHING_KINDS`, `OPERATOR_TYPING_KINDS` in `src/shared/acappella/operator.ts`
 - **Whether a spoken thought is finished (the adaptive send wait):** `thoughtEnd()`, `settleMsForThought()`, `wantsThoughtJudge()`, `thoughtEndFromProbability()` in `src/shared/acappella/thought-end.ts`
 - **Reading a spoken number, count, or repeat:** `spokenNumber()` in `src/shared/acappella/speech-text.ts`; `spokenCount()`, `planCountTopUp()`, `isRepeatSafeAction()` in `src/shared/acappella/operator-intent.ts`
 - **An agent or tab by its place (`nav agent 3`, "tab two"):** `resolveNavigateIndex()`, `navigateIndexOutOfRange()`, `navigateTargetFields()` in `src/shared/interfaceNavigation.ts`

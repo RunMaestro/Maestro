@@ -53,6 +53,7 @@ import {
 	resolveBrowserTabNavigationTarget,
 } from '../utils/browserTabPersistence';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
+import { isEditingTextTarget } from '../utils/editableTarget';
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
 import { getStripUnifiedTabOrder, getTabDisplayName } from '../utils/tabHelpers';
@@ -341,7 +342,10 @@ const afterRender = (): Promise<void> => new Promise((resolve) => setTimeout(res
  */
 async function typeText(text: string, submit: boolean, exact: boolean): Promise<NavigateResult> {
 	const target = focusedTypingTarget();
-	if (!target) return typeIntoComposer(text, submit, exact);
+	if (!target) {
+		if (focusRefusesTyping()) return { success: false, error: FOCUS_REFUSES_TYPING };
+		return typeIntoComposer(text, submit, exact);
+	}
 	if (submit && !target.submit) {
 		return { success: false, error: 'The focused box has nothing to submit. Type without submit.' };
 	}
@@ -372,6 +376,37 @@ function focusedTypingTarget(): DictationTarget | null {
 	return isAiComposerElement(document.activeElement) ? null : focusedDictationTarget();
 }
 
+const FOCUS_REFUSES_TYPING =
+	'The box that has focus does not take typed text. Click the box you mean first.';
+
+/** `<input>` types that are a control to press, not a place for a caret. */
+const PRESSED_INPUT_TYPES = new Set([
+	'button',
+	'checkbox',
+	'color',
+	'file',
+	'image',
+	'radio',
+	'range',
+	'reset',
+	'submit',
+]);
+
+/**
+ * Whether focus sits in something that takes keystrokes and is still no box
+ * `type` may write to: a terminal, a password or read-only field, rich text, a
+ * page in a browser tab. `type` and `erase` are refused there. Falling back to
+ * the AI composer would put the words in a box the caller was not looking at,
+ * and with `--submit` send that tab's whole draft to its agent.
+ */
+function focusRefusesTyping(): boolean {
+	const focused = document.activeElement;
+	if (!focused || isAiComposerElement(focused)) return false;
+	if (focused.tagName === 'WEBVIEW') return true;
+	if (focused instanceof HTMLInputElement && PRESSED_INPUT_TYPES.has(focused.type)) return false;
+	return isEditingTextTarget(focused);
+}
+
 /**
  * Take `text` back off the end of the box `type` would type into, only when
  * that box still ends with exactly it: the undo of an exact `type`. Anything
@@ -387,6 +422,7 @@ function eraseText(text: string): NavigateResult {
 		const typedLabel = element ? textFieldLabel(element) : null;
 		return answer(false, { typedInto: 'field', ...(typedLabel ? { typedLabel } : {}) });
 	}
+	if (focusRefusesTyping()) return { success: false, error: FOCUS_REFUSES_TYPING };
 	const session = selectActiveSession(useSessionStore.getState());
 	if (!session) return { success: false, error: 'No agent is open to erase from' };
 	const composer = resolveComposerTargetTab(session.id);

@@ -74,6 +74,10 @@ const CASES: ReadonlyArray<[string, ThoughtEnd]> = [
 	['open the release notes please', 'closed'],
 	['thats it', 'closed'],
 	['Please.', 'closed'],
+	// A courtesy word after the words that only START a request closes nothing.
+	['can you please', 'open'],
+	['Could you please.', 'open'],
+	['and please', 'open'],
 	// Neither: keep the wait the user chose.
 	['run the tests', 'unsure'],
 	['fix the bug in the parser.', 'unsure'],

@@ -52,6 +52,7 @@ import {
 import type { InterruptSource } from '../../../shared/acappella/protocol';
 import type { SttProvider } from '../../../shared/acappella/providers';
 import type { VoiceSessionState } from '../../../shared/acappella/session-state';
+import { EARLY_LOOK_MAX_UTTERANCE_MS } from '../../../shared/acappella/voice-controls';
 import type { SpeechEnding } from '../../../shared/acappella/voice-controls';
 import { errorText } from '../../../shared/serializeError';
 import { logger } from '../../utils/logger';
@@ -544,7 +545,12 @@ export class AudioPipeline {
 			this.stats.speechStarts += 1;
 			logger.debug('Speech started', LOG_CONTEXT);
 		}
-		if (result.event?.type === 'speech-pause') this.lookEarly(stt);
+		if (
+			result.event?.type === 'speech-pause' &&
+			result.event.atMs - result.event.startedAtMs <= EARLY_LOOK_MAX_UTTERANCE_MS
+		) {
+			this.lookEarly(stt);
+		}
 		if (result.event?.type === 'speech-end') this.endpoint(stt, 'silence');
 		return true;
 	}

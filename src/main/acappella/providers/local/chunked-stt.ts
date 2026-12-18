@@ -192,6 +192,15 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 	private hinted = false;
 	/** Detector-confirmed speech in the current utterance. */
 	private speechMs = 0;
+	/**
+	 * The last partial this utterance published, with what had been heard when
+	 * its audio was taken. While nothing has been said since, it already IS the
+	 * transcript, so an endpoint publishes it rather than decoding the same words
+	 * a second time ({@link flush}).
+	 */
+	private settledPartial: { text: string; heard: number } | null = null;
+	/** Samples fed in the current utterance. Counts up; the buffer's length can be trimmed. */
+	private fedSamples = 0;
 
 	constructor(options: ChunkedLocalSttOptions = {}) {
 		this.partialIntervalMs = Math.max(0, options.partialIntervalMs ?? DEFAULT_PARTIAL_INTERVAL_MS);
@@ -224,6 +233,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 	feed(pcm: Int16Array, hint?: SttFeedHint): void {
 		if (!this.callbacks) return;
 		this.buffer.push(pcm);
+		this.fedSamples += pcm.length;
 
 		if (hint) {
 			this.hinted = true;
@@ -262,6 +272,24 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 			// enough to matter. Decoding it would publish a hallucination as a final.
 			this.buffer.clear();
 			this.resetUtterance();
+			return;
+		}
+
+		// Only silence since the last partial (an early look's peek, most often):
+		// its words are the utterance. Publishing them now ends a command at its
+		// pause for the price of ONE decode, and leaves no decode running for the
+		// next words to fall into - audio fed during a final pass is cleared with it.
+		const settled = this.settledPartial;
+		if (settled && settled.heard === this.heardSoFar()) {
+			const durationMs = this.buffer.durationMs;
+			logger.info(
+				`${this.engineName} final: ${Math.round(durationMs)} ms of audio, taken from the pass at the pause, ${settled.text.length} chars`,
+				LOG_CONTEXT
+			);
+			const callbacks = this.callbacks;
+			this.buffer.clear();
+			this.resetUtterance();
+			callbacks.onFinal(settled.text, LOCAL_FINAL_CONFIDENCE, durationMs);
 			return;
 		}
 		await this.decode('final');
@@ -364,6 +392,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 
 		const samples = this.buffer.toFloat32();
 		const durationMs = this.buffer.durationMs;
+		const heard = this.heardSoFar();
 		if (samples.length === 0) return null;
 
 		try {
@@ -403,6 +432,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 
 			if (!text) return null;
 			this.partialsInUtterance += 1;
+			this.settledPartial = { text, heard };
 			callbacks.onPartial(text, this.partialStability());
 			return text;
 		} catch (error) {
@@ -450,5 +480,16 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 		this.lastPartialAtMs = 0;
 		this.partialsInUtterance = 0;
 		this.speechMs = 0;
+		this.settledPartial = null;
+		this.fedSamples = 0;
+	}
+
+	/**
+	 * How much has been said so far, as a number that moves only when more is:
+	 * the detector's confirmed speech once a caller passes its verdict, and every
+	 * sample until then (with no verdict, any new audio may be speech).
+	 */
+	private heardSoFar(): number {
+		return this.hinted ? this.speechMs : this.fedSamples;
 	}
 }

@@ -394,14 +394,24 @@ interface Tokens {
 	verbFirst: boolean;
 	/** Every meaning-bearing word, canonical and deduplicated, verbs removed. */
 	content: string[];
+	/**
+	 * The word the sentence opens with, canonical, once a courtesy lead ("ok",
+	 * "please") is past. "Is it unread?" opens with "is", not with "unread".
+	 */
+	opens: string | null;
 }
+
+/** Words said before a sentence starts, which do not make it open with something else. */
+const COURTESY_LEADS = new Set('ok okay hey please now just so um uh and then'.split(' '));
 
 /** Read normalized text into a verb class and the words that must be explained. */
 function tokenize(text: string): Tokens {
 	let verb: VerbClass | null = null;
 	let verbFirst = false;
+	let opens: string | null = null;
 	const content: string[] = [];
 	for (const word of text.split(' ')) {
+		if (word && opens === null && !COURTESY_LEADS.has(word)) opens = canonical(word);
 		if (!word || STOPWORDS.has(word)) continue;
 		const verbClass = VERB_CLASS[word];
 		if (verbClass) {
@@ -412,7 +422,7 @@ function tokenize(text: string): Tokens {
 		const token = canonical(word);
 		if (!STOPWORDS.has(token) && !content.includes(token)) content.push(token);
 	}
-	return { verb, verbFirst, content };
+	return { verb, verbFirst, content, opens };
 }
 
 /** Whether a spoken word is the catalog's word, allowing for what a recogniser does to it. */
@@ -436,6 +446,8 @@ interface Candidate {
 	destructive: boolean;
 	/** The phrase word for word as said, for a sentence that stops partway into it. */
 	words: string[];
+	/** The word the phrase opens with, as {@link Tokens.opens} reads a sentence's. */
+	opens: string | null;
 }
 
 function candidate(
@@ -456,6 +468,7 @@ function candidate(
 		rank,
 		destructive,
 		words: spokenWords(said),
+		opens: tokens.opens,
 	};
 }
 
@@ -569,7 +582,12 @@ interface Fit {
 	named: number;
 	/** Share of the explained words that matched to the letter, not by resemblance. */
 	exact: number;
-	/** The sentence opens with the entry's own first word ("remove ...", "snooze ..."). */
+	/**
+	 * The sentence opens with the entry's own first word ("remove ...", "snooze
+	 * ..."). The OPENING words of both, not their first meaning-bearing ones: "Is
+	 * it unread?" does not open with Unread Only's word, and "Right on" does not
+	 * open with Toggle Right Panel's.
+	 */
 	leads: boolean;
 }
 
@@ -602,7 +620,7 @@ function fit(tokens: Tokens, entry: Candidate): Fit | null {
 		said: explained / tokens.content.length,
 		named: used.size / entry.content.length,
 		exact: exact / explained,
-		leads: tokens.content[0] === entry.content[0],
+		leads: tokens.opens !== null && tokens.opens === entry.opens,
 	};
 }
 
@@ -1105,6 +1123,13 @@ function splitCompound(utterance: string): string[] {
 const MAX_COMPOUND_STEPS = 4;
 
 /**
+ * The most actions one plan may run, counts included. Each step's count is
+ * capped on its own ({@link MAX_OPERATOR_REPEAT}); without a cap on the whole,
+ * four steps of "five times" each is twenty walks on one sentence.
+ */
+export const MAX_PLAN_ACTIONS = 8;
+
+/**
  * What a sentence asks the interface to do, or null when it asks nothing of it.
  *
  * The whole sentence is read as one command first, so "run git add . and git
@@ -1246,9 +1271,13 @@ function planRepeated(
 	};
 }
 
-/** "Again" and the ways it is said. "Say that again" is not one: it asks for speech. */
+/**
+ * "Again" and the ways it is said. "Say that again" and "repeat that" are not:
+ * they ask for speech. Nor is "run it again", which asks an agent to rerun its
+ * own work far more often than it asks the interface to walk once more.
+ */
 const AGAIN =
-	/^(?:again|(?:do|run)\s+(?:that|it)\s+again|(?:that|it)\s+again|once\s+more|same\s+again|repeat\s+(?:that|it)|one\s+more\s+time)$/;
+	/^(?:again|do\s+(?:that|it)\s+again|(?:that|it)\s+again|once\s+more|same\s+again|one\s+more\s+time)$/;
 
 /** The last plan's actions again, or null when there is none or any of it is unsafe to repeat. */
 function planAgain(lastActions: readonly OperatorAction[] | undefined): OperatorPlan | null {
@@ -1273,7 +1302,9 @@ function certainSteps(
 		if (plan?.kind !== 'run' || plan.tentative) return null;
 		actions.push(...plan.actions);
 	}
-	return actions;
+	// Clamped, not refused: a refusal would hand a line of pure commands to an
+	// agent as a prompt.
+	return actions.slice(0, MAX_PLAN_ACTIONS);
 }
 
 /** Sentence and clause breaks a recogniser writes between commands said one after another. */
@@ -1560,7 +1591,7 @@ export function nearestOperatorCommands(
 	const labels: string[] = [];
 	// Neither the verb nor a missing one may rule an entry out here: the model
 	// is choosing, and it should see "Hide Throughput Gauge" for "show the gauge".
-	const anyVerb: Tokens = { verb: 'toggle', verbFirst: true, content: tokens.content };
+	const anyVerb: Tokens = { ...tokens, verb: 'toggle', verbFirst: true };
 	for (const entry of rankFits(anyVerb, catalog(context))) {
 		if (!labels.includes(entry.candidate.label)) labels.push(entry.candidate.label);
 		if (labels.length >= limit) break;

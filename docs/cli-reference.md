@@ -6536,17 +6536,18 @@ maestro-cli voice status --json
 
 Run one line through the voice Operator as if it were said in Conductor mode: plan it, then move the interface. No microphone or session needed, nothing is spoken, and no prompt is sent (requires the desktop app and A Cappella)
 
-| Option      | Description                                                       | Default |
-| ----------- | ----------------------------------------------------------------- | ------- |
-| `--dry-run` | Show the plan and run nothing                                     | -       |
-| `-y, --yes` | Answer yes: run a plan that asks first, and submit a terminal run | -       |
-| `--json`    | Output as JSON (for scripting)                                    | -       |
+| Option      | Description                                                                        | Default |
+| ----------- | ---------------------------------------------------------------------------------- | ------- |
+| `--dry-run` | Show the plan and run nothing                                                      | -       |
+| `-y, --yes` | Answer yes: run a plan that asks first, submit a terminal run, send dictated words | -       |
+| `--json`    | Output as JSON (for scripting)                                                     | -       |
 
 The line goes through the same planner and the same executor a spoken sentence uses, so it is the way to test a phrasing without a microphone. The first output line is the plan as one word (`panel`, `go-to`, `panel+go-to`, `confirm`, `ask`, `refuse`), the word the session logs. Each step that ran follows on its own line.
 
 - A line that is not a command prints `Not a command. Spoken, this would be sent as a request.` and exits 0. Nothing is sent.
 - A plan that asks first (`confirm`) runs only with `--yes`. Without it, the question is printed and nothing runs.
 - A terminal run ("run npm test in the terminal") is typed and not submitted unless `--yes` is given, as a spoken one waits for "yes".
+- Dictated words that end in "and send it" are typed and not sent unless `--yes` is given, so no prompt reaches an agent by accident.
 - Two or more matches (`ask`) print the question and the options. Nothing runs.
 - A refusal or a failed step exits 1.
 

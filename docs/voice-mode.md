@@ -301,7 +301,7 @@ You do not need the exact words. "Collapse the left panel", "hide the sidebar", 
 | "next agent", "agent up", "next tab", "go back a tab", "one tab to the right", "next"                      | The **Next Agent** / **Previous Agent** and **Next Tab** / **Previous Tab** shortcuts                                                                                                                                                                                                                                                               |
 | "agent three", "third agent", "last agent", "tab two", "second tab", "first tab"                           | Lands on the agent or tab at that place. Agents count the rows **Next Agent** walks, so the Left Bar's filters apply; tabs count the tab strip as drawn, as Cmd+1 to Cmd+9 do. Past the end it says how many there are: _There are only 4 agents._                                                                                                  |
 | "next tab twice", "next agent two times", "previous tab three times", "next unread twice"                  | Walks that many times, up to five. A count fits only a walk: "close this tab twice" is not a command                                                                                                                                                                                                                                                |
-| "again", "do that again", "once more", "same again", "repeat that", "one more time"                        | Runs the last command again, when it was a walk, a place, or a panel toggle. After anything else (closing a tab, opening something) it is not a command and goes on as speech. Forgotten when the session ends or you switch mode                                                                                                                   |
+| "again", "do that again", "once more", "same again", "one more time"                                       | Runs the last command again, when it was a walk, a place, or a panel toggle. After anything else (closing a tab, opening something) it is not a command and goes on as speech. Forgotten when the session ends, when you switch mode, or once you send an agent a request                                                                           |
 | "collapse the left panel", "open the right panel", "hide both panels", "collapse the panels", "zen mode"   | Opens or closes the Left Bar and the Right Bar                                                                                                                                                                                                                                                                                                      |
 | "show history", "show me the files", "go to the auto run tab"                                              | Opens the Right Bar on that tab                                                                                                                                                                                                                                                                                                                     |
 | "show running agents", "switch agents"                                                                     | Opens the agent switcher                                                                                                                                                                                                                                                                                                                            |
@@ -330,7 +330,7 @@ You do not need the exact words. "Collapse the left panel", "hide the sidebar", 
 
 **It asks before it removes something.** A command that closes several tabs, removes an agent, deletes, clears, or quits is repeated back with _Say yes to confirm._ Only "yes" confirms it. Any other answer drops it.
 
-**It asks before a guess reaches past the interface.** When Maestro has to work out what you meant, a palette row, a web address, or a file is repeated back for a _yes_ first, and several such steps in one guess are refused so each can be confirmed alone. A paired device cannot run those actions at all: it gets _Only this computer can do that._
+**It asks before a guess reaches past the interface.** When Maestro has to work out what you meant, a palette row, a web address, or a file is repeated back for a _yes_ first, and several such steps in one guess are refused so each can be confirmed alone. A paired device cannot run those actions at all, and cannot type into a terminal or a box on this computer: it gets _Only this computer can do that._
 
 **When two things fit, it asks.** If two agents or two commands fit what you said equally well, it names both: _API Server, or API Client?_ Answer with the name, "the first one", or "the second one".
 
@@ -343,6 +343,8 @@ A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `
 #### Commands in every mode
 
 In **Tab** and **Agent** mode a sentence that is a whole interface command runs too: say "next tab", "next unread", or "collapse the left panel" while you talk to one tab and the window moves, with nothing sent to the agent. Only a command Maestro is sure of runs there. A sentence it is not sure of ("fix the next tab bug", "collapse the foo panel") goes to the agent word for word, and in these modes Maestro never asks which command you meant and never says it has no control for something. A command that removes something still asks _Say yes to confirm._ first.
+
+Commands that type stay with Conductor mode. "Run npm test", "run git status in the terminal" and "type auth bug here" are what you would say to an agent, so in Tab and Agent mode the agent gets them. The one exception is a sentence that starts with "dictate": "dictate looks good to me" types into the box that has focus in every mode.
 
 A conversation about a document, a [Quick Chat](./quick-chat#talking-to-it) session, and a Group Chat never run commands: everything said there is for the conversation.
 
@@ -504,9 +506,9 @@ It does not apply while **Wait for me to say send** is on, since then only the s
 | ------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | "send it", "send that", "that's it"         | Sends the waiting words now                                                                  |
 | "scratch that", "never mind", "cancel that" | Drops them, sends nothing, and flashes "Dropped"                                             |
-| "hold on", "wait", "one second"             | Keeps the request open at the longer unfinished-sentence wait, counted from when you said it |
+| "hold on", "hang on", "wait a second"       | Keeps the request open at the longer unfinished-sentence wait, counted from when you said it |
 
-Said at the end of a longer sentence ("write the email and send it"), or with nothing waiting, they are ordinary words.
+Said at the end of a longer sentence ("write the email and send it"), or with nothing waiting, they are ordinary words. So is "send it" after words that leave a sentence hanging ("after you write the email,"): there it finishes the sentence.
 
 ### How fast a command runs
 

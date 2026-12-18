@@ -1477,17 +1477,50 @@ describe('VoiceSessionService Operator', () => {
 			expect(operate.mock.calls[0][0]).toEqual({ kind: 'close-tab' });
 		});
 
-		it('forgets the last walk when the scope changes', async () => {
+		it('forgets the last walk when the mode changes', async () => {
 			const { h, operate } = quietHarness();
 			await start(h);
 
 			h.service.submitUtterance('Next tab.');
 			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
 			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
-			expect(h.service.setScope({ kind: 'conductor' })).toBe(true);
+			expect(h.service.setScope({ kind: 'agent', sessionId: 'agent-backend' })).toBe(true);
 
 			h.service.submitUtterance('Again.');
 			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+			expect(operate).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the last walk when the walk itself re-binds the session in the same mode', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Next tab.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			// A surface that follows focus re-binds after the walk lands.
+			expect(h.service.setScope({ kind: 'conductor' })).toBe(true);
+
+			h.service.submitUtterance('Again.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+			expect(h.brain.contexts).toHaveLength(0);
+		});
+
+		it('forgets the last walk once a request has gone to an agent', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Next tab.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			h.service.submitUtterance('tell backend to run the tests');
+			await vi.waitFor(() => expect(h.executor).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('dispatching'));
+
+			// About the request now, not the walk before it: the Brain's to read.
+			h.service.submitUtterance('Again.');
+			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(2));
 			expect(operate).toHaveBeenCalledTimes(1);
 		});
 
@@ -1621,6 +1654,24 @@ describe('VoiceSessionService Operator', () => {
 			takeEdges();
 
 			h.service.submitUtterance('type hello there into the input');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_REMOTE_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['a terminal command', 'run git status in the terminal'],
+			['a web address in a new tab', 'open github.com in a new tab'],
+		])('refuses a paired device %s', async (_what, utterance) => {
+			const { h, operate } = quietHarness();
+			await h.service.startSession({
+				scope: { kind: 'conductor' },
+				source: 'hotkey',
+				origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+			});
+			h.events.length = 0;
+			takeEdges();
+
+			h.service.submitUtterance(utterance);
 			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_REMOTE_REFUSAL));
 			expect(operate).not.toHaveBeenCalled();
 		});
@@ -2472,7 +2523,30 @@ describe('VoiceSessionService closers and take-backs on a pending thought', () =
 		}
 	);
 
-	it.each(['hold on', 'Wait.', 'one second'])(
+	it('takes "send it" as the end of a thought left hanging, not as the order to send', async () => {
+		const { h } = controlHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'after you write the email,');
+		final(h, 'send it');
+		await vi.advanceTimersByTimeAsync(0);
+		// Nothing sent yet, and the words are part of the request.
+		expect(finals(h)).toEqual([]);
+		expect(lastPartial(h)?.text).toBe('after you write the email, send it');
+		await h.service.stopSession('user');
+	});
+
+	it('keeps words that end a request even when they sound like a hold', async () => {
+		const { h } = controlHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'set the retry delay to');
+		final(h, 'one second');
+		expect(lastPartial(h)?.text).toBe('set the retry delay to one second');
+		await h.service.stopSession('user');
+	});
+
+	it.each(['hold on', 'Hang on.', 'wait a second'])(
 		'%j keeps the thought open at the open wait, counted from now',
 		async (hold) => {
 			const { h } = controlHarness();
@@ -2624,6 +2698,17 @@ describe('VoiceSessionService dictation mode', () => {
 		await say(h, 'never mind');
 		await say(h, 'dictate');
 		expect(box.value).toBe('hold on never mind dictate ');
+	});
+
+	it('disarms when the session is switched to Wake word mode', async () => {
+		const { h } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		expect(h.service.isDictating()).toBe(true);
+
+		// "Act only on the phrase" and "type every line" cannot both hold.
+		h.service.setListenMode('wake-word');
+		expect(h.service.isDictating()).toBe(false);
 	});
 
 	it('"new line" and "new paragraph" insert breaks', async () => {

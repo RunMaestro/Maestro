@@ -598,6 +598,13 @@ export const REQUEST_LINES: string[] = [
 	...INSTANT_PREFIX_LINES.map((entry) => entry.line),
 	// Requests that END with a closer or take-back are content, never the control.
 	...PENDING_CONTROL_CONTENT_LINES,
+	// Room talk that names a control without opening with it.
+	'Is it unread?',
+	'Right on.',
+	// What people say to an agent, not to a box or a terminal.
+	'Type errors show up here.',
+	'Enter key does nothing in the search box.',
+	'run it again',
 ];
 
 /**
@@ -612,10 +619,7 @@ export const PENDING_COMMAND_LINES: PendingCommandLine[] = [];
  * Not asserted yet: room talk the planner runs as a certain command today. Each
  * belongs in `REQUEST_LINES` once the planner leaves it alone.
  */
-export const MISREAD_REQUEST_LINES: MisreadRequestLine[] = [
-	{ line: 'Is it unread?', today: 'command:toggleUnreadFilters' },
-	{ line: 'Right on.', today: 'command:toggleRight' },
-];
+export const MISREAD_REQUEST_LINES: MisreadRequestLine[] = [];
 
 /**
  * Asserted: a command opened with the escape word (`stripVerbatimEscape()`),
