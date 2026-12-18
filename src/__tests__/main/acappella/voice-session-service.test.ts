@@ -39,6 +39,7 @@ vi.mock('../../../shared/acappella/session-state', async (importOriginal) => {
 });
 
 import { captureException } from '../../../main/utils/sentry';
+import { logger } from '../../../main/utils/logger';
 import {
 	VoiceSessionService,
 	VoiceDispatchError,
@@ -48,6 +49,7 @@ import {
 	type VoiceFocusTarget,
 	type VoiceOperatorExecutor,
 	type VoiceRouteExecutor,
+	COUNT_TOP_UP_WINDOW_MS,
 	OPERATOR_MODEL_MULTI_REFUSAL,
 	OPERATOR_QUESTION_DROPPED,
 	OPERATOR_REMOTE_REFUSAL,
@@ -233,7 +235,12 @@ function makeHarness(
 		focusTarget?: VoiceFocusTarget;
 		getBackgroundAnnouncementSetting?: () => BackgroundAnnouncementSetting | undefined;
 		bargeInGuardMs?: number;
-		getUtteranceComposerConfig?: () => { settleMs?: number; maxHoldMs?: number };
+		getUtteranceComposerConfig?: () => {
+			settleMs?: number;
+			maxHoldMs?: number;
+			sendPhrases?: readonly string[];
+		};
+		getEarlyCommands?: () => boolean;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
@@ -289,6 +296,7 @@ function makeHarness(
 		// Off unless a test asks: `FakeStt` is text-in, so the composer is bypassed
 		// for every existing test here, which is the production rule too.
 		getUtteranceComposerConfig: overrides.getUtteranceComposerConfig,
+		getEarlyCommands: overrides.getEarlyCommands,
 		// Off unless a test asks, which is the shipped default: every utterance is
 		// a command until someone turns conversation on.
 		getConversationalMode: overrides.getConversationalMode,
@@ -4165,5 +4173,338 @@ describe('VoiceSessionService rapid commands', () => {
 		expect(h.service.getSendState().pending).toEqual([]);
 		expect(h.types()).toContain('dispatch');
 		await h.service.stopSession('user');
+	});
+});
+
+describe('VoiceSessionService early look', () => {
+	afterEach(() => vi.useRealTimers());
+
+	const NEXT_TAB = { kind: 'navigate', request: { action: 'tab', direction: 'next' } };
+
+	/**
+	 * Every gate open: Conductor mode with an Operator, a recogniser that hears a
+	 * room, this computer's microphone, Open mic. A walk lands quietly, so a turn
+	 * ends with no speech and the floor comes straight back.
+	 */
+	function earlyHarness(overrides: Parameters<typeof makeHarness>[0] = {}) {
+		let mode: VoiceListenMode = 'hands-free';
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+			ok: true,
+			spoken: 'Next tab.',
+			quiet: true,
+		}));
+		const refineTranscript = vi.fn(async (text: string) => text);
+		const h = makeHarness({
+			operate,
+			refineTranscript,
+			getUtteranceComposerConfig: () => ({ settleMs: 900, sendPhrases: ['send it'] }),
+			getListenMode: () => mode,
+			persistListenMode: (next) => {
+				mode = next;
+			},
+			getWakePhrase: () => 'Hey Jarvis',
+			...overrides,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return { h, operate, refineTranscript };
+	}
+
+	/** A recogniser's peek at the open utterance. */
+	const reads = (text: string | null) => vi.fn(async () => text);
+
+	/** Let a turn run out: a few ms, far inside the settle window and the count window. */
+	async function settleTurn(): Promise<void> {
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+	}
+
+	it('ends an utterance at its pause when the words so far are an instant command', async () => {
+		vi.useFakeTimers();
+		vi.mocked(logger.info).mockClear();
+		const { h } = earlyHarness();
+		await start(h);
+		const peek = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			return 'next tab';
+		});
+
+		const answer = h.service.endsAtPause(peek);
+		await vi.advanceTimersByTimeAsync(40);
+
+		await expect(answer).resolves.toBe(true);
+		const lines = vi
+			.mocked(logger.info)
+			.mock.calls.map(([line]) => String(line))
+			.filter((line) => line.startsWith('Early look'));
+		expect(lines).toEqual([expect.stringContaining('(peek 40 ms)')]);
+		await h.service.stopSession('user');
+	});
+
+	it('says no with the setting off, without decoding a peek', async () => {
+		const { h } = earlyHarness({ getEarlyCommands: () => false });
+		await start(h);
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no when the session is not listening', async () => {
+		const { h } = earlyHarness();
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no outside Conductor mode', async () => {
+		const { h } = earlyHarness();
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no on a session wired without an Operator', async () => {
+		const { h } = earlyHarness({ operate: undefined });
+		await start(h);
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no while the composer holds part of a thought', async () => {
+		vi.useFakeTimers();
+		const { h } = earlyHarness();
+		await start(h);
+		h.stt.callbacks?.onFinal('look at the auth module', 0.9);
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+		await h.service.stopSession('user');
+	});
+
+	it('says no while a push-to-talk key is held', async () => {
+		const { h } = earlyHarness();
+		await start(h);
+		h.service.setListening(true, { hold: true });
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it("says no on a paired device's microphone", async () => {
+		const { h } = earlyHarness();
+		await h.service.startSession({
+			scope: { kind: 'conductor' },
+			source: 'hotkey',
+			origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+		});
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no while a Wake word session sleeps, and reads past the phrase once awake', async () => {
+		const { h } = earlyHarness();
+		await start(h);
+		h.service.setListenMode('wake-word');
+		const asleep = reads('Hey Jarvis, next tab');
+
+		await expect(h.service.endsAtPause(asleep)).resolves.toBe(false);
+		expect(asleep).not.toHaveBeenCalled();
+
+		h.service.setListening(true);
+		await expect(h.service.endsAtPause(reads('Hey Jarvis, next tab'))).resolves.toBe(true);
+	});
+
+	it('reads a send phrase off the end, as the composer will', async () => {
+		const { h } = earlyHarness();
+		await start(h);
+
+		await expect(h.service.endsAtPause(reads('next tab send it'))).resolves.toBe(true);
+		await expect(h.service.endsAtPause(reads('send it'))).resolves.toBe(false);
+	});
+
+	it('says no when the peek has nothing to read', async () => {
+		const { h } = earlyHarness();
+		await start(h);
+
+		await expect(h.service.endsAtPause(reads(null))).resolves.toBe(false);
+		await expect(h.service.endsAtPause(reads(''))).resolves.toBe(false);
+	});
+
+	it('says no to words that are not a command safe to run at once', async () => {
+		const { h } = earlyHarness();
+		await start(h);
+
+		for (const words of [
+			'look at the auth module',
+			'open a new tab',
+			'close this tab',
+			'run git status in the terminal',
+		]) {
+			await expect(h.service.endsAtPause(reads(words)), words).resolves.toBe(false);
+		}
+	});
+
+	it('says no to a command that could still grow into another', async () => {
+		const { h } = earlyHarness({
+			getRoster: () => [
+				...makeRoster(),
+				{
+					sessionId: 'agent-backend-api',
+					name: 'Backend API',
+					agentType: 'claude-code',
+					cwd: '/repo',
+					tabs: [],
+				},
+			],
+		});
+		await start(h);
+
+		for (const words of ['next', 'next tab and', 'go to backend']) {
+			await expect(h.service.endsAtPause(reads(words)), words).resolves.toBe(false);
+		}
+		await expect(h.service.endsAtPause(reads('go to backend api'))).resolves.toBe(true);
+	});
+
+	it('asks again after the peek: a fragment that lands while it decodes wins', async () => {
+		vi.useFakeTimers();
+		const { h } = earlyHarness();
+		await start(h);
+		const peek = vi.fn(async () => {
+			h.stt.callbacks?.onFinal('look at the auth module', 0.9);
+			return 'next tab';
+		});
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).toHaveBeenCalledTimes(1);
+		await h.service.stopSession('user');
+	});
+
+	describe('a count said after the pause', () => {
+		/** Say a sentence the way the audio pipeline delivers one: the ending, then the final. */
+		function say(h: Harness, text: string, ending: 'early' | 'silence' = 'silence'): void {
+			h.service.noteSpeechEnd(ending);
+			h.stt.callbacks?.onFinal(text, 0.9);
+		}
+
+		it('runs the walk the rest of the times when the count comes inside the window', async () => {
+			vi.useFakeTimers();
+			const { h, operate, refineTranscript } = earlyHarness();
+			await start(h);
+			say(h, 'next tab', 'early');
+			await settleTurn();
+			expect(operate).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(COUNT_TOP_UP_WINDOW_MS - 500);
+			say(h, 'twice');
+			// Far inside the 900 ms settle window: the count is a whole command.
+			await settleTurn();
+
+			expect(operate).toHaveBeenCalledTimes(2);
+			expect(operate.mock.calls[1][0]).toEqual(NEXT_TAB);
+			expect(refineTranscript).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+			await h.service.stopSession('user');
+		});
+
+		it('counts the walk that already ran toward "three times"', async () => {
+			vi.useFakeTimers();
+			const { h, operate } = earlyHarness();
+			await start(h);
+			say(h, 'next tab', 'early');
+			await settleTurn();
+
+			say(h, 'three times');
+			await settleTurn();
+
+			expect(operate).toHaveBeenCalledTimes(3);
+			await h.service.stopSession('user');
+		});
+
+		it('hears the count as ordinary speech once the window has passed', async () => {
+			vi.useFakeTimers();
+			const { h, operate } = earlyHarness();
+			await start(h);
+			say(h, 'next tab', 'early');
+			await settleTurn();
+
+			await vi.advanceTimersByTimeAsync(COUNT_TOP_UP_WINDOW_MS + 1);
+			say(h, 'twice');
+			await settleTurn();
+			expect(operate).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(900);
+			await settleTurn();
+			expect(operate).toHaveBeenCalledTimes(1);
+			expect(h.executor).toHaveBeenCalledTimes(1);
+			await h.service.stopSession('user');
+		});
+
+		it('opens no window after a walk that ended on its silence', async () => {
+			vi.useFakeTimers();
+			const { h, operate } = earlyHarness();
+			await start(h);
+			say(h, 'next tab');
+			await settleTurn();
+
+			say(h, 'twice');
+			await vi.advanceTimersByTimeAsync(900);
+			await settleTurn();
+
+			expect(operate).toHaveBeenCalledTimes(1);
+			expect(h.executor).toHaveBeenCalledTimes(1);
+			await h.service.stopSession('user');
+		});
+
+		it('closes the window on any other sentence', async () => {
+			vi.useFakeTimers();
+			const { h, operate } = earlyHarness();
+			await start(h);
+			say(h, 'next tab', 'early');
+			await settleTurn();
+			say(h, 'collapse the left panel');
+			await settleTurn();
+			expect(operate).toHaveBeenCalledTimes(2);
+
+			say(h, 'twice');
+			await vi.advanceTimersByTimeAsync(900);
+			await settleTurn();
+
+			expect(operate).toHaveBeenCalledTimes(2);
+			await h.service.stopSession('user');
+		});
+
+		it('repeats the whole count on "again", as after "next tab twice" said in one breath', async () => {
+			vi.useFakeTimers();
+			const { h, operate } = earlyHarness();
+			await start(h);
+			say(h, 'next tab', 'early');
+			await settleTurn();
+			say(h, 'twice');
+			await settleTurn();
+			expect(operate).toHaveBeenCalledTimes(2);
+
+			say(h, 'again');
+			await settleTurn();
+
+			expect(operate).toHaveBeenCalledTimes(4);
+			expect(operate.mock.calls.map(([action]) => action)).toEqual([
+				NEXT_TAB,
+				NEXT_TAB,
+				NEXT_TAB,
+				NEXT_TAB,
+			]);
+			await h.service.stopSession('user');
+		});
 	});
 });

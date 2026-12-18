@@ -26,7 +26,14 @@ import {
 	createVoiceAudioBridge,
 } from '../../../../main/acappella/audio/audio-bridge';
 import type { AudioBridgeSession } from '../../../../main/acappella/audio/audio-bridge';
+import type { SpeechEnding } from '../../../../main/acappella/audio/audio-pipeline';
 import {
+	DEFAULT_EARLY_LOOK_SILENCE_MS,
+	DEFAULT_VAD_CONFIG,
+	type VadConfig,
+} from '../../../../main/acappella/audio/vad';
+import {
+	ACAPPELLA_AUDIO_FRAME_MS,
 	ACAPPELLA_AUDIO_FRAME_SAMPLES,
 	ACAPPELLA_AUDIO_SAMPLE_RATE,
 	type AudioFrame,
@@ -68,6 +75,8 @@ class FakeStt implements SttProvider {
 	readonly fed: Int16Array[] = [];
 	flushes = 0;
 	flushError: Error | null = null;
+	/** Set to let the recogniser peek at an open utterance. */
+	peek?: () => Promise<string | null>;
 
 	constructor(readonly acceptsAudio: boolean) {}
 
@@ -89,6 +98,11 @@ class FakeSession implements AudioBridgeSession {
 	readonly levels: Array<{ level: number; speech: boolean }> = [];
 	readonly micStates: MicState[] = [];
 	readonly failures: Array<{ code: AudioHostErrorCode; message: string }> = [];
+	readonly endings: SpeechEnding[] = [];
+	/** What each early look read, in order. */
+	readonly peeked: Array<string | null> = [];
+	/** The early look's answer. */
+	endsEarly = false;
 
 	private readonly listeners = new Set<(event: VoiceEvent) => void>();
 
@@ -116,6 +130,13 @@ class FakeSession implements AudioBridgeSession {
 	}
 	reportAudioCaptureFailure(code: AudioHostErrorCode, message: string): void {
 		this.failures.push({ code, message });
+	}
+	noteSpeechEnd(ending: SpeechEnding): void {
+		this.endings.push(ending);
+	}
+	async endsAtPause(peek: () => Promise<string | null>): Promise<boolean> {
+		this.peeked.push(await peek());
+		return this.endsEarly;
 	}
 
 	/** Emit a protocol event the way the real service fans out to its subscribers. */
@@ -152,7 +173,9 @@ function frame(samples: Int16Array): AudioFrame {
 	};
 }
 
-function harness(options: { acceptsAudio?: boolean; hostAlreadyReady?: boolean } = {}): Harness {
+function harness(
+	options: { acceptsAudio?: boolean; hostAlreadyReady?: boolean; vad?: Partial<VadConfig> } = {}
+): Harness {
 	sequence = 0;
 	const session = new FakeSession();
 	const stt = new FakeStt(options.acceptsAudio ?? true);
@@ -163,6 +186,7 @@ function harness(options: { acceptsAudio?: boolean; hostAlreadyReady?: boolean }
 		session,
 		sendCommand: (command) => commands.push(command),
 		hostAlreadyReady: options.hostAlreadyReady,
+		vad: options.vad,
 	});
 
 	return {
@@ -644,6 +668,51 @@ describe('VoiceAudioBridge endpointing', () => {
 
 		// Endpointing is a hint; the recogniser still has the audio.
 		expect(h.stt.flushes).toBe(1);
+	});
+});
+
+describe('VoiceAudioBridge early look', () => {
+	const PAUSE_FRAMES = Math.ceil(DEFAULT_EARLY_LOOK_SILENCE_MS / ACAPPELLA_AUDIO_FRAME_MS);
+	const ENDPOINT_FRAMES = Math.ceil(
+		DEFAULT_VAD_CONFIG.endpointSilenceMs / ACAPPELLA_AUDIO_FRAME_MS
+	);
+
+	/** A listening floor over a recogniser that can peek, with a detector that holds still. */
+	function peeking(): Harness {
+		const h = harness({ vad: { adaptiveNoiseFloor: false } });
+		h.stt.peek = async () => 'next tab';
+		ready(h);
+		return h;
+	}
+
+	async function settle(): Promise<void> {
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+	}
+
+	it('tells the session an utterance ended on its silence', async () => {
+		const h = peeking();
+
+		h.push(tone(), 6);
+		h.push(silence(), ENDPOINT_FRAMES);
+		await settle();
+
+		// The session was asked at the pause, said no, and heard the endpoint.
+		expect(h.session.peeked).toEqual(['next tab']);
+		expect(h.session.endings).toEqual(['silence']);
+		expect(h.stt.flushes).toBe(1);
+	});
+
+	it("ends an utterance at its pause on the session's yes", async () => {
+		const h = peeking();
+		h.session.endsEarly = true;
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		await settle();
+
+		expect(h.session.endings).toEqual(['early']);
+		expect(h.stt.flushes).toBe(1);
+		expect(h.bridge.getStats().earlyEndpoints).toBe(1);
 	});
 });
 

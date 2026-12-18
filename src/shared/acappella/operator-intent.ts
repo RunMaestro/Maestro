@@ -45,6 +45,7 @@
 
 import {
 	RIGHT_PANEL_TAB_LABELS,
+	type NavigateRequest,
 	type PaletteCommandInfo,
 	type PanelMode,
 	type RightPanelTabId,
@@ -432,6 +433,8 @@ interface Candidate {
 	/** Lower wins a tie: a surface before an aliased command before a plain one. */
 	rank: number;
 	destructive: boolean;
+	/** The phrase word for word as said, for a sentence that stops partway into it. */
+	words: string[];
 }
 
 function candidate(
@@ -441,9 +444,23 @@ function candidate(
 	rank: number,
 	destructive = false
 ): Candidate | null {
-	const tokens = tokenize(normalizeSpokenPhrase(phrase));
+	const said = normalizeSpokenPhrase(phrase);
+	const tokens = tokenize(said);
 	if (tokens.content.length === 0) return null;
-	return { label, action, verb: tokens.verb, content: tokens.content, rank, destructive };
+	return {
+		label,
+		action,
+		verb: tokens.verb,
+		content: tokens.content,
+		rank,
+		destructive,
+		words: spokenWords(said),
+	};
+}
+
+/** A phrase's words as a sentence says them: normalized, in order, nothing dropped. */
+function spokenWords(phrase: string): string[] {
+	return normalizeSpokenPhrase(phrase).split(' ').filter(Boolean);
 }
 
 function surfaceCandidates(surfaces: readonly UiSurface[]): Candidate[] {
@@ -520,13 +537,19 @@ function commandCandidates(commands: readonly PaletteCommandInfo[]): Candidate[]
 const surfaceCache = new WeakMap<readonly UiSurface[], Candidate[]>();
 const commandCache = new WeakMap<readonly PaletteCommandInfo[], Candidate[]>();
 
-function catalog(context: OperatorIntentContext): Candidate[] {
+/** The surfaces by every name they answer to, with their deep-linkable tabs. */
+function surfaceCatalog(context: OperatorIntentContext): Candidate[] {
 	const surfaces = context.surfaces ?? UI_SURFACES;
-	let fromSurfaces = surfaceCache.get(surfaces);
-	if (!fromSurfaces) {
-		fromSurfaces = surfaceCandidates(surfaces);
-		surfaceCache.set(surfaces, fromSurfaces);
+	let entries = surfaceCache.get(surfaces);
+	if (!entries) {
+		entries = surfaceCandidates(surfaces);
+		surfaceCache.set(surfaces, entries);
 	}
+	return entries;
+}
+
+function catalog(context: OperatorIntentContext): Candidate[] {
+	const fromSurfaces = surfaceCatalog(context);
 	const commands = context.commands;
 	if (!commands || commands.length === 0) return fromSurfaces;
 	let fromCommands = commandCache.get(commands);
@@ -1120,25 +1143,43 @@ export function planOperatorIntent(
 /** The most times one count repeats a walk. "Next tab ten times" walks five. */
 export const MAX_OPERATOR_REPEAT = 5;
 
-/** A count said after a command: "once", "twice", "three times", "5 times". */
-const COUNT_SUFFIX = /^(.+?)\s+(?:(once)|(twice)|(\S+)\s+times?)$/;
+/** A spoken count: "once", "twice", "three times", "5 times". */
+const COUNT = '(?:(once)|(twice)|(\\S+)\\s+times?)';
+
+/** A count said after a command: "next tab twice". */
+const COUNT_SUFFIX = new RegExp(`^(.+?)\\s+${COUNT}$`);
+
+/** A count said on its own: "twice", "three times". */
+const COUNT_ALONE = new RegExp(`^${COUNT}$`);
 
 /**
- * A sentence split into its command and the count after it, or null when it
- * ends in no count. The number is a cardinal: "three times", never "third times".
+ * The times a count's three groups say ("once", "twice", or a number before
+ * "times"), or null when the number is not a cardinal: "three times", never
+ * "third times".
  */
+function countTimes(
+	once: string | undefined,
+	twice: string | undefined,
+	number: string | undefined
+): number | null {
+	if (once) return 1;
+	if (twice) return 2;
+	const said = number ? spokenNumber(number) : null;
+	return said && !said.ordinal ? said.value : null;
+}
+
+/** A sentence split into its command and the count after it, or null when it ends in no count. */
 function splitCount(text: string): { command: string; times: number } | null {
 	const hit = COUNT_SUFFIX.exec(text);
 	if (!hit) return null;
-	let times: number;
-	if (hit[2]) times = 1;
-	else if (hit[3]) times = 2;
-	else {
-		const said = spokenNumber(hit[4]);
-		if (!said || said.ordinal) return null;
-		times = said.value;
-	}
-	return { command: hit[1], times };
+	const times = countTimes(hit[2], hit[3], hit[4]);
+	return times === null ? null : { command: hit[1], times };
+}
+
+/** The times an utterance says when it is a count and nothing else ("twice" is 2), or null. */
+export function spokenCount(utterance: string): number | null {
+	const hit = COUNT_ALONE.exec(normalizeCommandText(utterance));
+	return hit ? countTimes(hit[1], hit[2], hit[3]) : null;
 }
 
 /**
@@ -1155,8 +1196,28 @@ export function isRepeatSafeAction(action: OperatorAction): boolean {
 }
 
 /** Whether an action walks the agents, the tabs or the unread list: the only actions a count fits. */
-function isWalkAction(action: OperatorAction): boolean {
+export function isWalkAction(action: OperatorAction): boolean {
 	return action.kind === 'navigate' && isRepeatSafeAction(action);
+}
+
+/**
+ * "Twice" or "three times" said on its own, just after a walk that already ran
+ * once: the walk the times still owed. The walk that ran counts toward the same
+ * cap a count said in one breath has, so "next tab ... ten times" walks five in
+ * all, as "next tab ten times" does.
+ *
+ * Null when the words are not a count of two or more (a "once" owes nothing),
+ * or the action is not a walk. Only the caller knows whether the walk was just
+ * said: this reads the words.
+ */
+export function planCountTopUp(utterance: string, walk: OperatorAction): OperatorPlan | null {
+	if (!isWalkAction(walk)) return null;
+	const times = spokenCount(utterance);
+	if (times === null || times < 2) return null;
+	return {
+		kind: 'run',
+		actions: Array.from({ length: Math.min(times, MAX_OPERATOR_REPEAT) - 1 }, () => walk),
+	};
 }
 
 /** `command` run `times` times, when it is one certain walk; null otherwise. */
@@ -1225,6 +1286,215 @@ function planBreath(utterance: string, context: OperatorIntentContext): Operator
 	if (steps.length < 2) return single;
 	const actions = certainSteps(steps, (step) => planSingle(step, context));
 	return actions ? { kind: 'run', actions } : null;
+}
+
+// ---------------------------------------------------------------------------
+// The early look: a command that may end the moment it is said
+// ---------------------------------------------------------------------------
+
+/** The `maestro-cli nav` requests that only move what is on screen. */
+const INSTANT_NAVIGATIONS: ReadonlySet<NavigateRequest['action']> = new Set<
+	NavigateRequest['action']
+>(['where', 'unread', 'agent', 'tab', 'unread-filter']);
+
+/**
+ * Whether one action may run the moment its sentence ends: it only changes what
+ * is on screen (a walk, a place, a filter, a panel, a surface, Escape, the
+ * spoken list of who is working). Running a palette row, opening or closing a
+ * tab, reaching a file or the web, and typing all wait for the sentence to end.
+ */
+function isInstantAction(action: OperatorAction): boolean {
+	switch (action.kind) {
+		case 'navigate':
+			return INSTANT_NAVIGATIONS.has(action.request.action);
+		case 'go-to':
+			return !action.newTab;
+		case 'panel':
+		case 'open-surface':
+		case 'dismiss':
+		case 'report-working':
+			return true;
+		case 'run-command':
+		case 'open-file':
+		case 'browse':
+		case 'open-tab':
+		case 'close-tab':
+		case 'composer-input':
+		case 'terminal-input':
+			return false;
+		default: {
+			// A new action kind is decided here before it builds.
+			const undecided: never = action;
+			void undecided;
+			return false;
+		}
+	}
+}
+
+/**
+ * Whether a plan may run the moment its sentence ends: a certain `run` whose
+ * every action only changes what is on screen. A question, a confirmation, a
+ * refusal and a guess all wait.
+ */
+export function isInstantPlan(plan: OperatorPlan | null): boolean {
+	return (
+		plan?.kind === 'run' &&
+		!plan.tentative &&
+		plan.actions.length > 0 &&
+		plan.actions.every(isInstantAction)
+	);
+}
+
+/**
+ * Last words that leave a sentence open wherever they fall: a step joiner, an
+ * article, and the particle a phrasal verb leaves waiting for its object ("get
+ * rid of", "switch to").
+ */
+const OPEN_ENDINGS: ReadonlySet<string> = new Set(['and', 'then', 'the', 'a', 'an', 'of', 'to']);
+
+/** Verbs that leave a sentence open with nothing after them: the catalog's, and Escape's ("exit"). */
+const OPEN_VERBS: ReadonlySet<string> = new Set([
+	...Object.keys(VERB_CLASS),
+	'exit',
+	'leave',
+	'cancel',
+]);
+
+/** Whether a sentence's last word leaves it open: "next tab and", "go to the", "close". */
+function endsOpen(said: readonly string[]): boolean {
+	const last = said[said.length - 1];
+	if (OPEN_ENDINGS.has(last)) return true;
+	if (!OPEN_VERBS.has(last)) return false;
+	// "The memory view" ends on a noun that is also a verb. The word is a verb
+	// only with nothing meaningful before it in its clause: "close", "and hide".
+	const before = said[said.length - 2];
+	return before === undefined || STOPWORDS.has(before);
+}
+
+/**
+ * One more word that makes a strict-grammar command another one: a walk's noun
+ * ("next" is the next tab, "next agent" is not), the unread walk ("next
+ * unread"), the words that make that walk a filter ("unread tabs", "show unread
+ * only"), and the noun that makes Escape a close ("close that tab").
+ */
+const GROWTH_WORDS = ['agent', 'tab', 'unread', 'agents', 'tabs', 'only'];
+
+/**
+ * Whether a plan runs, confirms or offers a palette row. A longer sentence that
+ * would is not counted as growth, for the reason palette rows are not growth
+ * names (see {@link growthNames}): read loosely, "next tab tab" is Next Unread /
+ * Draft Tab, and nobody says that.
+ */
+function reachesPaletteRow(plan: OperatorPlan): boolean {
+	const actions =
+		plan.kind === 'run'
+			? plan.actions
+			: plan.kind === 'confirm'
+				? [plan.action]
+				: plan.kind === 'ask'
+					? plan.options.map((option) => option.action)
+					: [];
+	return actions.some((action) => action.kind === 'run-command');
+}
+
+/**
+ * Every name a sentence can stop partway into: each agent and named tab, and
+ * each surface by every name it answers to, with its deep-linkable tabs.
+ *
+ * Palette rows are left out. Their labels are screen text, and the only ones
+ * that run on from a command that may end early are the palette's copies of a
+ * walk the grammar already runs ("Next Unread / Draft Tab" after "next
+ * unread"); counting them would hold that walk on every pause.
+ */
+function growthNames(context: OperatorIntentContext): string[][] {
+	const names: string[][] = [];
+	for (const agent of context.roster) {
+		names.push(spokenWords(agent.name));
+		for (const tab of agent.tabs) if (tab.name) names.push(spokenWords(tab.name));
+	}
+	for (const entry of surfaceCatalog(context)) names.push(entry.words);
+	return names;
+}
+
+/**
+ * The words of `name` still to come when `said` stops partway into it: the
+ * longest tail of what was said that opens the name, and what follows it. Null
+ * when the sentence does not stop inside the name.
+ */
+function unsaidRest(said: readonly string[], name: readonly string[]): string[] | null {
+	for (let overlap = Math.min(said.length, name.length - 1); overlap > 0; overlap--) {
+		const tail = said.slice(said.length - overlap);
+		if (tail.every((word, index) => canonical(word) === canonical(name[index]))) {
+			return name.slice(overlap);
+		}
+	}
+	return null;
+}
+
+/** {@link commandCouldGrow}, with the plan of the words as heard already made. */
+function couldGrow(
+	utterance: string,
+	plan: OperatorPlan | null,
+	context: OperatorIntentContext
+): boolean {
+	const said = normalizeCommandText(utterance).split(' ').filter(Boolean);
+	if (said.length === 0 || endsOpen(said)) return true;
+	const key = plan ? operatorPlanKey(plan) : null;
+	// Grown from the line as heard, so a sentence break the recogniser wrote
+	// ("Next tab. Next") still splits it the way the planner reads it.
+	const base = utterance.trim().replace(/[\s.,;:!?]+$/, '');
+	const tried = new Set<string>();
+	const grows = (rest: readonly string[]): boolean => {
+		const longer = `${base} ${rest.join(' ')}`;
+		if (tried.has(longer)) return false;
+		tried.add(longer);
+		const grown = planOperatorIntent(longer, context);
+		return (
+			grown !== null &&
+			!grown.tentative &&
+			!reachesPaletteRow(grown) &&
+			operatorPlanKey(grown) !== key
+		);
+	};
+	if (GROWTH_WORDS.some((word) => grows([word]))) return true;
+	return growthNames(context).some((name) => {
+		const rest = unsaidRest(said, name);
+		return rest !== null && grows(rest);
+	});
+}
+
+/**
+ * Whether the words heard so far could be the start of a longer, different
+ * command. True when the last word leaves the sentence open ("next tab and",
+ * "close", "go to the"), or when the sentence plans differently with one more
+ * word of the strict grammar ("next" then "agent") or with the rest of a name
+ * it stops inside: with agents "Backend" and "Backend API", "go to backend"
+ * could grow, and so could "open settings" (into "settings shortcuts").
+ *
+ * A count is never one of those words. "Next tab" then "twice" is a walk and
+ * its top-up ({@link planCountTopUp}), not a sentence still growing.
+ */
+export function commandCouldGrow(utterance: string, context: OperatorIntentContext): boolean {
+	return couldGrow(utterance, planOperatorIntent(utterance, context), context);
+}
+
+/**
+ * The plan of a sentence that may end the moment its speaker pauses, or null.
+ *
+ * The voice session's early look asks this of the recogniser's peek at an
+ * utterance still being spoken: a plan here ends the utterance at a short
+ * pause instead of the detector's endpoint silence. So it is a plan only when
+ * the words are already a whole command that is safe to run at once
+ * ({@link isInstantPlan}) and that nothing said next could turn into a
+ * different one ({@link commandCouldGrow}).
+ */
+export function instantCommandPlan(
+	utterance: string,
+	context: OperatorIntentContext
+): OperatorPlan | null {
+	const plan = planOperatorIntent(utterance, context);
+	if (!isInstantPlan(plan) || couldGrow(utterance, plan, context)) return null;
+	return plan;
 }
 
 // ---------------------------------------------------------------------------

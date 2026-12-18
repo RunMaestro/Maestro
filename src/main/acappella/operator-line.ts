@@ -9,9 +9,17 @@
  * plan with {@link carryOutOperatorPlan}, so a sentence said and the same
  * sentence typed cannot be read or run differently. What each door does around
  * a step (speak it, or print it) is its own.
+ *
+ * The session's early look, which may end an utterance at a pause, reads the
+ * words so far with {@link instantOperatorLine} against the same context.
  */
 
-import { planOperatorIntent, type OperatorPlan } from '../../shared/acappella/operator-intent';
+import {
+	instantCommandPlan,
+	planOperatorIntent,
+	type OperatorIntentContext,
+	type OperatorPlan,
+} from '../../shared/acappella/operator-intent';
 import type { OperatorAction } from '../../shared/acappella/operator';
 import type { RosterAgent } from '../../shared/acappella/protocol';
 import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
@@ -97,6 +105,19 @@ export class OperatorPaletteCache {
 	}
 }
 
+/** What a sentence is read against: the roster, the palette as last read, and what "again" repeats. */
+function lineContext(
+	roster: readonly RosterAgent[],
+	palette: OperatorPaletteCache,
+	lastActions?: readonly OperatorAction[]
+): OperatorIntentContext {
+	return {
+		roster,
+		commands: palette.commands,
+		...(lastActions?.length ? { lastActions } : {}),
+	};
+}
+
 /**
  * What a sentence asks of the interface, against the roster and the palette as
  * last read. `lastActions` is what "again" repeats: a voice session passes the
@@ -108,11 +129,21 @@ export function planOperatorLine(
 	palette: OperatorPaletteCache,
 	lastActions?: readonly OperatorAction[]
 ): OperatorPlan | null {
-	return planOperatorIntent(text, {
-		roster,
-		commands: palette.commands,
-		...(lastActions?.length ? { lastActions } : {}),
-	});
+	return planOperatorIntent(text, lineContext(roster, palette, lastActions));
+}
+
+/**
+ * The plan of a sentence that may end the moment its speaker pauses
+ * (`instantCommandPlan`), read against exactly what {@link planOperatorLine}
+ * reads it against, so the early look and the turn it ends cannot disagree.
+ */
+export function instantOperatorLine(
+	text: string,
+	roster: readonly RosterAgent[],
+	palette: OperatorPaletteCache,
+	lastActions?: readonly OperatorAction[]
+): OperatorPlan | null {
+	return instantCommandPlan(text, lineContext(roster, palette, lastActions));
 }
 
 /** What a door does with each kind of plan. */

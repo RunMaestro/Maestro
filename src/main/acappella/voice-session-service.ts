@@ -41,8 +41,10 @@ import {
 import type { RouteDecision } from '../../shared/acappella/route-decision';
 import {
 	describeOperatorPlan,
+	isWalkAction,
 	matchOperatorChoice,
 	nearestOperatorCommands,
+	planCountTopUp,
 	type OperatorChoice,
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
@@ -122,7 +124,13 @@ import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { PendingSendQueue } from './session/pending-send-queue';
 import { SpeechOutputCoordinator } from './session/speech-output';
-import { carryOutOperatorPlan, OperatorPaletteCache, planOperatorLine } from './operator-line';
+import {
+	carryOutOperatorPlan,
+	instantOperatorLine,
+	OperatorPaletteCache,
+	planOperatorLine,
+} from './operator-line';
+import type { SpeechEnding } from './audio/audio-pipeline';
 
 const LOG_CONTEXT = 'ACappella';
 
@@ -150,6 +158,12 @@ export const OPERATOR_QUESTION_DROPPED = 'Okay, leaving it.';
 export const OPERATOR_REMOTE_REFUSAL = 'Only this computer can do that.';
 /** Said when a model's guess names several reaching steps: each needs its own yes. */
 export const OPERATOR_MODEL_MULTI_REFUSAL = 'Say those one at a time, and I will confirm each.';
+
+/**
+ * How long after a walk that ended at its pause "twice" or "three times", said
+ * on its own, still counts that walk. Past it, the words are ordinary speech.
+ */
+export const COUNT_TOP_UP_WINDOW_MS = 3_000;
 
 /** A question the Operator asked, as it waits for the answer. */
 interface OperatorQuestion {
@@ -343,6 +357,12 @@ export interface VoiceSessionServiceOptions {
 	 * See `speech/utterance-composer.ts` for the trade it makes.
 	 */
 	getUtteranceComposerConfig?: () => Partial<UtteranceComposerConfig>;
+	/**
+	 * Whether a command may end the moment it is said: the early look at a pause
+	 * inside an utterance ({@link VoiceSessionService.endsAtPause}). Read at every
+	 * pause, so switching it applies to the next one. Absent reads as on.
+	 */
+	getEarlyCommands?: () => boolean;
 	/**
 	 * Whether the Conductor may talk with the user instead of dispatching.
 	 *
@@ -585,6 +605,7 @@ export class VoiceSessionService {
 	private routeAbort: AbortController | null = null;
 	private readonly getHoldWhileBusy: () => boolean;
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
+	private readonly getEarlyCommands: () => boolean;
 	private readonly getListenMode: () => VoiceListenMode;
 	private readonly persistListenMode?: (mode: VoiceListenMode) => void;
 	private readonly getWakePhrase: () => string;
@@ -648,6 +669,19 @@ export class VoiceSessionService {
 	 */
 	private lastOperatorActions: readonly OperatorAction[] = [];
 
+	/**
+	 * How the last utterance ended, from the audio pipeline ({@link noteSpeechEnd}):
+	 * `early` when the early look ended it at a pause. Taken by the turn it starts.
+	 */
+	private utteranceEnding: SpeechEnding | null = null;
+
+	/**
+	 * A walk that ended at its pause and ran, waiting for a count said after it
+	 * ("next tab ... twice"). Any other sentence ends the wait, and it lapses
+	 * after {@link COUNT_TOP_UP_WINDOW_MS}.
+	 */
+	private countTopUp: { walk: OperatorAction; timer: ReturnType<typeof setTimeout> } | null = null;
+
 	/** The command palette's rows as last read, the same cache `voice say` plans with. */
 	private readonly palette: OperatorPaletteCache;
 
@@ -683,6 +717,7 @@ export class VoiceSessionService {
 
 	constructor(options: VoiceSessionServiceOptions) {
 		this.getHoldWhileBusy = options.getHoldWhileBusy ?? (() => false);
+		this.getEarlyCommands = options.getEarlyCommands ?? (() => true);
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
 		this.persistListenMode = options.persistListenMode;
 		this.getWakePhrase = () => options.getWakePhrase?.()?.trim() || DEFAULT_WAKE_PHRASE;
@@ -973,6 +1008,7 @@ export class VoiceSessionService {
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
 		this.clearPendingOperatorQuestion();
+		this.clearCountTopUp();
 		this.frontTabRef = null;
 		this.lastDecision = null;
 		this.lastDispatch = null;
@@ -1150,6 +1186,7 @@ export class VoiceSessionService {
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
 		this.clearPendingOperatorQuestion();
+		this.clearCountTopUp();
 		this.lastDispatch = null;
 		// So does the conversation: what was said out loud, the detail behind it,
 		// and a backlog of completions nobody is listening for any more.
@@ -1414,9 +1451,13 @@ export class VoiceSessionService {
 	 * The zero point for the turn's timings. Wired from the audio pipeline, which
 	 * is the only place that instant is known: everything downstream sees the
 	 * consequences (a flush, then a transcript) rather than the moment itself.
+	 *
+	 * @param ending `early` when {@link endsAtPause} ended the utterance at a
+	 *   pause, `silence` when the detector heard the full endpoint silence.
 	 */
-	noteSpeechEnd(): void {
+	noteSpeechEnd(ending: SpeechEnding): void {
 		if (this.state !== 'listening') return;
+		this.utteranceEnding = ending;
 		this.timer = new TurnTimer(generateUUID(), {
 			pipeline: this.pipelineShape,
 			providerIds: {
@@ -1425,6 +1466,75 @@ export class VoiceSessionService {
 				brain: this.providers.brain.id,
 			},
 		});
+	}
+
+	/**
+	 * The early look: whether the utterance the detector still holds open may end
+	 * at this short pause, because the words so far are a whole command that is
+	 * safe to run at once and cannot grow into a longer one ("next tab", never
+	 * "next").
+	 *
+	 * Asked by the audio pipeline. A yes only ends the utterance: the final
+	 * decode, the composer and the turn then run exactly as they do after the
+	 * full silence, and the turn plans from the final transcript, never from this
+	 * peek. Every condition that does not need the words is checked before the
+	 * peek decodes and again after it, because the session can move on while the
+	 * recogniser works.
+	 *
+	 * @param peek The recogniser's provisional read of the open utterance; null
+	 *   when it has nothing to offer.
+	 */
+	async endsAtPause(peek: () => Promise<string | null>): Promise<boolean> {
+		if (!this.mayEndAtPause()) return false;
+		const startedAt = Date.now();
+		const heard = await peek();
+		const peekMs = Date.now() - startedAt;
+		if (heard === null || !this.mayEndAtPause()) return false;
+		// Read as a final transcript is read: the wake phrase off the front, then
+		// a send phrase off the end, the way the composer would take the fragment.
+		const admitted = this.admitSpeech(heard, false);
+		const said = admitted ? this.composer.fragmentText(admitted.text) : '';
+		if (!said) return false;
+		const plan = instantOperatorLine(
+			said,
+			this.knownRoster,
+			this.palette,
+			this.lastOperatorActions
+		);
+		if (!plan) return false;
+		logger.info(
+			`Early look: '${describeOperatorPlan(plan)}' ends the utterance at the pause (peek ${peekMs} ms)`,
+			LOG_CONTEXT
+		);
+		return true;
+	}
+
+	/**
+	 * Whether an utterance may end at a pause at all, before any words are read:
+	 * the setting is on, the session is listening in a scope the Operator
+	 * serves, nothing is half said (a fragment held by the composer, or a
+	 * push-to-talk key still down), the floor is this computer's microphone, and
+	 * a Wake word session is awake.
+	 */
+	private mayEndAtPause(): boolean {
+		return (
+			this.getEarlyCommands() &&
+			this.state === 'listening' &&
+			this.operatesIn(this.scope ?? { kind: 'conductor' }) &&
+			!this.composer.composing &&
+			!this.composer.holdingOpen &&
+			this.origin.kind === 'local' &&
+			!this.waitingForWake()
+		);
+	}
+
+	/**
+	 * Whether a sentence in this scope is read for an Operator command first:
+	 * Conductor mode, which addresses Maestro itself, on a session wired with an
+	 * Operator. Every other binding sends its words on.
+	 */
+	private operatesIn(scope: VoiceScope): boolean {
+		return scope.kind === 'conductor' && this.operate !== undefined;
 	}
 
 	private sttCallbacks(): SttCallbacks {
@@ -1494,6 +1604,12 @@ export class VoiceSessionService {
 		const turnStartedAt = Date.now();
 		this.transcriptAbort?.abort();
 		this.dispatchReadyForInput = false;
+		// Both read once, by the turn the utterance starts: whether it ended at a
+		// pause, and the walk a count said on its own still owes ("twice" after
+		// "next tab"). Any sentence ends the wait for a count.
+		const endedEarly = this.utteranceEnding === 'early';
+		this.utteranceEnding = null;
+		const topUp = this.takeCountTopUp(text);
 
 		try {
 			this.timer?.mark('finalTranscript');
@@ -1506,6 +1622,7 @@ export class VoiceSessionService {
 				this.refineTranscript &&
 				this.providers.stt.acceptsAudio &&
 				this.providers.stt.transcribesSpeech !== false &&
+				!topUp &&
 				!this.isStandaloneCommand(text)
 			) {
 				const abort = new AbortController();
@@ -1546,6 +1663,7 @@ export class VoiceSessionService {
 			// command said after the first send went pending.
 			if (
 				this.providers.stt.transcribesSpeech !== false &&
+				!topUp &&
 				!this.isStandaloneCommand(utterance) &&
 				this.pendingSendQueue.appendIfPending(this.scope, utterance)
 			) {
@@ -1677,17 +1795,23 @@ export class VoiceSessionService {
 			// Without that, the keyword router sends "open the right thing" to an
 			// agent as a prompt.
 			let tentativePlan: OperatorPlan | null = null;
-			const operates = scope.kind === 'conductor' && this.operate !== undefined && !skipOperator;
+			const operates = this.operatesIn(scope) && !skipOperator;
 			if (operates) {
 				await this.palette.ready();
 				if (!this.isCurrentTurn(turn)) return;
-				const plan = this.planOperator(utterance, roster);
+				const plan = topUp?.owed ?? this.planOperator(utterance, roster);
 				if (plan && (!plan.tentative || this.providers.brain.tier === 'mock')) {
 					logger.info(
 						`Voice Operator plan '${describeOperatorPlan(plan)}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
 						LOG_CONTEXT
 					);
-					await this.runOperatorPlan(plan, roster, turn, utterance);
+					const ran = await this.runOperatorPlan(plan, roster, turn, utterance);
+					// "Again" after "next tab ... twice" walks twice, as it does after
+					// "next tab twice" said in one breath.
+					if (ran && topUp) this.lastOperatorActions = topUp.whole;
+					// A walk cut short at its pause may have a count still to come,
+					// said after the pause rather than in the same breath.
+					else if (ran && endedEarly && this.isCurrentTurn(turn)) this.armCountTopUp(plan);
 					return;
 				}
 				tentativePlan = plan;
@@ -2004,8 +2128,10 @@ export class VoiceSessionService {
 				return true;
 			}
 		}
-		const scope = this.scope ?? { kind: 'conductor' };
-		if (scope.kind !== 'conductor' || this.operate === undefined) return false;
+		if (!this.operatesIn(this.scope ?? { kind: 'conductor' })) return false;
+		// The count a walk cut short at its pause is waiting for. Read the way the
+		// turn will read it, so "twice" settles at once exactly when it will run.
+		if (this.countTopUp && planCountTopUp(text, this.countTopUp.walk)) return true;
 		// Only a certain plan ends the wait: a partial fit may be the first half
 		// of a request the user is still saying. The same planner and the same
 		// last plan the turn will read, so "again" settles at once exactly when
@@ -2131,6 +2257,7 @@ export class VoiceSessionService {
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
 		this.clearPendingOperatorQuestion();
+		this.clearCountTopUp();
 		this.conversation.clear();
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
@@ -2265,13 +2392,15 @@ export class VoiceSessionService {
 	 * Carry out what the planner read: run it, ask before it, or say there is no
 	 * such control. Several actions said in one breath run in order; the last one
 	 * speaks for all of them, and the first that fails ends the sequence.
+	 *
+	 * @returns true when a `run` plan ran every one of its steps.
 	 */
 	private async runOperatorPlan(
 		plan: OperatorPlan,
 		roster: RosterAgent[],
 		turn: number,
 		utterance: string
-	): Promise<void> {
+	): Promise<boolean> {
 		const ran = await carryOutOperatorPlan(plan, {
 			step: (action, more) => this.runOperatorAction(action, roster, turn, more),
 			confirm: (confirm) =>
@@ -2293,6 +2422,43 @@ export class VoiceSessionService {
 			refuse: (refuse) => this.speakLine(refuse.spoken, turn, 'acappella.operatorRefusal'),
 		});
 		if (ran && plan.kind === 'run') this.lastOperatorActions = plan.actions;
+		return ran;
+	}
+
+	/**
+	 * Open the wait for a count said after a walk that ended at its pause: "next
+	 * tab", a breath, "twice". Only a plan that is one walk opens it. The window
+	 * runs from the end of the walk, so the time spent landing is not taken from
+	 * the user's.
+	 */
+	private armCountTopUp(plan: OperatorPlan): void {
+		this.clearCountTopUp();
+		if (plan.kind !== 'run' || plan.actions.length !== 1) return;
+		const [walk] = plan.actions;
+		if (!isWalkAction(walk)) return;
+		const timer = setTimeout(() => this.clearCountTopUp(), COUNT_TOP_UP_WINDOW_MS);
+		this.countTopUp = { walk, timer };
+	}
+
+	private clearCountTopUp(): void {
+		if (!this.countTopUp) return;
+		clearTimeout(this.countTopUp.timer);
+		this.countTopUp = null;
+	}
+
+	/**
+	 * The count a walk cut short at its pause was waiting for, when one is awaited
+	 * and these words are that count: the walks still owed, and the whole walk as
+	 * one breath would have said it, which is what "again" repeats. Null
+	 * otherwise. Closes the wait either way: one sentence, one chance.
+	 */
+	private takeCountTopUp(text: string): { owed: OperatorPlan; whole: OperatorAction[] } | null {
+		const pending = this.countTopUp;
+		if (!pending) return null;
+		this.clearCountTopUp();
+		const owed = planCountTopUp(text, pending.walk);
+		if (owed?.kind !== 'run') return null;
+		return { owed, whole: [pending.walk, ...owed.actions] };
 	}
 
 	/**
@@ -2933,6 +3099,7 @@ export class VoiceSessionService {
 		this.routeAbort = null;
 		this.turn += 1;
 		this.timer = null;
+		this.utteranceEnding = null;
 		this.pendingSendQueue.clear({ resetForceSend: true });
 		this.partialInFlight = false;
 		this.speechActive = false;

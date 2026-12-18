@@ -201,13 +201,26 @@ export class UtteranceComposer {
 		return this.buffer ? this.buffer.parts.join(' ') : '';
 	}
 
+	/** True while a push-to-talk control is down: only its release (or a send phrase) ends the thought. */
+	get holdingOpen(): boolean {
+		return this.heldOpen;
+	}
+
+	/**
+	 * The words a recogniser final would add, read exactly as {@link add} reads
+	 * them: trimmed, with a send phrase at its end taken off. For a caller that
+	 * must judge speech before it arrives here as a final.
+	 */
+	fragmentText(text: string): string {
+		return this.readFragment(text, this.readConfig()).text;
+	}
+
 	/** Take one recogniser final. It may or may not be the whole thought. */
 	add(text: string, confidence: number, durationMs?: number): void {
 		if (this.disposed) return;
-		let fragment = text.trim();
 		// An empty final is the recogniser reporting silence. Joining it would put a
 		// stray space in the prompt and restart the clock for nothing.
-		if (!fragment) return;
+		if (!text.trim()) return;
 
 		// Per fragment, so a wait changed mid-thought governs the clock this
 		// fragment restarts.
@@ -216,15 +229,14 @@ export class UtteranceComposer {
 		// "fix the auth bug, good to go" is a request and a send signal in one
 		// breath. The signal is removed before the rest is buffered, because what
 		// survives here becomes the prompt an agent receives.
-		const send = matchSendPhrase(fragment, this.config.sendPhrases);
-		if (send) {
-			fragment = send.text.trim();
+		const { text: fragment, sendPhrase } = this.readFragment(text, this.config);
+		if (sendPhrase !== null) {
 			if (fragment) this.append(fragment, confidence, durationMs);
 			// Said with nothing buffered and nothing else in the sentence, this is a
 			// send signal for a request that does not exist. Dispatching an empty
 			// prompt would be worse than ignoring it.
 			if (!this.buffer) return;
-			this.settle(send.phrase);
+			this.settle(sendPhrase);
 			return;
 		}
 
@@ -346,6 +358,18 @@ export class UtteranceComposer {
 			maxHoldMs: live.maxHoldMs ?? this.staticConfig.maxHoldMs,
 			sendPhrases: live.sendPhrases ?? this.staticConfig.sendPhrases,
 		});
+	}
+
+	/** One final as the buffer takes it: trimmed, and parted from a send phrase said at its end. */
+	private readFragment(
+		text: string,
+		config: UtteranceComposerConfig
+	): { text: string; sendPhrase: string | null } {
+		const fragment = text.trim();
+		const send = fragment ? matchSendPhrase(fragment, config.sendPhrases) : null;
+		return send
+			? { text: send.text.trim(), sendPhrase: send.phrase }
+			: { text: fragment, sendPhrase: null };
 	}
 
 	/** Add one fragment to the buffer, creating it when this is the first. */

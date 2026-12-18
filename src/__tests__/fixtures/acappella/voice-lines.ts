@@ -5,7 +5,8 @@
  * `acappella-operator-intent.test.ts` pins single behaviours against the roster
  * and palette below. `acappella-voice-corpus.test.ts` runs every line here
  * through `planOperatorIntent()` and holds two rules: a command line keeps its
- * plan, and a request line never runs as a certain command.
+ * plan, and a request line never runs as a certain command. It also holds the
+ * early look to `INSTANT_PREFIX_LINES`.
  */
 
 import type { RosterAgent } from '../../../shared/acappella/protocol';
@@ -122,6 +123,13 @@ export interface PendingCommandLine {
 export interface MisreadRequestLine {
 	line: string;
 	today: string;
+}
+
+/** A request that opens with a whole command the early look may end at its pause. */
+export interface InstantPrefixLine {
+	line: string;
+	/** The opening words that are that command. */
+	command: string;
 }
 
 /**
@@ -424,6 +432,26 @@ export const COMMAND_LINES: CommandLine[] = [
 ];
 
 /**
+ * Requests whose first words are an instant command. A pause of the early look's
+ * length right after `command` runs it, and that cost is accepted (it is why
+ * the early look has a setting). Asserted beyond `REQUEST_LINES`: the early look
+ * ends no word-prefix of the line at its pause except `command`, and never the
+ * whole line.
+ */
+export const INSTANT_PREFIX_LINES: InstantPrefixLine[] = [
+	{ line: 'next tab is slow to render', command: 'next tab' },
+	{ line: 'where am I going wrong here', command: 'where am I' },
+	{ line: 'next unread should skip drafts', command: 'next unread' },
+	{ line: 'previous tab had the stack trace I need', command: 'previous tab' },
+	{ line: 'who is working on the payments refactor', command: 'who is working' },
+	{ line: 'collapse the left panel when the diff opens', command: 'collapse the left panel' },
+	{ line: 'never mind the lint errors and ship it', command: 'never mind' },
+	{ line: 'tab two has the failing test output', command: 'tab two' },
+	{ line: 'next agent should review this change', command: 'next agent' },
+	{ line: 'unread tabs keep coming back after a restart', command: 'unread tabs' },
+];
+
+/**
  * Asserted: each line plans to nothing, or to a tentative plan, and never to a
  * certain `run` or `confirm`. Requests for an agent that open with a command's
  * words, then ordinary room talk that shares a word with a control.
@@ -538,6 +566,8 @@ export const REQUEST_LINES: string[] = [
 	'try that again with the other account',
 	'run the tests again',
 	'say that again',
+	// Requests that open with a whole instant command.
+	...INSTANT_PREFIX_LINES.map((entry) => entry.line),
 ];
 
 /**

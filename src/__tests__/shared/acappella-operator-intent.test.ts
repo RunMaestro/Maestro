@@ -11,10 +11,15 @@
 import { describe, expect, it } from 'vitest';
 import {
 	OPERATOR_NO_CONTROL,
+	commandCouldGrow,
+	instantCommandPlan,
+	isInstantPlan,
 	matchOperatorChoice,
 	nearestOperatorCommands,
 	operatorPlanKey,
+	planCountTopUp,
 	planOperatorIntent,
+	spokenCount,
 	spokenNameScore,
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
@@ -516,5 +521,229 @@ describe('nearestOperatorCommands', () => {
 
 	it('is empty for a sentence with nothing to match', () => {
 		expect(nearestOperatorCommands('um', context)).toEqual([]);
+	});
+});
+
+describe('isInstantPlan', () => {
+	const runs = (...list: OperatorAction[]): OperatorPlan => ({ kind: 'run', actions: list });
+	const walk: OperatorAction = { kind: 'navigate', request: { action: 'tab', direction: 'next' } };
+
+	it.each<[string, OperatorAction]>([
+		['"where am I"', { kind: 'navigate', request: { action: 'where' } }],
+		[
+			'a walk through the unread',
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+		],
+		[
+			'a walk between agents',
+			{ kind: 'navigate', request: { action: 'agent', direction: 'previous' } },
+		],
+		['a tab by place', { kind: 'navigate', request: { action: 'tab', index: 2 } }],
+		[
+			'the unread filter',
+			{ kind: 'navigate', request: { action: 'unread-filter', scope: 'tabs', mode: 'on' } },
+		],
+		['a side panel', { kind: 'panel', side: 'left', mode: 'close' }],
+		['a surface', { kind: 'open-surface', surface: 'settings', tab: 'shortcuts' }],
+		['an agent', { kind: 'go-to', sessionId: 'a-main' }],
+		['a tab of an agent', { kind: 'go-to', sessionId: 'a-main', tabId: 't-auth' }],
+		['Escape', { kind: 'dismiss' }],
+		['who is working', { kind: 'report-working' }],
+	])('runs %s the moment it is said', (_name, action) => {
+		expect(isInstantPlan(runs(action))).toBe(true);
+	});
+
+	it.each<[string, OperatorAction]>([
+		[
+			'a side panel asked through nav',
+			{ kind: 'navigate', request: { action: 'panel', side: 'left', mode: 'close' } },
+		],
+		['the command list', { kind: 'navigate', request: { action: 'commands' } }],
+		['Escape asked through nav', { kind: 'navigate', request: { action: 'dismiss' } }],
+		[
+			'a palette row asked through nav',
+			{ kind: 'navigate', request: { action: 'command', id: 'toggleRight' } },
+		],
+		[
+			'a file asked through nav',
+			{ kind: 'navigate', request: { action: 'file', query: 'readme' } },
+		],
+		[
+			'an address asked through nav',
+			{ kind: 'navigate', request: { action: 'browse', address: 'example.com' } },
+		],
+		['a new tab in an agent', { kind: 'go-to', sessionId: 'a-main', newTab: true }],
+		['a palette row', { kind: 'run-command', id: 'toggleRight', label: 'Toggle Right Panel' }],
+		['a file', { kind: 'open-file', query: 'readme' }],
+		['an address', { kind: 'browse', address: 'example.com' }],
+		['a new tab', { kind: 'open-tab', tab: 'ai' }],
+		['closing a tab', { kind: 'close-tab' }],
+		['typing into the message box', { kind: 'composer-input', text: 'hello' }],
+		['typing into a terminal', { kind: 'terminal-input', text: 'ls', submit: true }],
+	])('waits for the sentence to end before %s', (_name, action) => {
+		expect(isInstantPlan(runs(action))).toBe(false);
+	});
+
+	it('waits when any one step of several waits', () => {
+		expect(isInstantPlan(runs(walk, walk))).toBe(true);
+		expect(isInstantPlan(runs(walk, { kind: 'close-tab' }))).toBe(false);
+	});
+
+	it('waits for anything that is not a certain run with something in it', () => {
+		const choices = [{ label: 'Escape', action: { kind: 'dismiss' } as OperatorAction }];
+		for (const other of [
+			null,
+			runs(),
+			{ kind: 'confirm', action: walk, question: 'Run that? Say yes to confirm.' },
+			{ kind: 'ask', question: 'Which one?', options: choices },
+			{ kind: 'ask', question: 'Did you mean Escape?', options: choices, tentative: true },
+			{ kind: 'refuse', spoken: OPERATOR_NO_CONTROL, tentative: true },
+		] as Array<OperatorPlan | null>) {
+			expect(isInstantPlan(other), JSON.stringify(other)).toBe(false);
+		}
+	});
+});
+
+describe('commandCouldGrow', () => {
+	const grows = (utterance: string) => commandCouldGrow(utterance, context);
+	const key = (utterance: string) => operatorPlanKey(plan(utterance)!);
+
+	it.each([
+		'next tab',
+		'Next tab.',
+		'previous unread',
+		'next agent',
+		'collapse the left panel',
+		'where am I',
+		'who is working',
+		'close it',
+		'unread only',
+		'open the memory view',
+		'tab two',
+		'go to sketch book',
+		'go to backend api',
+		'never mind',
+		'go to the next unread',
+	])('takes "%s" as said in full', (utterance) => {
+		expect(grows(utterance)).toBe(false);
+	});
+
+	it.each(['next tab and', 'next tab then', 'go to the', 'go to the next unread and'])(
+		'waits on "%s": the last word joins on or opens a phrase',
+		(utterance) => {
+			expect(grows(utterance)).toBe(true);
+		}
+	);
+
+	it.each(['close', 'hide', 'exit', 'cancel', 'please close', 'next tab and close'])(
+		'waits on "%s": a verb with nothing after it',
+		(utterance) => {
+			expect(grows(utterance)).toBe(true);
+		}
+	);
+
+	it.each([
+		['next', 'next agent'],
+		['previous', 'previous agent'],
+		['unread', 'unread tabs'],
+		['show unread', 'show unread only'],
+		['close that', 'close that tab'],
+	])('waits on "%s": one more word makes it "%s"', (said, longer) => {
+		expect(key(longer)).not.toBe(key(said));
+		expect(grows(said)).toBe(true);
+	});
+
+	it.each([
+		['go to backend', 'go to backend api'],
+		['backend', 'backend api'],
+		['go to maestro', 'go to maestro marketing'],
+		['open settings', 'open settings shortcuts'],
+	])('waits on "%s": it stops inside a longer name, "%s"', (said, longer) => {
+		expect(key(longer)).not.toBe(key(said));
+		expect(grows(said)).toBe(true);
+	});
+
+	it('never counts a palette row as a longer name', () => {
+		// Read loosely, "next unread" runs on into this row; the grammar's walk is what was said.
+		expect(COMMANDS.some((row) => row.label === 'Next Unread / Draft Tab')).toBe(true);
+		expect(grows('next unread')).toBe(false);
+	});
+
+	it('never counts a repeat count as growth', () => {
+		expect(key('next tab twice')).not.toBe(key('next tab'));
+		expect(grows('next tab')).toBe(false);
+		expect(grows('next tab twice')).toBe(false);
+	});
+
+	it('reads a sentence break where the planner reads it', () => {
+		expect(grows('Next tab. Next')).toBe(true);
+		expect(grows('Go to backend.')).toBe(true);
+	});
+});
+
+describe('instantCommandPlan', () => {
+	it('is the plan of words that are an instant command and cannot grow', () => {
+		for (const utterance of ['next tab', 'go to backend api', 'zen mode', 'next tab twice']) {
+			expect(instantCommandPlan(utterance, context), utterance).toEqual(plan(utterance));
+		}
+	});
+
+	it('is null for a command that could grow or that waits for the sentence to end', () => {
+		for (const utterance of [
+			'next',
+			'go to backend',
+			'open settings',
+			'next tab and',
+			'open a new tab',
+			'close this tab',
+			'go back',
+			'run git status in the terminal',
+			'tell backend to deploy',
+		]) {
+			expect(instantCommandPlan(utterance, context), utterance).toBeNull();
+		}
+	});
+});
+
+describe('a count said on its own after a walk', () => {
+	const walk: OperatorAction = { kind: 'navigate', request: { action: 'tab', direction: 'next' } };
+
+	it.each<[string, number]>([
+		['twice', 2],
+		['Twice.', 2],
+		['two times', 2],
+		['Three times.', 3],
+		['5 times', 5],
+		['once', 1],
+		['one time', 1],
+	])('hears "%s" as %i', (utterance, times) => {
+		expect(spokenCount(utterance)).toBe(times);
+	});
+
+	it.each(['next tab twice', 'twice more', 'third times', 'zero times', 'times', ''])(
+		'hears no count in "%s"',
+		(utterance) => {
+			expect(spokenCount(utterance)).toBeNull();
+		}
+	);
+
+	it('owes the walk the times the count says, less the one that ran', () => {
+		expect(planCountTopUp('twice', walk)).toEqual({ kind: 'run', actions: [walk] });
+		expect(planCountTopUp('three times', walk)).toEqual({ kind: 'run', actions: [walk, walk] });
+	});
+
+	it('stays inside the cap a count said in one breath has', () => {
+		expect(planCountTopUp('ten times', walk)).toEqual({
+			kind: 'run',
+			actions: [walk, walk, walk, walk],
+		});
+	});
+
+	it('owes nothing for "once", for words that are not a count, or after anything but a walk', () => {
+		expect(planCountTopUp('once', walk)).toBeNull();
+		expect(planCountTopUp('one time', walk)).toBeNull();
+		expect(planCountTopUp('next tab', walk)).toBeNull();
+		expect(planCountTopUp('twice', { kind: 'dismiss' })).toBeNull();
+		expect(planCountTopUp('twice', { kind: 'panel', side: 'left', mode: 'toggle' })).toBeNull();
 	});
 });

@@ -536,6 +536,48 @@ describe('UtteranceComposer', () => {
 
 			expect(settled.map((u) => u.text)).toEqual(['after the cancel']);
 		});
+
+		it('says it is held from the press until the release or a cancel', () => {
+			// The early look reads this: a sentence is not over while the key is down.
+			const { composer } = makeComposer();
+			expect(composer.holdingOpen).toBe(false);
+
+			composer.holdOpen();
+			expect(composer.holdingOpen).toBe(true);
+			composer.armImmediateSettle();
+			expect(composer.holdingOpen).toBe(false);
+
+			composer.holdOpen();
+			composer.cancel();
+			expect(composer.holdingOpen).toBe(false);
+		});
+	});
+
+	describe('reading words before they arrive', () => {
+		it('reads a fragment the way add would take it, without taking it', () => {
+			const { composer, settled } = makeComposer({ sendPhrases: ['send it'] });
+
+			expect(composer.fragmentText('  next tab  ')).toBe('next tab');
+			expect(composer.fragmentText('fix the auth bug, send it')).toBe('fix the auth bug');
+			expect(composer.fragmentText('send it')).toBe('');
+
+			expect(composer.composing).toBe(false);
+			vi.advanceTimersByTime(SETTLE);
+			expect(settled).toEqual([]);
+		});
+
+		it('reads with the live send phrases', () => {
+			let sendPhrases = ['send it'];
+			const composer = new UtteranceComposer({
+				getConfig: () => ({ sendPhrases }),
+				onSettled: () => undefined,
+			});
+
+			sendPhrases = ['go maestro'];
+
+			expect(composer.fragmentText('next tab go maestro')).toBe('next tab');
+			expect(composer.fragmentText('next tab send it')).toBe('next tab send it');
+		});
 	});
 
 	describe('a thought that is a whole command', () => {

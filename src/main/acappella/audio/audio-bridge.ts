@@ -41,7 +41,7 @@ import type { SttProvider, TtsChunk } from '../../../shared/acappella/providers'
 import type { VoiceSessionState } from '../../../shared/acappella/session-state';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { AudioPipeline, type AudioPipelineStats } from './audio-pipeline';
+import { AudioPipeline, type AudioPipelineStats, type SpeechEnding } from './audio-pipeline';
 import { AudioLevelMeter, type AudioLevelMeterConfig } from './level-meter';
 import { MicStateTracker } from './mic-state';
 import type { VadConfig } from './vad';
@@ -50,8 +50,9 @@ const LOG_CONTEXT = 'ACappella';
 
 /**
  * The slice of `VoiceSessionService` the bridge drives. Narrow on purpose: audio
- * publishes facts and performs exactly one action (barge-in). It never routes,
- * never speaks, and never starts or stops a session - that is floor control's.
+ * publishes facts, performs exactly one action (barge-in), and asks one question
+ * (whether an utterance may end at a pause). It never routes, never speaks, and
+ * never starts or stops a session - that is floor control's.
  */
 export interface AudioBridgeSession {
 	getState(): VoiceSessionState;
@@ -61,6 +62,10 @@ export interface AudioBridgeSession {
 	publishAudioLevel(level: number, speech: boolean): void;
 	publishMicState(state: MicState): void;
 	reportAudioCaptureFailure(code: AudioHostErrorCode, message: string): void;
+	/** The detector ended an utterance, on its silence or at a pause the early look chose. */
+	noteSpeechEnd(ending: SpeechEnding): void;
+	/** The early look at a pause: true ends the utterance now. See `AudioPipelineOptions.onSpeechPause`. */
+	endsAtPause(peek: () => Promise<string | null>): Promise<boolean>;
 }
 
 export interface VoiceAudioBridgeOptions {
@@ -119,6 +124,8 @@ export class VoiceAudioBridge {
 				const update = this.meter.push(result.rms, result.active);
 				if (update) options.session.publishAudioLevel(update.level, update.speech);
 			},
+			onSpeechEnd: (ending) => options.session.noteSpeechEnd(ending),
+			onSpeechPause: (peek) => options.session.endsAtPause(peek),
 		});
 
 		this.unsubscribe = options.session.subscribe((event) => this.handleEvent(event));

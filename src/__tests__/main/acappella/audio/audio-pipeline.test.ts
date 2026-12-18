@@ -678,6 +678,7 @@ describe('early look', () => {
 		expect(h.stt.peeks).toBe(1);
 		expect(h.stt.flushes).toBe(1);
 		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(onSpeechEnd).toHaveBeenCalledWith('early');
 		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 1 });
 
 		// The detector closed with the utterance, so its own endpoint never comes.
@@ -689,15 +690,18 @@ describe('early look', () => {
 	});
 
 	it('leaves the utterance to its own silence when the answer is no', async () => {
-		const { h } = looking(vi.fn<SpeechPauseHandler>(async () => false));
+		const { h, onSpeechEnd } = looking(vi.fn<SpeechPauseHandler>(async () => false));
 
 		h.push(tone(), 6);
 		h.push(silence(), PAUSE_FRAMES);
 		await settle();
 		expect(h.stt.flushes).toBe(0);
+		expect(onSpeechEnd).not.toHaveBeenCalled();
 
 		h.push(silence(), ENDPOINT_FRAMES - PAUSE_FRAMES);
 		expect(h.stt.flushes).toBe(1);
+		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(onSpeechEnd).toHaveBeenCalledWith('silence');
 		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 0 });
 	});
 

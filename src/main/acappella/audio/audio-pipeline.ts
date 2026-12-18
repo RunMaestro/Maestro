@@ -88,6 +88,12 @@ const DROP_LOG_INTERVAL = 500;
 // ---------------------------------------------------------------------------
 
 /**
+ * How an utterance ended: `silence` on the detector's endpoint silence, `early`
+ * at a pause, because the early look read it as a finished command.
+ */
+export type SpeechEnding = 'early' | 'silence';
+
+/**
  * The slice of `VoiceSessionService` the pipeline needs. Narrow on purpose: the
  * pipeline reads the state machine and performs exactly one action on it, and
  * anything wider would invite it to start driving turns.
@@ -139,8 +145,11 @@ export interface AudioPipelineOptions {
 	 * as a `flush()` and the session learns about it as a transcript, so a turn
 	 * timed from either would silently exclude the decode. It is the zero point of
 	 * every span in `telemetry/turn-metrics.ts`.
+	 *
+	 * `ending` says which endpoint it was: the detector's own silence, or one the
+	 * early look forced at a pause ({@link onSpeechPause}).
 	 */
-	onSpeechEnd?: () => void;
+	onSpeechEnd?: (ending: SpeechEnding) => void;
 	/**
 	 * The early look at a pause inside an utterance.
 	 *
@@ -537,7 +546,7 @@ export class AudioPipeline {
 			logger.debug('Speech started', LOG_CONTEXT);
 		}
 		if (result.event?.type === 'speech-pause') this.lookEarly(stt);
-		if (result.event?.type === 'speech-end') this.endpoint(stt);
+		if (result.event?.type === 'speech-end') this.endpoint(stt, 'silence');
 		return true;
 	}
 
@@ -579,13 +588,13 @@ export class AudioPipeline {
 	 * The utterance is over. One path for the detector's own endpoint and for one
 	 * an early look forced, so both are counted, timed and flushed alike.
 	 */
-	private endpoint(stt: SttProvider): void {
+	private endpoint(stt: SttProvider, ending: SpeechEnding): void {
 		this.stats.speechEnds += 1;
 		logger.debug('Speech ended; asking the recogniser for a final transcript', LOG_CONTEXT);
 		// Before the flush, not after: the flush is what starts the decode being
 		// measured, so stamping afterwards would exclude a synchronous recogniser's
 		// entire first pass.
-		this.options.onSpeechEnd?.();
+		this.options.onSpeechEnd?.(ending);
 		void stt.flush().catch((error: Error) => {
 			// Endpointing is a hint. A provider that cannot take it still has the
 			// audio, so this is reported and the run continues.
@@ -635,7 +644,7 @@ export class AudioPipeline {
 		if (!this.vad.forceEndpoint()) return;
 		this.lookGeneration += 1;
 		this.stats.earlyEndpoints += 1;
-		this.endpoint(stt);
+		this.endpoint(stt, 'early');
 	}
 
 	/**
