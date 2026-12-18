@@ -55,6 +55,26 @@ export function useAgentUserInputListener(): void {
 				const targetTabId = payload.tabId ?? getActiveTab(session)?.id;
 				if (!targetTabId) return session;
 
+				// A steered message joins the turn already running (`steerQueuedItem()`): it starts
+				// nothing, so only its bubble lands, and a second broadcast of it (the turn stamped
+				// what the agent did with it) takes its place.
+				if (payload.entry.steered === true) {
+					const entry = payload.entry;
+					return {
+						...session,
+						aiTabs: session.aiTabs.map((tab) =>
+							tab.id !== targetTabId
+								? tab
+								: {
+										...tab,
+										logs: hasEntry(tab.logs, entry.id)
+											? tab.logs.map((log) => (log.id === entry.id ? entry : log))
+											: [...tab.logs, entry],
+									}
+						),
+					};
+				}
+
 				let tabFound = false;
 				const aiTabs = session.aiTabs.map((tab) => {
 					if (tab.id !== targetTabId) return tab;
