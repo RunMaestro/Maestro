@@ -31,6 +31,7 @@ import {
 	QWEN3_BRAIN_PROVIDER_ID,
 } from '../../shared/acappella/provider-catalog';
 import {
+	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_TURN_SETTLE_MS,
 	DEFAULT_WAKE_PHRASE,
@@ -125,6 +126,16 @@ describe('voiceSettingProblem', () => {
 		expect(voiceSettingProblem('controls.earlyCommands', 0)).not.toBeNull();
 		expect(voiceSettingDefault('controls.earlyCommands')).toBe(DEFAULT_EARLY_COMMANDS);
 		expect(DEFAULT_EARLY_COMMANDS).toBe(true);
+	});
+
+	it('takes the commands-in-every-mode switch as a boolean only, defaulting on', () => {
+		expect(voiceSettingProblem('controls.commandsInEveryMode', false)).toBeNull();
+		expect(voiceSettingProblem('controls.commandsInEveryMode', true)).toBeNull();
+		expect(voiceSettingProblem('controls.commandsInEveryMode', 'off')).not.toBeNull();
+		expect(voiceSettingDefault('controls.commandsInEveryMode')).toBe(
+			DEFAULT_COMMANDS_IN_EVERY_MODE
+		);
+		expect(DEFAULT_COMMANDS_IN_EVERY_MODE).toBe(true);
 	});
 
 	it('accepts only a provider the slot can store', () => {

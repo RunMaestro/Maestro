@@ -63,7 +63,12 @@ import { OPERATOR_NO_CONTROL } from '../../../shared/acappella/operator-intent';
 import type { PaletteCommandInfo } from '../../../shared/interfaceNavigation';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
 import type { BackgroundAnnouncementSetting } from '../../../shared/acappella/announcements';
-import type { RosterAgent, VoiceEvent, VoiceEventType } from '../../../shared/acappella/protocol';
+import type {
+	RosterAgent,
+	VoiceEvent,
+	VoiceEventType,
+	VoiceScope,
+} from '../../../shared/acappella/protocol';
 import type {
 	BrainProvider,
 	SttCallbacks,
@@ -139,7 +144,10 @@ class FakeBrain implements BrainProvider {
 
 	/** Every context the brain was routed with, so a test can read the conversation. */
 	contexts: VoiceRouteContext[] = [];
-	async route(_input: string, context: VoiceRouteContext): Promise<RouteDecision> {
+	/** Every sentence the brain was asked to route, in order. */
+	inputs: string[] = [];
+	async route(input: string, context: VoiceRouteContext): Promise<RouteDecision> {
+		this.inputs.push(input);
 		this.contexts.push(context);
 		if (this.routeGate) await this.routeGate;
 		if (this.routeError) throw this.routeError;
@@ -246,6 +254,7 @@ function makeHarness(
 			sendPhrases?: readonly string[];
 		};
 		getEarlyCommands?: () => boolean;
+		getCommandsInEveryMode?: () => boolean;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
@@ -302,6 +311,9 @@ function makeHarness(
 		// for every existing test here, which is the production rule too.
 		getUtteranceComposerConfig: overrides.getUtteranceComposerConfig,
 		getEarlyCommands: overrides.getEarlyCommands,
+		// Absent reads as the shipped default: certain commands run in Tab and
+		// Agent mode too.
+		getCommandsInEveryMode: overrides.getCommandsInEveryMode,
 		// Off unless a test asks, which is the shipped default: every utterance is
 		// a command until someone turns conversation on.
 		getConversationalMode: overrides.getConversationalMode,
@@ -677,6 +689,147 @@ describe('VoiceSessionService modes (Tab, Agent, Conductor)', () => {
 	});
 });
 
+describe('VoiceSessionService commands in every mode', () => {
+	const TAB_SCOPE = { kind: 'agent', sessionId: 'agent-backend', tabId: 'tab-1' } as const;
+
+	/** A session with an Operator whose walks land quietly, as "next tab" does. */
+	function reachHarness(overrides: Parameters<typeof makeHarness>[0] = {}) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+			ok: true,
+			spoken: 'Next tab.',
+			quiet: true,
+		}));
+		const getPaletteCommands = vi.fn(async () => []);
+		const h = makeHarness({ operate, getPaletteCommands, ...overrides });
+		return { h, operate, getPaletteCommands };
+	}
+
+	async function startIn(h: Harness, scope: VoiceScope): Promise<void> {
+		await h.service.startSession({ scope, source: 'hotkey' });
+		h.events.length = 0;
+	}
+
+	/** The prompts the agent was sent, in order. */
+	const sent = (h: Harness) =>
+		(h.executor.mock.calls as unknown as [RouteDecision][]).map(([decision]) => decision.prompt);
+
+	it('runs "next tab" in Tab mode and sends the agent nothing', async () => {
+		const { h, operate } = reachHarness();
+		await startIn(h, TAB_SCOPE);
+
+		h.service.submitUtterance('next tab');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'navigate',
+			request: { action: 'tab', direction: 'next' },
+		});
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(0);
+	});
+
+	it('sends "fix the next tab bug" to the agent unchanged', async () => {
+		const { h, operate } = reachHarness();
+		await startIn(h, TAB_SCOPE);
+
+		h.service.submitUtterance('fix the next tab bug');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(sent(h)).toEqual(['fix the next tab bug']);
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('sends a sentence with only a tentative plan unchanged and speaks nothing', async () => {
+		// Conductor mode on this mock Brain acts on the same plan: it says there is
+		// no such control. Tab mode is not the Operator's to refuse in.
+		const { h, operate } = reachHarness();
+		await startIn(h, TAB_SCOPE);
+
+		h.service.submitUtterance('collapse the foo panel');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(sent(h)).toEqual(['collapse the foo panel']);
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.types()).not.toContain('speak-start');
+	});
+
+	it('runs a certain command in Agent mode without asking the Brain', async () => {
+		const { h, operate } = reachHarness();
+		await startIn(h, { kind: 'agent', sessionId: 'agent-backend' });
+
+		h.service.submitUtterance('next tab');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(0);
+	});
+
+	it('sends "literally next tab" as "next tab" in Tab mode', async () => {
+		const { h, operate } = reachHarness();
+		await startIn(h, TAB_SCOPE);
+
+		h.service.submitUtterance('literally next tab');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(sent(h)).toEqual(['next tab']);
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('routes "literally next tab" as the words "next tab" in Conductor mode', async () => {
+		const { h, operate } = reachHarness();
+		// Even a model that reads a control in the words does not operate them.
+		h.brain.decision = { ...h.brain.decision, prompt: 'next tab', intent: 'operate' };
+		await startIn(h, { kind: 'conductor' });
+
+		h.service.submitUtterance('Literally, next tab');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(h.brain.inputs).toEqual(['next tab']);
+		expect(h.brain.contexts[0].operatorCommands).toBeUndefined();
+		expect(sent(h)).toEqual(['next tab']);
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('with the setting off, sends "next tab" in Tab mode exactly as before', async () => {
+		const { h, operate, getPaletteCommands } = reachHarness({
+			getCommandsInEveryMode: () => false,
+		});
+		await startIn(h, TAB_SCOPE);
+
+		h.service.submitUtterance('next tab');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(h.executor.mock.calls[0][0]).toEqual({
+			target: { sessionId: 'agent-backend' },
+			tabAction: 'recall',
+			tabId: 'tab-1',
+			prompt: 'next tab',
+			confidence: 1,
+		});
+		expect(operate).not.toHaveBeenCalled();
+		expect(getPaletteCommands).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, VoiceScope]>([
+		['a document', { kind: 'document', sessionId: 'agent-backend', path: '/repo/README.md' }],
+		['Quick Chat', { kind: 'quick-chat' }],
+		['Group Chat', { kind: 'group-chat', groupChatId: 'room' }],
+	])('never reaches the planner in %s', async (_name, scope) => {
+		const { h, operate, getPaletteCommands } = reachHarness();
+		await startIn(h, scope);
+
+		h.service.submitUtterance('next tab');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		// Words to the conversation: as the message, or to the Brain that routes it.
+		expect([...h.brain.inputs, ...sent(h)]).toContain('next tab');
+		expect(operate).not.toHaveBeenCalled();
+		// The palette is only ever read for the planner.
+		expect(getPaletteCommands).not.toHaveBeenCalled();
+	});
+});
+
 describe('VoiceSessionService spoken terminal runs', () => {
 	const TYPED = { agentSessionId: 'agent-backend', tabId: 'term-1', tabName: 'Terminal 1' };
 
@@ -942,8 +1095,9 @@ describe('VoiceSessionService Operator', () => {
 		expect(h.types()).not.toContain('dispatch');
 	});
 
-	it('sends the words on in an agent session, where they are a message', async () => {
-		const { h, operate } = operatorHarness();
+	it('sends the words on in an agent session with commands in every mode off', async () => {
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({ ok: true, spoken: 'Backend.' }));
+		const h = makeHarness({ operate, getCommandsInEveryMode: () => false });
 		await h.service.startSession({
 			scope: { kind: 'agent', sessionId: 'agent-backend' },
 			source: 'hotkey',
@@ -4261,8 +4415,8 @@ describe('VoiceSessionService early look', () => {
 		expect(peek).not.toHaveBeenCalled();
 	});
 
-	it('says no outside Conductor mode', async () => {
-		const { h } = earlyHarness();
+	it('says no in Agent mode with commands in every mode off', async () => {
+		const { h } = earlyHarness({ getCommandsInEveryMode: () => false });
 		await h.service.startSession({
 			scope: { kind: 'agent', sessionId: 'agent-backend' },
 			source: 'hotkey',
@@ -4271,6 +4425,29 @@ describe('VoiceSessionService early look', () => {
 
 		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
 		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('says no in a document conversation, where words are content', async () => {
+		const { h } = earlyHarness();
+		await h.service.startSession({
+			scope: { kind: 'document', sessionId: 'agent-backend', path: '/repo/README.md' },
+			source: 'hotkey',
+		});
+		const peek = reads('next tab');
+
+		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
+		expect(peek).not.toHaveBeenCalled();
+	});
+
+	it('ends a command at its pause in Tab mode, and never an escaped one', async () => {
+		const { h } = earlyHarness();
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend', tabId: 'tab-1' },
+			source: 'hotkey',
+		});
+
+		await expect(h.service.endsAtPause(reads('next tab'))).resolves.toBe(true);
+		await expect(h.service.endsAtPause(reads('literally next tab'))).resolves.toBe(false);
 	});
 
 	it('says no on a session wired without an Operator', async () => {

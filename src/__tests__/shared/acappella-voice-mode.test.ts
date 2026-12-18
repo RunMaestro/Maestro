@@ -13,10 +13,13 @@ import {
 	applyAgentScope,
 	isSameVoiceScope,
 	isScopeRouterId,
+	operatorPlanActs,
+	operatorReach,
 	scopeFollowingFocus,
 	scopeForMode,
 	scopeRouterId,
 	stepSwitchableVoiceMode,
+	stripVerbatimEscape,
 	switchableVoiceMode,
 	tabScopeDecision,
 	voiceScopeMode,
@@ -26,6 +29,7 @@ import {
 import { QUICK_CHAT_SCOPE_ROUTER_ID } from '../../shared/acappella/quick-chat-scope';
 import type { RosterAgent } from '../../shared/acappella/protocol';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
+import type { OperatorPlan } from '../../shared/acappella/operator-intent';
 
 const ROSTER: RosterAgent[] = [
 	{
@@ -478,5 +482,91 @@ describe('Group Chat voice binding', () => {
 		expect(isSameVoiceScope(scope, { ...scope, name: 'Renamed' })).toBe(true);
 		expect(isSameVoiceScope(scope, { ...scope, groupChatId: 'room-b' })).toBe(false);
 		expect(isSameVoiceScope(scope, { ...scope, readOnly: true })).toBe(false);
+	});
+});
+
+describe('operatorReach', () => {
+	const TAB = { kind: 'agent', sessionId: 'philosopher', tabId: 'p-main' } as const;
+	const AGENT = { kind: 'agent', sessionId: 'philosopher' } as const;
+
+	it('reaches all the way in Conductor mode, whatever the setting', () => {
+		expect(operatorReach({ kind: 'conductor' }, true)).toBe('full');
+		expect(operatorReach({ kind: 'conductor' }, false)).toBe('full');
+		expect(operatorReach(null, false)).toBe('full');
+	});
+
+	it('reaches certain commands in Tab and Agent mode only while the setting is on', () => {
+		expect(operatorReach(TAB, true)).toBe('certain');
+		expect(operatorReach(AGENT, true)).toBe('certain');
+		expect(operatorReach(TAB, false)).toBe('none');
+		expect(operatorReach(AGENT, false)).toBe('none');
+	});
+
+	it('never reaches a document, Quick Chat or Group Chat conversation', () => {
+		for (const on of [true, false]) {
+			expect(
+				operatorReach({ kind: 'document', sessionId: 'philosopher', path: '/p/a.md' }, on)
+			).toBe('none');
+			expect(operatorReach({ kind: 'quick-chat' }, on)).toBe('none');
+			expect(operatorReach({ kind: 'group-chat', groupChatId: 'room' }, on)).toBe('none');
+		}
+	});
+});
+
+describe('operatorPlanActs', () => {
+	const action = { kind: 'navigate', request: { action: 'tab', direction: 'next' } } as const;
+	const run: OperatorPlan = { kind: 'run', actions: [action] };
+	const confirm: OperatorPlan = { kind: 'confirm', action, question: 'Sure?' };
+	const ask: OperatorPlan = {
+		kind: 'ask',
+		question: 'Which?',
+		options: [{ label: 'Next tab', action }],
+	};
+	const tentativeAsk: OperatorPlan = { ...ask, tentative: true };
+	const refuse: OperatorPlan = { kind: 'refuse', spoken: 'No.', tentative: true };
+
+	it('acts on any certain plan at full reach, a question included', () => {
+		expect([run, confirm, ask].map((plan) => operatorPlanActs(plan, 'full'))).toEqual([
+			true,
+			true,
+			true,
+		]);
+		expect(operatorPlanActs(tentativeAsk, 'full')).toBe(false);
+		expect(operatorPlanActs(refuse, 'full')).toBe(false);
+		expect(operatorPlanActs(null, 'full')).toBe(false);
+	});
+
+	it('acts only on a certain run or confirm at certain reach', () => {
+		expect(operatorPlanActs(run, 'certain')).toBe(true);
+		expect(operatorPlanActs(confirm, 'certain')).toBe(true);
+		expect(operatorPlanActs(ask, 'certain')).toBe(false);
+		expect(operatorPlanActs(tentativeAsk, 'certain')).toBe(false);
+		expect(operatorPlanActs(refuse, 'certain')).toBe(false);
+	});
+
+	it('acts on nothing at no reach', () => {
+		expect([run, confirm, ask].some((plan) => operatorPlanActs(plan, 'none'))).toBe(false);
+	});
+});
+
+describe('stripVerbatimEscape', () => {
+	it.each([
+		['literally next tab', 'next tab'],
+		['Literally, next tab.', 'next tab.'],
+		['verbatim: open settings', 'open settings'],
+		['say exactly go to the backend agent', 'go to the backend agent'],
+		['Say  exactly - next unread', 'next unread'],
+	])('sends "%s" as "%s"', (said, rest) => {
+		expect(stripVerbatimEscape(said)).toBe(rest);
+	});
+
+	it.each([
+		'next tab',
+		'literally',
+		'literally.',
+		'literallyness is a word',
+		'I literally said next tab',
+	])('leaves "%s" alone: the escape must open the sentence and words must follow', (said) => {
+		expect(stripVerbatimEscape(said)).toBeNull();
 	});
 });

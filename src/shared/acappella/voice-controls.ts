@@ -125,6 +125,15 @@ export const DEFAULT_EARLY_LOOK_SILENCE_MS = 250;
 export const DEFAULT_EARLY_COMMANDS = true;
 
 /**
+ * Whether a certain interface command ("next tab") runs in Tab and Agent mode
+ * too (`controls.commandsInEveryMode`), instead of being sent to the agent as
+ * a message. Conductor mode always runs them; a document, Quick Chat or Group
+ * Chat conversation never does. The escape word ("literally next tab") sends a
+ * sentence as words in every mode.
+ */
+export const DEFAULT_COMMANDS_IN_EVERY_MODE = true;
+
+/**
  * How an utterance ended: `silence` on the detector's endpoint silence, `early`
  * at a pause, because the early look read it as a finished command. Recorded per
  * turn by the latency telemetry, so it is shared with the surfaces that show it.

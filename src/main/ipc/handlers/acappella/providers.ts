@@ -313,6 +313,10 @@ async function buildService(
 		// Read at every pause, so the Voice Controls toggle (or a CLI write of
 		// `controls.earlyCommands`) applies to the next thing said.
 		getEarlyCommands: () => readVoiceProviderSettings(deps.settingsStore).earlyCommands !== false,
+		// Read at every sentence, so a mode's reach follows the toggle (or a CLI
+		// write of `controls.commandsInEveryMode`) from the next thing said.
+		getCommandsInEveryMode: () =>
+			readVoiceProviderSettings(deps.settingsStore).commandsInEveryMode !== false,
 		// The same reader for both halves: the router decides not to ask because a
 		// default exists, and the executor must then land on that same agent.
 		getDefaultAgentSessionId: readDefaultAgentSessionId,

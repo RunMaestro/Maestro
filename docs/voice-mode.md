@@ -269,11 +269,11 @@ A session is in one of three modes, shown as **Tab / Agent / Conductor** under t
 
 Tab and Agent need an agent to talk to. With none open, the switch flashes _Open an agent first_. If the tab a Tab session is talking to is closed, the session says: _The tab this voice session is talking to no longer exists. Switch to Agent mode or pick another tab._
 
-| Mode          | Where your words go                                                                                                                                                                  | Who decides                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| **Tab**       | One tab, word for word. Naming another agent is just part of the message.                                                                                                            | Nobody: the Conductor is skipped entirely, which also makes it the fastest    |
-| **Agent**     | One agent. The current tab, a new tab ("open a new tab about the auth bug"), or a tab you name ("back to the migration tab"). Never another agent.                                   | The Conductor picks the tab, never the agent, and never answers for the agent |
-| **Conductor** | Any agent and any tab. "Ask the backend agent to run the tests" goes to the backend agent. It also drives Maestro itself: see [Driving Maestro by voice](#driving-maestro-by-voice). | The Conductor picks both, and asks when it is unsure                          |
+| Mode          | Where your words go                                                                                                                                                                                    | Who decides                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| **Tab**       | One tab, word for word. Naming another agent is just part of the message. A whole interface command ("next tab") moves the window instead: see [Commands in every mode](#commands-in-every-mode).      | Nobody: the Conductor is skipped entirely, which also makes it the fastest    |
+| **Agent**     | One agent. The current tab, a new tab ("open a new tab about the auth bug"), or a tab you name ("back to the migration tab"). Never another agent. A whole interface command moves the window instead. | The Conductor picks the tab, never the agent, and never answers for the agent |
+| **Conductor** | Any agent and any tab. "Ask the backend agent to run the tests" goes to the backend agent. It also drives Maestro itself: see [Driving Maestro by voice](#driving-maestro-by-voice).                   | The Conductor picks both, and asks when it is unsure                          |
 
 Switching binds to what is on screen: **Agent** means the agent you are looking at, and **Tab** means the tab in front of it. Clicking the mode that is already on does the same thing, which is how you point a session at what you are looking at when it was opened somewhere else. The header always names where the next sentence will land.
 
@@ -289,7 +289,7 @@ From the command line, `maestro-cli voice start` opens a session on the Conducto
 
 ### Driving Maestro by voice
 
-In **Conductor** mode A Cappella is also an operator for Maestro itself. Say what you want the window to do and it does it, the way a click, a shortcut, or `maestro-cli` would. Nothing is sent to any agent. It can run everything the command palette lists, open every dashboard and modal, move between agents and tabs, fold the side panels, open files, and drive a browser tab.
+In **Conductor** mode A Cappella is also an operator for Maestro itself (and in Tab and Agent mode for the commands it is sure of: see [Commands in every mode](#commands-in-every-mode)). Say what you want the window to do and it does it, the way a click, a shortcut, or `maestro-cli` would. Nothing is sent to any agent. It can run everything the command palette lists, open every dashboard and modal, move between agents and tabs, fold the side panels, open files, and drive a browser tab.
 
 You do not need the exact words. "Collapse the left panel", "hide the sidebar", and "close the agent list" are the same command. The table shows examples, not a fixed list.
 
@@ -333,7 +333,15 @@ A sentence is run as a command only when a control explains every word that carr
 
 A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `nav tab previous`, `nav agent 3`, `nav tab last`, `nav unread next`, `nav unread-filter <agents|tabs|both> <on|off|toggle>`, `nav panel <left|right> [open|close|toggle] [--tab <files|history|autorun>]`, `nav commands` (list the command palette), `nav run <command-id>`, `nav file <query>`, `nav browse <address>`, and `nav dismiss`. Tabs, terminals, and browsers open with `maestro-cli tab new`, `open-terminal`, and `open-browser`.
 
-In **Tab** and **Agent** mode these sentences are ordinary messages to the agent you are talking to.
+#### Commands in every mode
+
+In **Tab** and **Agent** mode a sentence that is a whole interface command runs too: say "next tab", "next unread", or "collapse the left panel" while you talk to one tab and the window moves, with nothing sent to the agent. Only a command Maestro is sure of runs there. A sentence it is not sure of ("fix the next tab bug", "collapse the foo panel") goes to the agent word for word, and in these modes Maestro never asks which command you meant and never says it has no control for something. A command that removes something still asks _Say yes to confirm._ first.
+
+A conversation about a document, a [Quick Chat](./quick-chat#talking-to-it) session, and a Group Chat never run commands: everything said there is for the conversation.
+
+**The escape word.** Start a sentence with "literally", "verbatim", or "say exactly" to send it as words in any mode, Conductor included. "Literally next tab" sends the words "next tab". The word is taken off the front, and the rest is never read as a command, an answer to a question, or a correction.
+
+To keep Tab and Agent mode word for word, turn off **Interface commands work in every voice mode** in **Settings -> Plugins -> A Cappella -> Voice Controls**, or run `maestro-cli settings set acappella.controls.commandsInEveryMode false`. Conductor mode always runs commands.
 
 ### Things you can say
 
@@ -459,7 +467,7 @@ The indicator has six states, told apart by shape and motion as well as colour: 
 
 Every command in the table is a `maestro-cli` verb. `maestro-cli voice volume <0.1-1>` sets the reply volume, and `maestro-cli voice send` sends what you said now, as the **Send now** button does.
 
-**Open mic** keeps the microphone open. A request is sent when you end it with a send phrase ("go maestro" by default) or when you pause for the **send wait**. The wait's default comes from **Voice Controls** (the settle window, or the long backstop when requests are held for a send phrase). The timer chip opens a slider that changes it for the conversation you are in without touching that default: drag from 1s to 2m, and drag back onto the default stop, or click **Default**, to return to it. The wait you picked is dropped when you close the HUD. While a request is held you see _Say "go maestro" to send, or it sends in_ a countdown, and a **Send now** button (`maestro-cli voice send`). A sentence that is a whole command by itself skips the wait and runs as soon as it is heard: an Operator command in Conductor mode ("next unread", "open settings", "collapse the left panel", "go to backend") and a spoken listen-mode switch ("wake word mode").
+**Open mic** keeps the microphone open. A request is sent when you end it with a send phrase ("go maestro" by default) or when you pause for the **send wait**. The wait's default comes from **Voice Controls** (the settle window, or the long backstop when requests are held for a send phrase). The timer chip opens a slider that changes it for the conversation you are in without touching that default: drag from 1s to 2m, and drag back onto the default stop, or click **Default**, to return to it. The wait you picked is dropped when you close the HUD. While a request is held you see _Say "go maestro" to send, or it sends in_ a countdown, and a **Send now** button (`maestro-cli voice send`). A sentence that is a whole command by itself skips the wait and runs as soon as it is heard: an Operator command ("next unread", "open settings", "collapse the left panel", "go to backend") in Conductor mode, or in Tab and Agent mode while [commands run in every mode](#commands-in-every-mode), and a spoken listen-mode switch ("wake word mode"). A sentence that opens with the escape word ("literally") always waits.
 
 Three settings under **Timing** in **Voice Controls** shape when a request is sent:
 
@@ -467,12 +475,13 @@ Three settings under **Timing** in **Voice Controls** shape when a request is se
 - **Finish my thought** (900 ms, 0 to 3000, 0 is off) waits that much longer after you stop talking, so a short pause mid-thought does not send half a sentence. By default a request goes about 1.6 seconds after you stop.
 - **Talk it through first** (off by default) makes the Conductor answer you instead of sending every sentence to an agent, and hand work over only once you have described something doable. Off, each sentence is a command.
 - **Run commands the moment they end** (on by default) lets a short command run at a brief pause. See [How fast a command runs](#how-fast-a-command-runs).
+- **Interface commands work in every voice mode** (on by default) runs a whole interface command in Tab and Agent mode too. See [Commands in every mode](#commands-in-every-mode).
 
 ### How fast a command runs
 
 Normally Maestro decides you have finished speaking after 0.7 seconds of silence, then reads the whole sentence. With **Run commands the moment they end** on, it takes an early look after a 0.25 second pause: if the words so far are a complete Operator command that is safe to run at once and cannot turn into a longer one, the sentence ends there and the command runs. You do not say "go" or wait out the silence.
 
-These run at the pause, in Conductor mode on this computer's microphone:
+These run at the pause on this computer's microphone, in Conductor mode, and in Tab and Agent mode while [commands run in every mode](#commands-in-every-mode):
 
 - Moving between agents and tabs: "next tab", "previous tab", "tab two", "next agent", "next unread", "unread tabs", "go to backend" (when no other agent's name starts with those words).
 - Showing and hiding panels: "collapse the left panel".
@@ -642,6 +651,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`        |
 | **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
 | **Voice Controls**  | **Run commands the moment they end**                                   | On                               |
+| **Voice Controls**  | **Interface commands work in every voice mode**                        | On                               |
 | **Voice Controls**  | **Talk it through first**                                              | Off                              |
 | **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                       |
 | **Voice Controls**  | **Send phrases**                                                       | go maestro                       |

@@ -52,6 +52,7 @@ import {
 	type VoiceBrainSource,
 } from '../../../shared/acappella/voice-routing';
 import {
+	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
 	LEGACY_DEFAULT_WAKE_PHRASE,
 	asWakeEngine,
@@ -202,6 +203,11 @@ export interface VoiceProviderSettings {
 	 * endpoint silence (the early look). On unless stored as a literal `false`.
 	 */
 	earlyCommands?: boolean;
+	/**
+	 * Whether a certain interface command runs in Tab and Agent mode too, not only
+	 * in Conductor mode. On unless stored as a literal `false`.
+	 */
+	commandsInEveryMode?: boolean;
 	/**
 	 * The agent a Conductor request lands on when no agent is clearly meant.
 	 *
@@ -904,6 +910,10 @@ export function readVoiceProviderSettings(store: {
 		sendPhrases: parseSendPhrases(controls.sendPhrases),
 		earlyCommands:
 			typeof controls.earlyCommands === 'boolean' ? controls.earlyCommands : DEFAULT_EARLY_COMMANDS,
+		commandsInEveryMode:
+			typeof controls.commandsInEveryMode === 'boolean'
+				? controls.commandsInEveryMode
+				: DEFAULT_COMMANDS_IN_EVERY_MODE,
 		defaultAgentSessionId: readDefaultVoiceAgentId(controls.defaultAgentSessionId) ?? undefined,
 		inputDeviceId: asProviderId(audio.inputDeviceId),
 		wakePhrase: asProviderId(controls.wakePhrase),

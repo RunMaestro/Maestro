@@ -65,9 +65,13 @@ import {
 	applyAgentScope,
 	isAgentModeScope,
 	isTabScope,
+	operatorPlanActs,
+	operatorReach,
 	scopeRouterId,
+	stripVerbatimEscape,
 	tabScopeDecision,
 	voiceScopeMode,
+	type OperatorReach,
 } from '../../shared/acappella/voice-mode';
 import {
 	conversationScopeDecision,
@@ -83,7 +87,10 @@ import {
 	WAKE_LISTEN_WINDOW_MS,
 	type VoiceListenMode,
 } from '../../shared/acappella/listen-mode';
-import { DEFAULT_WAKE_PHRASE } from '../../shared/acappella/voice-controls';
+import {
+	DEFAULT_COMMANDS_IN_EVERY_MODE,
+	DEFAULT_WAKE_PHRASE,
+} from '../../shared/acappella/voice-controls';
 import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
@@ -364,6 +371,13 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getEarlyCommands?: () => boolean;
 	/**
+	 * Whether a certain interface command runs in Tab and Agent mode too
+	 * (`controls.commandsInEveryMode`; see `operatorReach()`). Read at every
+	 * sentence, so switching it applies to the next thing said. Absent reads as
+	 * the shipped default, on.
+	 */
+	getCommandsInEveryMode?: () => boolean;
+	/**
 	 * Whether the Conductor may talk with the user instead of dispatching.
 	 *
 	 * A getter, read per turn, so switching it applies to the next thing said
@@ -606,6 +620,7 @@ export class VoiceSessionService {
 	private readonly getHoldWhileBusy: () => boolean;
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
 	private readonly getEarlyCommands: () => boolean;
+	private readonly getCommandsInEveryMode: () => boolean;
 	private readonly getListenMode: () => VoiceListenMode;
 	private readonly persistListenMode?: (mode: VoiceListenMode) => void;
 	private readonly getWakePhrase: () => string;
@@ -731,6 +746,8 @@ export class VoiceSessionService {
 	constructor(options: VoiceSessionServiceOptions) {
 		this.getHoldWhileBusy = options.getHoldWhileBusy ?? (() => false);
 		this.getEarlyCommands = options.getEarlyCommands ?? (() => true);
+		this.getCommandsInEveryMode =
+			options.getCommandsInEveryMode ?? (() => DEFAULT_COMMANDS_IN_EVERY_MODE);
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
 		this.persistListenMode = options.persistListenMode;
 		this.getWakePhrase = () => options.getWakePhrase?.()?.trim() || DEFAULT_WAKE_PHRASE;
@@ -1135,7 +1152,7 @@ export class VoiceSessionService {
 		await this.publishRoster();
 		// Read the command palette now, behind the open floor, so the first thing
 		// said can already be any command it lists.
-		if ((this.scope ?? { kind: 'conductor' }).kind === 'conductor' && this.operate) {
+		if (this.operatorReachIn(this.scope ?? { kind: 'conductor' }) !== 'none') {
 			void this.palette.refresh();
 		}
 
@@ -1519,14 +1536,20 @@ export class VoiceSessionService {
 		// a send phrase off the end, the way the composer would take the fragment.
 		const admitted = this.admitSpeech(heard, false);
 		const said = admitted ? this.composer.fragmentText(admitted.text) : '';
-		if (!said) return false;
+		// An escaped sentence ("literally next tab") is words, never a command.
+		if (!said || stripVerbatimEscape(said) !== null) return false;
 		const plan = instantOperatorLine(
 			said,
 			this.knownRoster,
 			this.palette,
 			this.lastOperatorActions
 		);
-		if (!plan) return false;
+		if (
+			!plan ||
+			!operatorPlanActs(plan, this.operatorReachIn(this.scope ?? { kind: 'conductor' }))
+		) {
+			return false;
+		}
 		logger.info(
 			`Early look: '${describeOperatorPlan(plan)}' ends the utterance at the pause (peek ${peekMs} ms)`,
 			LOG_CONTEXT
@@ -1545,7 +1568,7 @@ export class VoiceSessionService {
 		return (
 			this.getEarlyCommands() &&
 			this.state === 'listening' &&
-			this.operatesIn(this.scope ?? { kind: 'conductor' }) &&
+			this.operatorReachIn(this.scope ?? { kind: 'conductor' }) !== 'none' &&
 			!this.composer.composing &&
 			!this.composer.holdingOpen &&
 			this.origin.kind === 'local' &&
@@ -1554,12 +1577,14 @@ export class VoiceSessionService {
 	}
 
 	/**
-	 * Whether a sentence in this scope is read for an Operator command first:
-	 * Conductor mode, which addresses Maestro itself, on a session wired with an
-	 * Operator. Every other binding sends its words on.
+	 * How far the Operator reaches in this scope (`operatorReach()`): all the way
+	 * in Conductor mode, to certain commands in Tab and Agent mode while
+	 * `controls.commandsInEveryMode` is on, and nowhere on a session wired without
+	 * an Operator. The one gate every Operator decision in this service reads.
 	 */
-	private operatesIn(scope: VoiceScope): boolean {
-		return scope.kind === 'conductor' && this.operate !== undefined;
+	private operatorReachIn(scope: VoiceScope): OperatorReach {
+		if (this.operate === undefined) return 'none';
+		return operatorReach(scope, this.getCommandsInEveryMode());
 	}
 
 	private sttCallbacks(): SttCallbacks {
@@ -1671,9 +1696,23 @@ export class VoiceSessionService {
 			// One phrase, one request: the next one needs the phrase again.
 			if (this.getListenMode() === 'wake-word') this.setAwake(false);
 
+			// The escape word, in every scope: "literally next tab" is the words
+			// "next tab", sent on as content. Never a command, an answer to a pending
+			// question, a follow-up or a correction; the model is not offered the
+			// Operator for it either.
+			const verbatim = stripVerbatimEscape(utterance);
+			if (verbatim !== null) {
+				utterance = verbatim;
+				logger.info(
+					`Voice utterance opened with the escape word; sent on as words (${utterance.length} chars)`,
+					LOG_CONTEXT
+				);
+			}
+
 			// "Wake word mode" is said to Maestro in every scope. In an agent's tab it
 			// would otherwise become a prompt that agent cannot do anything with.
 			if (
+				verbatim === null &&
 				this.providers.stt.acceptsAudio &&
 				(await this.switchListenModeBySpeech(utterance, turn))
 			) {
@@ -1689,7 +1728,8 @@ export class VoiceSessionService {
 			if (
 				this.providers.stt.transcribesSpeech !== false &&
 				!topUp &&
-				!this.isStandaloneCommand(utterance) &&
+				// Escaped words fold like any words; the escape is already off them.
+				(verbatim !== null || !this.isStandaloneCommand(utterance)) &&
 				this.pendingSendQueue.appendIfPending(this.scope, utterance)
 			) {
 				logger.info(
@@ -1718,7 +1758,7 @@ export class VoiceSessionService {
 			// The answer to "run it?". Anything else lets the question lapse: the
 			// command stays typed, and the words go on as usual.
 			const pendingRun = this.clearPendingTerminalRun();
-			const runAnswer = pendingRun ? matchTerminalRunAnswer(utterance) : null;
+			const runAnswer = pendingRun && verbatim === null ? matchTerminalRunAnswer(utterance) : null;
 			if (pendingRun && runAnswer) {
 				this.transition('routing');
 				if (runAnswer === 'run') {
@@ -1740,9 +1780,9 @@ export class VoiceSessionService {
 			// The answer to a question the Operator asked ("say yes to confirm",
 			// "Settings, or Agent Settings?"). Anything that is not an answer lets
 			// the question lapse and is heard as the new sentence it is.
-			let skipOperator = false;
+			let skipOperator = verbatim !== null;
 			const operatorQuestion = this.clearPendingOperatorQuestion();
-			if (operatorQuestion) {
+			if (operatorQuestion && verbatim === null) {
 				const answer = matchTerminalRunAnswer(utterance);
 				const saidYes = answer === 'run';
 				const chosen = operatorQuestion.confirm
@@ -1780,7 +1820,7 @@ export class VoiceSessionService {
 			// "Tell me more" is not a request, so it never reaches the router or the
 			// agent: it is served from the real output of the last turn, which makes
 			// it instant and makes it about the answer the user actually heard.
-			if (await this.serveFollowUp(utterance, turn)) return;
+			if (verbatim === null && (await this.serveFollowUp(utterance, turn))) return;
 			if (!this.isCurrentTurn(turn)) return;
 
 			this.transition('routing');
@@ -1802,7 +1842,12 @@ export class VoiceSessionService {
 			// lands in has no idea what it refers to. Not when the scope decides:
 			// nothing was routed there, so there is no "other one", and the words
 			// are for the conversation.
-			if (!scopeRouter && this.lastDispatch && isCorrectionUtterance(utterance)) {
+			if (
+				!scopeRouter &&
+				verbatim === null &&
+				this.lastDispatch &&
+				isCorrectionUtterance(utterance)
+			) {
 				await this.runCorrection(roster, turn);
 				return;
 			}
@@ -1810,22 +1855,30 @@ export class VoiceSessionService {
 			// What the sentence asks of the interface itself ("next unread", "collapse
 			// the left panel", "show running agents", anything the command palette
 			// lists) is read before any Brain runs: moving the screen must not wait
-			// on a model. Conductor mode only, because it is the one that addresses
-			// Maestro itself; every other binding sends its words on. A session wired
-			// without an Operator leaves them to the Brain.
+			// on a model. How far that reaches is the scope's (`operatorReach()`):
+			// everything in Conductor mode, which addresses Maestro itself; only a
+			// certain command in Tab and Agent mode, where anything less is the
+			// message it always was; nothing in a document, Quick Chat or Group Chat
+			// conversation. A session wired without an Operator leaves them to the
+			// Brain.
 			//
 			// A TENTATIVE plan is a partial fit. A model reads the sentence better
-			// than a partial fit does, so it gets the first say; the plan is what
-			// happens when there is no model, or the model has no better answer.
-			// Without that, the keyword router sends "open the right thing" to an
-			// agent as a prompt.
+			// than a partial fit does, so in Conductor mode it gets the first say;
+			// the plan is what happens when there is no model, or the model has no
+			// better answer. Without that, the keyword router sends "open the right
+			// thing" to an agent as a prompt.
 			let tentativePlan: OperatorPlan | null = null;
-			const operates = this.operatesIn(scope) && !skipOperator;
-			if (operates) {
+			const scopeReach = this.operatorReachIn(scope);
+			const reach: OperatorReach = skipOperator ? 'none' : scopeReach;
+			if (reach !== 'none') {
 				await this.palette.ready();
 				if (!this.isCurrentTurn(turn)) return;
 				const plan = topUp?.owed ?? this.planOperator(utterance, roster);
-				if (plan && (!plan.tentative || this.providers.brain.tier === 'mock')) {
+				if (
+					plan &&
+					(operatorPlanActs(plan, reach) ||
+						(reach === 'full' && this.providers.brain.tier === 'mock'))
+				) {
 					logger.info(
 						`Voice Operator plan '${describeOperatorPlan(plan)}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
 						LOG_CONTEXT
@@ -1839,12 +1892,12 @@ export class VoiceSessionService {
 					else if (ran && endedEarly && this.isCurrentTurn(turn)) this.armCountTopUp(plan);
 					return;
 				}
-				tentativePlan = plan;
+				if (reach === 'full') tentativePlan = plan;
 			}
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
-			if (operates) {
+			if (reach === 'full') {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {
 					roster,
@@ -1878,6 +1931,12 @@ export class VoiceSessionService {
 				}
 			}
 
+			// An escaped sentence is words even when the model reads a control in
+			// them: it is sent, never operated.
+			if (verbatim !== null && decision.intent === 'operate') {
+				decision = { ...decision, intent: 'send' };
+			}
+
 			const targetId = routeTargetSessionId(decision.target);
 			if (targetId && !roster.some((agent) => agent.sessionId === targetId)) {
 				this.fail('no-agent-matched', `No agent with id '${targetId}' is running`);
@@ -1907,10 +1966,7 @@ export class VoiceSessionService {
 				// The model names a control; the planner resolves the name. Its own
 				// certain reading wins, then the partial fit the sentence had before
 				// the model was asked, and only then the question.
-				const named =
-					scope.kind === 'conductor' && this.operate
-						? this.planOperator(decision.prompt, roster)
-						: null;
+				const named = scopeReach === 'full' ? this.planOperator(decision.prompt, roster) : null;
 				const plan = named && !named.tentative ? named : (tentativePlan ?? named);
 				if (plan) {
 					await this.runOperatorPlan(
@@ -2131,7 +2187,8 @@ export class VoiceSessionService {
 	 * Whether a sentence is a command Maestro carries out by itself, with no
 	 * Brain and no agent: a spoken listen-mode switch (any mode, on a recogniser
 	 * that hears a room, exactly as {@link switchListenModeBySpeech} applies it),
-	 * or an Operator command in Conductor mode.
+	 * or an Operator command the scope's reach acts on (`operatorReach()`). Never
+	 * a sentence opened with the escape word.
 	 *
 	 * Matched against the roster as last published, because the composer asks
 	 * before any turn has read a fresh one. That only decides how soon the turn
@@ -2139,6 +2196,10 @@ export class VoiceSessionService {
 	 * a stale name costs the settle window, never a wrong action.
 	 */
 	private isStandaloneCommand(text: string): boolean {
+		// "Literally next tab" is words in every scope, never an answer or a
+		// command: the turn sends them on, so nothing may skip the vocabulary pass
+		// or the pending-send fold for them.
+		if (stripVerbatimEscape(text) !== null) return false;
 		if (this.pendingTerminalRun && matchTerminalRunAnswer(text) !== null) return true;
 		if (
 			this.providers.stt.acceptsAudio &&
@@ -2153,16 +2214,17 @@ export class VoiceSessionService {
 				return true;
 			}
 		}
-		if (!this.operatesIn(this.scope ?? { kind: 'conductor' })) return false;
+		const reach = this.operatorReachIn(this.scope ?? { kind: 'conductor' });
+		if (reach === 'none') return false;
 		// The count a walk cut short at its pause is waiting for. Read the way the
 		// turn will read it, so "twice" settles at once exactly when it will run.
 		if (this.countTopUp && planCountTopUp(text, this.countTopUp.walk)) return true;
-		// Only a certain plan ends the wait: a partial fit may be the first half
-		// of a request the user is still saying. The same planner and the same
-		// last plan the turn will read, so "again" settles at once exactly when
-		// the turn will run it.
-		const plan = this.planOperator(text, this.knownRoster);
-		return plan !== null && !plan.tentative;
+		// Only a plan the turn will act on ends the wait: a partial fit may be the
+		// first half of a request the user is still saying, and outside Conductor
+		// mode a question is a message. The same planner and the same last plan
+		// the turn will read, so "again" settles at once exactly when the turn
+		// will run it.
+		return operatorPlanActs(this.planOperator(text, this.knownRoster), reach);
 	}
 
 	/** What a sentence asks of the interface, against the roster and the palette as last read. */

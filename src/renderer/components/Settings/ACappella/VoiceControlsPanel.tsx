@@ -628,6 +628,30 @@ export function VoiceControlsPanel({ theme, enabled }: VoiceControlsPanelProps) 
 
 					<div
 						className="flex items-start justify-between gap-3"
+						data-setting-id="encore-a-cappella-commands-in-every-mode"
+					>
+						<div className="min-w-0">
+							<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
+								Interface commands work in every voice mode
+							</div>
+							<p className="text-xs opacity-70 mt-0.5">
+								In Tab and Agent mode a whole command such as &ldquo;next tab&rdquo; moves the
+								window instead of going to the agent. Start a sentence with &ldquo;literally&rdquo;
+								(or &ldquo;verbatim&rdquo;, or &ldquo;say exactly&rdquo;) to send it as words; off,
+								only Conductor mode runs commands.
+							</p>
+						</div>
+						<ToggleSwitch
+							theme={theme}
+							checked={controls.commandsInEveryMode}
+							disabled={!enabled}
+							ariaLabel="Interface commands work in every voice mode"
+							onChange={(checked) => void controls.update({ commandsInEveryMode: checked })}
+						/>
+					</div>
+
+					<div
+						className="flex items-start justify-between gap-3"
 						data-setting-id="encore-a-cappella-conversational-mode"
 					>
 						<div className="min-w-0">

@@ -567,6 +567,16 @@ describe('provider registry', () => {
 		expect(read(undefined)).toBe(true);
 	});
 
+	it('reads the commands-in-every-mode switch off only when stored as false', () => {
+		const read = (commandsInEveryMode: unknown) =>
+			readVoiceProviderSettings({ get: () => ({ controls: { commandsInEveryMode } }) })
+				.commandsInEveryMode;
+		expect(read(false)).toBe(false);
+		expect(read(true)).toBe(true);
+		expect(read('off')).toBe(true);
+		expect(read(undefined)).toBe(true);
+	});
+
 	it('reads provider ids out of settings and ignores malformed values', () => {
 		const store = {
 			get: () => ({
@@ -604,6 +614,8 @@ describe('provider registry', () => {
 			// On unless stored as a literal false: it only changes how soon a
 			// command runs, never what a sentence means.
 			earlyCommands: true,
+			// On unless stored as a literal false, like the early look.
+			commandsInEveryMode: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,
@@ -636,6 +648,8 @@ describe('provider registry', () => {
 			// On unless stored as a literal false: it only changes how soon a
 			// command runs, never what a sentence means.
 			earlyCommands: true,
+			// On unless stored as a literal false, like the early look.
+			commandsInEveryMode: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,

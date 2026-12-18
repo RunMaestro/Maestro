@@ -25,6 +25,7 @@
  */
 
 import { voiceScopeAgentId } from './document-scope';
+import type { OperatorPlan } from './operator-intent';
 import type { AgentVoiceScope, RosterAgent, VoiceScope } from './protocol';
 import { isQuickChatScope, QUICK_CHAT_SCOPE_ROUTER_ID } from './quick-chat-scope';
 import type { RouteDecision } from './route-decision';
@@ -107,6 +108,71 @@ export function isTabScope(
 /** Narrow a scope to Agent mode (bound to an agent, no tab pinned). */
 export function isAgentModeScope(scope: VoiceScope | null | undefined): scope is AgentVoiceScope {
 	return voiceScopeMode(scope) === 'agent';
+}
+
+/**
+ * How far the Operator (the interface commands: "next tab", "open settings")
+ * reaches in a scope.
+ *
+ *   - `full`: Conductor mode, which addresses Maestro itself. Every plan is
+ *     acted on: a tentative plan is weighed against the model, a question is
+ *     asked, a refusal is spoken, and the model's `operate` intent is resolved.
+ *   - `certain`: Tab and Agent mode with `controls.commandsInEveryMode` on. Only
+ *     a certain command runs ({@link operatorPlanActs}); anything less is the
+ *     message it was always going to be, and the Operator never speaks there.
+ *   - `none`: everything else. A document, Quick Chat or Group Chat conversation
+ *     is content, and Tab and Agent mode are too with the setting off.
+ *
+ * One function, so every place that asks "is this sentence a command here?"
+ * (the turn, the early look, the composer, the vocabulary pass, the pending-send
+ * fold) gives the same answer.
+ */
+export type OperatorReach = 'full' | 'certain' | 'none';
+
+export function operatorReach(
+	scope: VoiceScope | null | undefined,
+	commandsInEveryMode: boolean
+): OperatorReach {
+	switch (voiceScopeMode(scope)) {
+		case 'conductor':
+			return 'full';
+		case 'tab':
+		case 'agent':
+			return commandsInEveryMode ? 'certain' : 'none';
+		default:
+			return 'none';
+	}
+}
+
+/**
+ * Whether a plan is acted on as a whole command at this reach, with no model
+ * asked. `full` takes any plan that is not tentative (a question included);
+ * `certain` takes only a non-tentative `run` or `confirm`; `none` takes nothing.
+ */
+export function operatorPlanActs(plan: OperatorPlan | null, reach: OperatorReach): boolean {
+	if (!plan || plan.tentative || reach === 'none') return false;
+	return reach === 'full' || plan.kind === 'run' || plan.kind === 'confirm';
+}
+
+/**
+ * The words that open a sentence meant as words, never as a command, in every
+ * scope: "literally next tab" sends "next tab".
+ */
+export const VERBATIM_ESCAPE_PHRASES = ['literally', 'verbatim', 'say exactly'] as const;
+
+const VERBATIM_ESCAPE = /^\s*(?:literally|verbatim|say\s+exactly)(?![\p{L}\p{N}'])[\s,.:;!?-]*/iu;
+
+/**
+ * The sentence after an opening escape word ({@link VERBATIM_ESCAPE_PHRASES}),
+ * as said, or null when it does not open with one or nothing follows it. The
+ * one matcher every gate reads: the turn sends the rest as content, and the
+ * composer never takes an escaped sentence for a finished command.
+ */
+export function stripVerbatimEscape(text: string): string | null {
+	const match = VERBATIM_ESCAPE.exec(text);
+	if (!match) return null;
+	const rest = text.slice(match[0].length).trim();
+	return rest || null;
 }
 
 /**

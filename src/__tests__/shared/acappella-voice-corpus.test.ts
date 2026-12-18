@@ -6,7 +6,8 @@
  * command, because a request read as a command is thrown away: the person asked
  * an agent for something and the window moved instead. A request that opens
  * with an instant command may be ended early after that command, and at no
- * other word.
+ * other word. A line opened with the escape word ("literally") is words, and
+ * no other line opens with it.
  *
  * The lines and the fixture roster and palette live in
  * `fixtures/acappella/voice-lines.ts`.
@@ -18,6 +19,7 @@ import {
 	operatorPlanKey,
 	planOperatorIntent,
 } from '../../shared/acappella/operator-intent';
+import { operatorPlanActs, stripVerbatimEscape } from '../../shared/acappella/voice-mode';
 import {
 	COMMAND_LINES,
 	COMMANDS,
@@ -26,6 +28,7 @@ import {
 	PENDING_COMMAND_LINES,
 	REQUEST_LINES,
 	ROSTER,
+	VERBATIM_LINES,
 } from '../fixtures/acappella/voice-lines';
 
 const context = { roster: ROSTER, commands: COMMANDS };
@@ -40,7 +43,8 @@ describe('the voice phrase corpus', () => {
 		const commands = COMMAND_LINES.map((entry) => entry.line);
 		const pending = PENDING_COMMAND_LINES.map((entry) => entry.line);
 		const misread = MISREAD_REQUEST_LINES.map((entry) => entry.line);
-		const all = [...commands, ...REQUEST_LINES, ...pending, ...misread];
+		const verbatim = VERBATIM_LINES.map((entry) => entry.line);
+		const all = [...commands, ...REQUEST_LINES, ...pending, ...misread, ...verbatim];
 		expect(all.filter((line, index) => all.indexOf(line) !== index)).toEqual([]);
 	});
 
@@ -56,9 +60,21 @@ describe('the voice phrase corpus', () => {
 
 	it.each(REQUEST_LINES)('never runs "%s" as a command', (line) => {
 		const plan = planOperatorIntent(line, context);
-		const certain =
-			plan !== null && !plan.tentative && (plan.kind === 'run' || plan.kind === 'confirm');
+		const certain = operatorPlanActs(plan, 'certain');
 		expect(certain, `"${line}" planned as ${plan ? operatorPlanKey(plan) : 'nothing'}`).toBe(false);
+	});
+
+	it.each(VERBATIM_LINES)('sends "$line" as the words "$rest"', ({ line, rest }) => {
+		expect(stripVerbatimEscape(line)).toBe(rest);
+		// The rest alone is a command, so only the escape keeps the line words.
+		expect(operatorPlanActs(planOperatorIntent(rest, context), 'certain'), `"${rest}"`).toBe(true);
+	});
+
+	it('takes no command or request line for an escaped one', () => {
+		const escaped = [...COMMAND_LINES.map((entry) => entry.line), ...REQUEST_LINES].filter(
+			(line) => stripVerbatimEscape(line) !== null
+		);
+		expect(escaped).toEqual([]);
 	});
 
 	// A pause right after the opening command runs that command: the accepted

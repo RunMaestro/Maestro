@@ -435,6 +435,29 @@ describe('VoiceControlsPanel send phrases', () => {
 		});
 	});
 
+	it('reads "Interface commands work in every voice mode" as on until stored off, and stores the switch', async () => {
+		const toggle = () =>
+			screen.getByRole('switch', { name: 'Interface commands work in every voice mode' });
+		const { unmount } = render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+		// The help names the escape word, the one thing a person needs to know.
+		expect(screen.getByText(/literally/)).toBeTruthy();
+		unmount();
+
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			controls: { commandsInEveryMode: false },
+		});
+		render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('false'));
+
+		fireEvent.click(toggle());
+		await waitFor(() => {
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+				controls: { commandsInEveryMode: true },
+			});
+		});
+	});
+
 	it('stores an edit as that one field, not as the whole form', async () => {
 		vi.mocked(window.maestro.settings.get).mockResolvedValue({
 			providers: { stt: 'parakeet-local' },

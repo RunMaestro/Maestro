@@ -527,6 +527,28 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-commands-in-every-mode',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Interface commands work in every voice mode',
+		description:
+			'In Tab and Agent mode a whole command such as "next tab" moves the window instead of going to the agent; start a sentence with "literally" to send it as words',
+		keywords: [
+			'interface commands work in every voice mode',
+			'commands in every mode',
+			'tab mode commands',
+			'agent mode commands',
+			'next tab',
+			'literally',
+			'verbatim',
+			'say exactly',
+			'escape word',
+			'a cappella',
+			'voice',
+			'operator',
+		],
+	},
+	{
 		id: 'encore-a-cappella-conversational-mode',
 		tab: 'encore',
 		tabLabel: 'Plugins',

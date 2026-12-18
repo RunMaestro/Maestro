@@ -31,6 +31,7 @@ import { SWITCHABLE_VOICE_MODES } from './voice-mode';
 import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
+	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_CONVERSATIONAL_MODE,
 	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_HOLD_THRESHOLD_MS,
@@ -299,6 +300,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: DEFAULT_EARLY_COMMANDS,
 		description:
 			'Whether a short command ("next tab") runs at a brief pause instead of waiting out the full silence.',
+	},
+	'controls.commandsInEveryMode': {
+		kind: 'boolean',
+		default: DEFAULT_COMMANDS_IN_EVERY_MODE,
+		description:
+			'Whether a certain interface command ("next tab") runs in Tab and Agent mode too. Start a sentence with "literally" to send it as words.',
 	},
 	'providers.vocabulary': {
 		kind: 'string-list',

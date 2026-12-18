@@ -586,3 +586,21 @@ export const MISREAD_REQUEST_LINES: MisreadRequestLine[] = [
 	{ line: 'Is it unread?', today: 'command:toggleUnreadFilters' },
 	{ line: 'Right on.', today: 'command:toggleRight' },
 ];
+
+/**
+ * Asserted: a command opened with the escape word (`stripVerbatimEscape()`),
+ * and the words it sends in every scope. Each `rest` is a certain command on its
+ * own, so the escape is the only thing keeping the line words.
+ */
+export interface VerbatimLine {
+	line: string;
+	rest: string;
+}
+
+export const VERBATIM_LINES: VerbatimLine[] = [
+	{ line: 'Literally next tab.', rest: 'next tab.' },
+	{ line: 'Literally, next unread.', rest: 'next unread.' },
+	{ line: 'Literally open the right panel.', rest: 'open the right panel.' },
+	{ line: 'Verbatim: close the left panel.', rest: 'close the left panel.' },
+	{ line: 'Say exactly go to the next agent.', rest: 'go to the next agent.' },
+];

@@ -37,6 +37,7 @@ import {
 } from '../../../cli/services/storage';
 import { SETTINGS_METADATA } from '../../../shared/settingsMetadata';
 import {
+	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_TURN_SETTLE_MS,
 	DEFAULT_WAKE_PHRASE,
@@ -164,6 +165,24 @@ describe('settings commands on the A Cappella blob', () => {
 		await expect(settingsSet('acappella.controls.earlyCommands', 'sometimes', {})).rejects.toThrow(
 			'exit:1'
 		);
+		expect(writeSettingValue).not.toHaveBeenCalled();
+	});
+
+	it('reads and writes the commands-in-every-mode switch through the schema', async () => {
+		settingsGet('acappella.controls.commandsInEveryMode', { json: true });
+		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			key: 'acappella.controls.commandsInEveryMode',
+			value: DEFAULT_COMMANDS_IN_EVERY_MODE,
+			isDefault: true,
+		});
+
+		await settingsSet('acappella.controls.commandsInEveryMode', 'false', {});
+		expect(writeSettingValue).toHaveBeenCalledWith('acappella.controls.commandsInEveryMode', false);
+
+		vi.mocked(writeSettingValue).mockClear();
+		await expect(
+			settingsSet('acappella.controls.commandsInEveryMode', 'sometimes', {})
+		).rejects.toThrow('exit:1');
 		expect(writeSettingValue).not.toHaveBeenCalled();
 	});
 
