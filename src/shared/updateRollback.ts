@@ -17,6 +17,37 @@
 
 import { compareVersions } from './pathUtils';
 
+/** What a downloaded release is: a forward update, or a rollback to an earlier version. */
+export type UpdateDownloadKind = 'update' | 'rollback';
+
+/**
+ * Derive whether a downloaded release is a forward update or a rollback by
+ * comparing its version against the running app version. When no downloaded
+ * version is known, returns `'rollback'` (conservative: never save-and-stop
+ * Auto Runs without proof the target is a forward update).
+ */
+export function resolveUpdateDownloadKind(
+	downloadedVersion: string | undefined,
+	currentVersion: string
+): UpdateDownloadKind {
+	if (!downloadedVersion) return 'rollback';
+	return compareVersions(downloadedVersion, currentVersion) < 0 ? 'rollback' : 'update';
+}
+
+/**
+ * Whether an automatic update restart will save and resume Auto Runs: only when
+ * the request itself allows resume (`requestedKind !== 'rollback'`) AND the
+ * currently downloaded package is a forward update.
+ */
+export function willUpdateRestartResumeAutoRuns(
+	requestedKind: UpdateDownloadKind | null | undefined,
+	downloadedVersion: string | undefined,
+	currentVersion: string
+): boolean {
+	if (requestedKind === 'rollback') return false;
+	return resolveUpdateDownloadKind(downloadedVersion, currentVersion) === 'update';
+}
+
 /** How many earlier releases the rollback list offers, newest first. */
 export const ROLLBACK_LIST_LIMIT = 15;
 

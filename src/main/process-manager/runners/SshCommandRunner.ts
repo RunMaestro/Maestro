@@ -25,18 +25,37 @@ export class SshCommandRunner {
 	 * drops the channel, which terminates the remote command. Entries are
 	 * removed on exit. Mirrors LocalCommandRunner's registry.
 	 */
-	private running = new Map<string, () => void>();
+	/**
+	 * In-flight SSH commands keyed by a unique per-run token so overlapping runs
+	 * on the same sessionId never overwrite or erase each other, and registered
+	 * BEFORE `await resolveSshPath()` so main-side restart checks see them
+	 * immediately.
+	 */
+	private nextRunId = 0;
+	private running = new Map<number, { sessionId: string; cancel: () => void }>();
 
 	constructor(private emitter: EventEmitter) {}
 
+	/** Whether any SSH `runCommand()` process is currently running. */
+	hasActiveCommands(): boolean {
+		return this.running.size > 0;
+	}
+
 	/**
-	 * Terminate an in-flight command started by `run()`.
+	 * Terminate in-flight SSH command(s) started by `run()` for `sessionId`.
 	 * Returns false when nothing is running under that sessionId.
 	 */
 	cancel(sessionId: string): boolean {
-		const kill = this.running.get(sessionId);
-		if (!kill) return false;
-		kill();
+		const matches: Array<() => void> = [];
+		for (const entry of this.running.values()) {
+			if (entry.sessionId === sessionId) {
+				matches.push(entry.cancel);
+			}
+		}
+		if (matches.length === 0) return false;
+		for (const kill of matches) {
+			kill();
+		}
 		return true;
 	}
 
@@ -118,98 +137,144 @@ export class SshCommandRunner {
 			fullSshCommand: `ssh ${sshArgs.join(' ')}`,
 		});
 
-		// Resolve SSH path before entering the Promise
-		const sshPath = await resolveSshPath();
-		const expandedEnv = getExpandedEnv();
-
-		return new Promise((resolve) => {
-			const childProcess = spawn(sshPath, sshArgs, {
-				env: {
-					...expandedEnv,
-					HOME: process.env.HOME,
-					SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
-				},
-			});
-
+		// Register the run BEFORE awaiting resolveSshPath() so main-side restart
+		// checks see it immediately even while SSH path resolution is in flight.
+		// Wrap the whole setup + spawn lifecycle so cancelling during lookup settles
+		// immediately with SIGKILL_EXIT_CODE and any throw cleans up the token.
+		const runToken = ++this.nextRunId;
+		return new Promise((resolve, reject) => {
 			let settled = false;
 
 			/** Report the run as finished exactly once. */
 			const settle = (exitCode: number) => {
 				if (settled) return;
 				settled = true;
-				this.running.delete(sessionId);
+				this.running.delete(runToken);
 				this.emitter.emit('command-exit', sessionId, exitCode);
 				resolve({ exitCode });
 			};
 
-			// Killing the local ssh client drops the channel, which is what ends the
-			// remote command - we have no other handle on it. SIGKILL immediately,
-			// same contract as the local runner: Stop means stopped, now.
-			this.running.set(sessionId, () => {
-				if (childProcess.pid) {
-					killProcessTreeNow(childProcess.pid, { sessionId });
-				}
+			const failSetup = (error: unknown) => {
+				if (settled) return;
+				settled = true;
+				this.running.delete(runToken);
+				reject(error);
+			};
+
+			this.running.set(runToken, {
+				sessionId,
+				cancel: () => {
+					settle(SIGKILL_EXIT_CODE);
+				},
+			});
+
+			void (async () => {
+				let sshPath: string;
+				let childProcess: ReturnType<typeof spawn>;
 				try {
-					childProcess.kill('SIGKILL');
-				} catch {
-					// Already gone.
-				}
-				settle(SIGKILL_EXIT_CODE);
-			});
-
-			// Handle stdout
-			childProcess.stdout?.on('data', (data: Buffer) => {
-				const output = data.toString();
-				if (output.trim()) {
-					logger.debug('[ProcessManager] runCommandViaSsh stdout', 'ProcessManager', {
-						sessionId,
-						length: output.length,
+					sshPath = await resolveSshPath();
+					if (settled) return;
+					const expandedEnv = getExpandedEnv();
+					childProcess = spawn(sshPath, sshArgs, {
+						env: {
+							...expandedEnv,
+							HOME: process.env.HOME,
+							SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+						},
 					});
-					this.emitter.emit('data', sessionId, output);
+				} catch (error) {
+					failSetup(error);
+					return;
 				}
-			});
 
-			// Handle stderr
-			childProcess.stderr?.on('data', (data: Buffer) => {
-				const output = data.toString();
-				logger.debug('[ProcessManager] runCommandViaSsh stderr', 'ProcessManager', {
+				if (settled) {
+					if (childProcess.pid) {
+						killProcessTreeNow(childProcess.pid, { sessionId });
+					}
+					try {
+						childProcess.kill('SIGKILL');
+					} catch {
+						// Already gone.
+					}
+					return;
+				}
+
+				// Killing the local ssh client drops the channel, which is what ends the
+				// remote command - we have no other handle on it. SIGKILL immediately,
+				// same contract as the local runner: Stop means stopped, now.
+				this.running.set(runToken, {
 					sessionId,
-					output: output.substring(0, 200),
+					cancel: () => {
+						if (childProcess.pid) {
+							killProcessTreeNow(childProcess.pid, { sessionId });
+						}
+						try {
+							childProcess.kill('SIGKILL');
+						} catch {
+							// Already gone.
+						}
+						settle(SIGKILL_EXIT_CODE);
+					},
 				});
 
-				// Check for SSH-specific errors
-				const sshError = matchSshErrorPattern(output);
-				if (sshError) {
-					logger.warn('[ProcessManager] SSH error detected in terminal command', 'ProcessManager', {
+				// Handle stdout
+				childProcess.stdout?.on('data', (data: Buffer) => {
+					const output = data.toString();
+					if (output.trim()) {
+						logger.debug('[ProcessManager] runCommandViaSsh stdout', 'ProcessManager', {
+							sessionId,
+							length: output.length,
+						});
+						this.emitter.emit('data', sessionId, output);
+					}
+				});
+
+				// Handle stderr
+				childProcess.stderr?.on('data', (data: Buffer) => {
+					const output = data.toString();
+					logger.debug('[ProcessManager] runCommandViaSsh stderr', 'ProcessManager', {
 						sessionId,
-						errorType: sshError.type,
-						message: sshError.message,
+						output: output.substring(0, 200),
 					});
-				}
 
-				this.emitter.emit('stderr', sessionId, output);
-			});
+					// Check for SSH-specific errors
+					const sshError = matchSshErrorPattern(output);
+					if (sshError) {
+						logger.warn(
+							'[ProcessManager] SSH error detected in terminal command',
+							'ProcessManager',
+							{
+								sessionId,
+								errorType: sshError.type,
+								message: sshError.message,
+							}
+						);
+					}
 
-			// Handle process exit
-			childProcess.on('exit', (code) => {
-				logger.debug('[ProcessManager] runCommandViaSsh exit', 'ProcessManager', {
-					sessionId,
-					exitCode: code,
+					this.emitter.emit('stderr', sessionId, output);
 				});
-				// null means the user stopped it; that says nothing about the host.
-				noteSshExit(sshConfig, code);
-				settle(code || 0);
-			});
 
-			// Handle errors
-			childProcess.on('error', (error) => {
-				logger.error('[ProcessManager] runCommandViaSsh error', 'ProcessManager', {
-					sessionId,
-					error: error.message,
+				// Handle process exit
+				childProcess.on('exit', (code) => {
+					logger.debug('[ProcessManager] runCommandViaSsh exit', 'ProcessManager', {
+						sessionId,
+						exitCode: code,
+					});
+					// null means the user stopped it; that says nothing about the host.
+					noteSshExit(sshConfig, code);
+					settle(code || 0);
 				});
-				this.emitter.emit('stderr', sessionId, `SSH Error: ${error.message}`);
-				settle(1);
-			});
+
+				// Handle errors
+				childProcess.on('error', (error) => {
+					logger.error('[ProcessManager] runCommandViaSsh error', 'ProcessManager', {
+						sessionId,
+						error: error.message,
+					});
+					this.emitter.emit('stderr', sessionId, `SSH Error: ${error.message}`);
+					settle(1);
+				});
+			})();
 		});
 	}
 }

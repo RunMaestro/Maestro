@@ -217,9 +217,32 @@ export function compareVersions(a: string, b: string): number {
 	if (preA && !preB) return -1; // 0.15.0-rc.1 < 0.15.0
 	if (!preA && !preB) return 0; // both stable, equal
 
-	// Both have pre-release suffixes - compare lexically
-	if (preA! < preB!) return -1;
-	if (preA! > preB!) return 1;
+	// Both have pre-release suffixes - apply semver 2.0.0 §11.4 precedence:
+	// compare dot-separated identifiers left-to-right; numeric identifiers compare
+	// numerically and sort below alphanumeric ones; a shorter list sorts lower.
+	const idsA = preA!.split('.');
+	const idsB = preB!.split('.');
+	const minLen = Math.min(idsA.length, idsB.length);
+	const numericRe = /^\d+$/;
+	for (let i = 0; i < minLen; i++) {
+		const idA = idsA[i];
+		const idB = idsB[i];
+		if (idA === idB) continue;
+		const aIsNum = numericRe.test(idA);
+		const bIsNum = numericRe.test(idB);
+		if (aIsNum && bIsNum) {
+			const na = Number(idA);
+			const nb = Number(idB);
+			if (na !== nb) return na < nb ? -1 : 1;
+		} else if (aIsNum !== bIsNum) {
+			return aIsNum ? -1 : 1;
+		} else {
+			return idA < idB ? -1 : 1;
+		}
+	}
+	if (idsA.length !== idsB.length) {
+		return idsA.length < idsB.length ? -1 : 1;
+	}
 	return 0;
 }
 

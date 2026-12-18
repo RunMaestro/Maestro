@@ -20,14 +20,30 @@ import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPers
  */
 export const QUIT_SAVE_MAX_MS = 30_000;
 
+export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
+
 /**
- * Save what the debounce still holds, then confirm the quit. The user already chose to quit, so a
- * failed or stuck save is reported and the quit still goes ahead.
+ * Flush debounced output and sessions before telling main to exit or relaunch.
+ * Returns whether the save succeeded so a deferred restart can abort on
+ * failure; `saveSessionsAndConfirmQuit` ignores the result so an explicit user
+ * quit stays fail-open.
+ *
+ * `armQuitDeadline: false` saves without telling main a quit is pending. An
+ * update install uses it: main quits through its own install path, so there is
+ * no confirmation timer to extend, and arming one would leave a forced quit
+ * pending if the install is then refused.
  */
-export async function saveSessionsAndConfirmQuit(): Promise<void> {
+export async function flushSessionsBeforeQuit(options?: {
+	restartPrep?: boolean;
+	armQuitDeadline?: boolean;
+}): Promise<FlushSessionsResult> {
 	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
 	// finish, while a renderer crash during the save still lets main complete the quit.
-	window.maestro.app.quitSavePending?.();
+	if (options?.armQuitDeadline !== false) {
+		window.maestro.app.quitSavePending?.(
+			options?.restartPrep === undefined ? undefined : { restartPrep: options.restartPrep }
+		);
+	}
 	let giveUp: ReturnType<typeof setTimeout> | undefined;
 	try {
 		// Output still in the batch is not in the store yet, so it has to land before the save.
@@ -44,13 +60,23 @@ export async function saveSessionsAndConfirmQuit(): Promise<void> {
 		if (!saved) {
 			throw new Error('Session save failed before quit');
 		}
+		return { ok: true };
 	} catch (error) {
 		logger.error('[Quit] Could not save sessions before quitting', undefined, {
 			error: String(error),
 		});
-		captureException(error, { extra: { context: 'saveSessionsAndConfirmQuit' } });
+		captureException(error, { extra: { context: 'flushSessionsBeforeQuit' } });
+		return { ok: false, error };
 	} finally {
 		clearTimeout(giveUp);
 	}
+}
+
+/**
+ * Save what the debounce still holds, then confirm the quit. The user already chose to quit, so a
+ * failed or stuck save is reported and the quit still goes ahead.
+ */
+export async function saveSessionsAndConfirmQuit(): Promise<void> {
+	await flushSessionsBeforeQuit();
 	window.maestro.app.confirmQuit();
 }

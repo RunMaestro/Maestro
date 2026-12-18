@@ -62,6 +62,7 @@ import { emitAgentErrorAfterOutput } from './utils/agentErrorEmit';
 import { signalRemoteAgent, type RemoteSignalMode } from '../utils/ssh-remote-signal';
 import { HarnessControlRegistry } from '../harness-control/HarnessControlRegistry';
 import type { HarnessControlCapabilities } from '../../shared/harness-control/types';
+import { RESTART_COMMITTED_SPAWN_ERROR } from './constants';
 
 export interface ProcessManagerOptions {
 	/** Maestro's version, reported to `codex app-server` as `clientInfo.version`. */
@@ -318,6 +319,13 @@ export class ProcessManager extends EventEmitter {
 		this._sshCommandRunner = value;
 	}
 
+	private isRestartCommitted: (() => boolean) | null = null;
+
+	/** Register a restart-commitment predicate so every spawn path refuses once a restart commits. */
+	setRestartCommittedCheck(check: (() => boolean) | null): void {
+		this.isRestartCommitted = check;
+	}
+
 	/**
 	 * Spawn a new process for a session.
 	 *
@@ -325,6 +333,13 @@ export class ProcessManager extends EventEmitter {
 	 * creation attaches to a live handle; generic terminal spawn can still replace it.
 	 */
 	spawn(config: ProcessConfig): SpawnResult {
+		if (this.isRestartCommitted?.()) {
+			return {
+				pid: 0,
+				success: false,
+				error: RESTART_COMMITTED_SPAWN_ERROR,
+			};
+		}
 		// Capture before spawner callbacks can mutate the caller's record.
 		// This is an opaque correlation echo, never an ownership claim.
 		// Invalid untyped inputs remain absent rather than manufacturing a token.
@@ -1378,6 +1393,9 @@ export class ProcessManager extends EventEmitter {
 		shellEnvVars?: Record<string, string>,
 		sshRemoteConfig?: SshRemoteConfig | null
 	): Promise<CommandResult> {
+		if (this.isRestartCommitted?.()) {
+			return Promise.reject(new Error(RESTART_COMMITTED_SPAWN_ERROR));
+		}
 		if (sshRemoteConfig) {
 			return this.sshCommandRunner.run(sessionId, command, cwd, sshRemoteConfig, shellEnvVars);
 		}
@@ -1392,6 +1410,18 @@ export class ProcessManager extends EventEmitter {
 		return (
 			(this._localCommandRunner?.cancel(sessionId) ?? false) ||
 			(this._sshCommandRunner?.cancel(sessionId) ?? false)
+		);
+	}
+
+	/**
+	 * Whether any one-shot `runCommand()` (local or SSH, from any window) is
+	 * currently in flight. Used by main-side restart checks so a `!` command in
+	 * a secondary window holds a deferred restart.
+	 */
+	hasActiveCommands(): boolean {
+		return (
+			(this._localCommandRunner?.hasActiveCommands() ?? false) ||
+			(this._sshCommandRunner?.hasActiveCommands() ?? false)
 		);
 	}
 }

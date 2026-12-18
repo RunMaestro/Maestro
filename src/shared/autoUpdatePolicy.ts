@@ -127,26 +127,31 @@ export type AutoUpdateRestartDecision =
 			sessionIds: string[];
 	  };
 
-/** Decide whether an unattended update restart may happen now. */
-export function decideAutoUpdateRestart(input: AutoUpdateRestartInput): AutoUpdateRestartDecision {
+/** Decide whether an update restart may happen now. */
+export function decideAutoUpdateRestart(
+	input: AutoUpdateRestartInput,
+	options?: { skipAutoRunWait?: boolean }
+): AutoUpdateRestartDecision {
 	if (input.interactiveWork) {
 		return { action: 'wait', reason: 'interactive-work', sessionIds: [] };
 	}
 
-	const maxWaitMs = normalizeAutoUpdateMaxWaitHours(input.maxWaitHours) * HOUR_MS;
-	// A run still warming up gets the benefit of the doubt: it will have a
-	// projection within a few tasks. A 0-hour window waits for nothing.
-	const finishingSoon = input.runs.filter(
-		({ projection }) =>
-			(projection.kind === 'warming-up' && maxWaitMs > 0) ||
-			(projection.kind === 'eta' && projection.remainingMs <= maxWaitMs)
-	);
-	if (finishingSoon.length > 0) {
-		return {
-			action: 'wait',
-			reason: 'auto-runs-finishing',
-			sessionIds: finishingSoon.map((run) => run.sessionId),
-		};
+	if (!options?.skipAutoRunWait) {
+		const maxWaitMs = normalizeAutoUpdateMaxWaitHours(input.maxWaitHours) * HOUR_MS;
+		// A run still warming up gets the benefit of the doubt: it will have a
+		// projection within a few tasks. A 0-hour window waits for nothing.
+		const finishingSoon = input.runs.filter(
+			({ projection }) =>
+				(projection.kind === 'warming-up' && maxWaitMs > 0) ||
+				(projection.kind === 'eta' && projection.remainingMs <= maxWaitMs)
+		);
+		if (finishingSoon.length > 0) {
+			return {
+				action: 'wait',
+				reason: 'auto-runs-finishing',
+				sessionIds: finishingSoon.map((run) => run.sessionId),
+			};
+		}
 	}
 
 	const notResumable = input.runs.filter((run) => !run.resumable);

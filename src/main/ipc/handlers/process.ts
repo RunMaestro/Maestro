@@ -43,6 +43,7 @@ import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
 import {
 	handleProcessSpawn,
 	cancelPendingDesktopSpawns,
+	RESTART_COMMITTED_SPAWN_ERROR,
 	registerPendingDesktopSpawn,
 } from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
@@ -197,6 +198,8 @@ export interface ProcessHandlerDependencies {
 	 * can omit it cleanly.
 	 */
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
+	/** Returns true once a restart or update install is committed in main. */
+	isRestartCommitted?: () => boolean;
 }
 
 /**
@@ -353,6 +356,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
+		if (deps.isRestartCommitted?.()) {
+			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+		}
 		// Paired Zero-SSH Federation station sessions never spawn local or SSH processes on the hub.
 		if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
 			throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
@@ -564,6 +570,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				sessionsStore: deps.sessionsStore,
 				interactiveReplayController: deps.interactiveReplayController,
 				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
+				isRestartCommitted: deps.isRestartCommitted,
 			});
 			invalidateActiveProcessesCache();
 			return spawned;
@@ -743,9 +750,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						if (includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
 							entry.outlivesQuit = true;
 						}
-						if (includeChildProcesses && p.isTerminal && p.pid) {
-							const children = await getChildProcesses(p.pid);
-							if (children.length > 0) {
+						if (includeChildProcesses && p.isTerminal) {
+							// A Windows ConPTY terminal has pid 0 until settleTerminalPid fills it
+							// in. Its children cannot be scanned yet, so report them unknown and let
+							// a fail-closed caller hold the restart instead of reading it as idle.
+							const children = p.pid
+								? await getChildProcesses(p.pid, { reportUnknown: true })
+								: null;
+							if (children === null) {
+								entry.childProcessesUnknown = true;
+							} else if (children.length > 0) {
 								entry.childProcesses = children;
 							}
 						}
@@ -879,6 +893,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
 				const { oneShotCommand, oneShotSshBinding } = config;
 				if (oneShotCommand !== undefined && typeof oneShotCommand !== 'string') {
 					return {
@@ -909,7 +926,6 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					);
 					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
 				}
-
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -1053,6 +1069,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						let settledSuccessfully = false;
 						try {
 							const command = await resolveSshPath();
+							if (deps.isRestartCommitted?.()) {
+								throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+							}
 							if (pending?.signal.aborted) {
 								return { success: false, pid: 0, error: 'The terminal command was cancelled.' };
 							}
@@ -1120,6 +1139,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return { success: false, pid: 0 };
 				}
 
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
 				const settled = await settleTerminalPid(
 					processManager,
 					config.sessionId,

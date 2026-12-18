@@ -198,7 +198,12 @@ export function createUpdatesApi() {
 			targetTag: string
 		): Promise<{ success: boolean; version?: string; error?: string }> =>
 			ipcRenderer.invoke('updates:rollback', targetTag),
-		install: (): Promise<void> => ipcRenderer.invoke('updates:install'),
+		install: (options?: {
+			requireCueIdle?: boolean;
+			expectedVersion?: string;
+			attemptId?: string;
+		}): Promise<{ accepted: boolean; busy?: boolean; work?: boolean; error?: string }> =>
+			ipcRenderer.invoke('updates:install', options),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
 		onStatus: (callback: (status: UpdateStatus) => void) =>
 			subscribeIpc('updates:status', callback),
@@ -219,6 +224,19 @@ export function createAppApi() {
 		confirmQuit: () => {
 			ipcRenderer.send('app:quitConfirmed');
 		},
+		/**
+		 * Check whether relaunching into the build on disk is supported right now
+		 * (packaged build and launch target present/accessible).
+		 */
+		canRelaunch: (): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('app:canRelaunch'),
+		/**
+		 * Request a clean relaunch into the build currently on disk. Returns
+		 * `{ success: false, error }` in unpackaged dev builds, when the launch
+		 * target is missing, or if shutdown is already underway.
+		 */
+		relaunch: (): Promise<{ success: boolean; busy?: boolean; work?: boolean; error?: string }> =>
+			ipcRenderer.invoke('app:relaunch'),
 		cancelQuit: () => {
 			ipcRenderer.send('app:quitCancelled');
 		},
@@ -235,8 +253,23 @@ export function createAppApi() {
 		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
 		 * while a crashed renderer still lets the app quit.
 		 */
-		quitSavePending: () => {
-			ipcRenderer.send('app:quitSavePending');
+		quitSavePending: (options?: { restartPrep?: boolean }) => {
+			ipcRenderer.send('app:quitSavePending', options);
+		},
+		/**
+		 * Tell the main process a deferred restart finished flushing sessions and
+		 * is now running post-flush safety checks, switching the forced-quit save
+		 * deadline to an abort-only preparation deadline.
+		 */
+		restartPrepPending: () => {
+			ipcRenderer.send('app:restartPrepPending');
+		},
+		/**
+		 * Tell the main process a deferred restart aborted during session save
+		 * so the save deadline timer is disarmed.
+		 */
+		cancelQuitSave: () => {
+			ipcRenderer.send('app:quitSaveCancelled');
 		},
 		/**
 		 * Listen for system resume event (after sleep/suspend)

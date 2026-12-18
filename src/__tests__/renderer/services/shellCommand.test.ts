@@ -11,6 +11,8 @@ import {
 	dispatchShellCommand,
 	cancelShellCommand,
 	buildShellRunSessionId,
+	hasActiveShellCommands,
+	subscribeActiveShellCommands,
 	SHELL_COMMAND_OUTPUT_LIMIT,
 } from '../../../renderer/services/shellCommand';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -462,5 +464,51 @@ describe('dispatchShellCommand', () => {
 		await dispatchShellCommand({ session: session(), tabId: TAB_ID, command: 'ls' });
 
 		expect(history()).toEqual(['!pwd', '!ls']);
+	});
+});
+
+describe('subscribeActiveShellCommands', () => {
+	test('notifies on start and settle, and unsubscribe stops notifications', async () => {
+		let resolveRun: ((v: { exitCode: number }) => void) | null = null;
+		let startedSessionId = '';
+		runCommand.mockImplementationOnce(
+			({ sessionId }: { sessionId: string }) =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					startedSessionId = sessionId;
+					resolveRun = resolve;
+				})
+		);
+
+		const snapshots: boolean[] = [];
+		const unsubscribe = subscribeActiveShellCommands(() => {
+			snapshots.push(hasActiveShellCommands());
+		});
+
+		const runPromise = runShellCommand({
+			session: useSessionStore.getState().sessions[0],
+			tabId: TAB_ID,
+			command: 'sleep 1',
+		});
+
+		expect(snapshots).toEqual([true]);
+
+		emitExit(startedSessionId, 0);
+		resolveRun!({ exitCode: 0 });
+		await runPromise;
+
+		expect(snapshots).toEqual([true, false]);
+
+		unsubscribe();
+		runCommand.mockImplementationOnce(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+		await runShellCommand({
+			session: useSessionStore.getState().sessions[0],
+			tabId: TAB_ID,
+			command: 'echo after-unsubscribe',
+		});
+
+		expect(snapshots).toEqual([true, false]);
 	});
 });
