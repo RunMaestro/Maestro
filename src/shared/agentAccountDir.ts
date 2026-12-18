@@ -58,24 +58,44 @@ export function resolveAgentAccountDir(
 	const config = getProviderProfileConfig(agent.toolType);
 	if (!config) return undefined;
 
-	const usable = (value: unknown): value is string =>
-		typeof value === 'string' && !isBlankEnvValue(value);
+	if (agent.sshRemote) {
+		const custom = effectiveAgentCustomEnvVars(agent.customEnvVars, layers.agentLevelEnvVars)[
+			config.envVar
+		];
+		return usableEnvValue(custom) ? custom.trim() : undefined;
+	}
+
+	const chosen = resolveAgentEnvValue(agent, layers, config.envVar);
+	if (chosen === undefined) return path.join(layers.homeDir, config.defaultSubdir);
+	return path.resolve(expandTilde(chosen, layers.homeDir));
+}
+
+function usableEnvValue(value: unknown): value is string {
+	return typeof value === 'string' && !isBlankEnvValue(value);
+}
+
+/**
+ * The value one env var takes in an agent's LOCAL spawn, trimmed, by the
+ * precedence above; undefined when the winning layer leaves it unset or blank.
+ * For a setting that picks a provider's folder without being an account
+ * (`HERMES_HOME`), so it is read exactly as the spawner reads it.
+ */
+export function resolveAgentEnvValue(
+	agent: Pick<AgentAccountDirInput, 'customEnvVars'>,
+	layers: Omit<AgentAccountDirLayers, 'homeDir'>,
+	name: string
+): string | undefined {
 	const holds = (vars: Record<string, string> | undefined): vars is Record<string, string> =>
-		!!vars && Object.prototype.hasOwnProperty.call(vars, config.envVar);
+		!!vars && Object.prototype.hasOwnProperty.call(vars, name);
 	const agentVars = effectiveAgentCustomEnvVars(agent.customEnvVars, layers.agentLevelEnvVars);
-	const custom = agentVars[config.envVar];
-
-	if (agent.sshRemote) return usable(custom) ? custom.trim() : undefined;
-
 	// The first user layer that HOLDS the key decides, as in the spawner: a blank
 	// there deletes the var from the child env, so the provider runs on its
 	// default dir. Skipping that blank to a lower layer reports the account the
 	// global setting or Maestro's own launch env names, which the process never
 	// sees. Only with no user layer holding the key does the host env count.
 	const deciding = [agentVars, layers.globalShellEnvVars].find(holds);
-	const chosen = deciding ? deciding[config.envVar] : layers.env?.[config.envVar];
-	if (!usable(chosen)) return path.join(layers.homeDir, config.defaultSubdir);
-	return path.resolve(expandTilde(chosen.trim(), layers.homeDir));
+	const chosen = deciding ? deciding[name] : layers.env?.[name];
+	return usableEnvValue(chosen) ? chosen.trim() : undefined;
 }
 
 /**

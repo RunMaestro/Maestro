@@ -10,6 +10,7 @@
  * that managed directory instead, whatever its provider.
  */
 
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { MEMORY_INDEX_FILE, type MemoryTarget } from '../shared/agentMemory';
@@ -19,10 +20,12 @@ import {
 	resolveMemoryRepositoryRoot,
 } from '../shared/maestro-lib/translation/memory';
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
-import { resolveAgentAccountDir } from './agents/provider-account-dirs';
+import { parseCustomArgs } from '../shared/maestro-lib/launch/agent-args';
+import { resolveHermesHome } from '../shared/maestro-lib/providers/hermes-home';
+import { resolveAgentAccountDir, resolveLiveAgentEnvValue } from './agents/provider-account-dirs';
 import { memoryLayoutFor, type MemoryLayout } from './memory-manager';
 import { isInitialized } from './stores/instances';
-import { getSessionsStore } from './stores/getters';
+import { getAgentConfigsStore, getSessionsStore } from './stores/getters';
 import { execGitReadOnly } from './utils/remote-git';
 
 export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryLayout> {
@@ -54,6 +57,10 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 		}
 	}
 
+	if (toolType === 'hermes') {
+		return memoryLayoutFor('hermes', { projectPath, accountDir: resolveAgentHermesHome(session) });
+	}
+
 	const config = getProviderProfileConfig(toolType);
 	if (!config) throw new Error(`Memory viewer is not supported for agent "${toolType}"`);
 
@@ -73,4 +80,40 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 		...layout,
 		directoryPath: await discoverClaudeMemoryPath(projectPath, accountDir, memoryProjectRoot),
 	};
+}
+
+/**
+ * The Hermes home a Hermes agent runs in, from the env layers and launch args
+ * its spawn uses (the agent's custom args, else the provider-level ones, as in
+ * `buildAgentArgs`). With no stored agent, Maestro's own environment decides.
+ */
+function resolveAgentHermesHome(session: Record<string, unknown> | undefined): string {
+	const agent = {
+		toolType: 'hermes',
+		customEnvVars:
+			session?.customEnvVars && typeof session.customEnvVars === 'object'
+				? (session.customEnvVars as Record<string, string>)
+				: undefined,
+	};
+	const sessionArgs = typeof session?.customArgs === 'string' ? session.customArgs : undefined;
+	const providerArgs = isInitialized()
+		? getAgentConfigsStore().get('configs', {}).hermes?.customArgs
+		: undefined;
+	return resolveHermesHome({
+		hermesHome: resolveLiveAgentEnvValue(agent, 'HERMES_HOME'),
+		dataDirSuffix: resolveLiveAgentEnvValue(agent, 'HERMES_DATA_DIR_SUFFIX'),
+		localAppData: process.env.LOCALAPPDATA,
+		args: parseCustomArgs(
+			sessionArgs ?? (typeof providerArgs === 'string' ? providerArgs : undefined)
+		),
+		homeDir: os.homedir(),
+		platform: process.platform,
+		readActiveProfile: (root) => {
+			try {
+				return fs.readFileSync(path.join(root, 'active_profile'), 'utf8');
+			} catch {
+				return undefined;
+			}
+		},
+	});
 }
