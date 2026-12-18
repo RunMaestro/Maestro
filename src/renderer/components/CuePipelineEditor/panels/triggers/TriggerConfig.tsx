@@ -30,6 +30,13 @@ import { getInputStyle, getLabelStyle } from './triggerConfigStyles';
 import { CueSelect } from '../CueSelect';
 import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
 import { useDebouncedNodeField } from '../useDebouncedNodeField';
+import {
+	autoRunSourceFields,
+	autoRunSourceKey,
+	autoRunSourceText,
+	autoRunSourceWords,
+	parseAgentList,
+} from './autoRunSource';
 
 /** Sentinel value matching `cue-github-poller.UNLIMITED_NOTIFICATIONS`. */
 const UNLIMITED_NOTIFICATIONS = 0;
@@ -107,28 +114,28 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		hasWebhookTriggerConfig(data.config)
 	);
 	// The `autorun.completed` source box, as typed. Kept as text so a comma or a
-	// space the user is still typing survives the parse into names.
-	const [autoRunSourceText, setAutoRunSourceText] = useState(() =>
-		autoRunSourceDisplay(data.config, sessions)
-	);
+	// space the user is still typing survives the parse into sources.
+	const [sourceText, setSourceText] = useState(() => autoRunSourceText(data.config, sessions));
 
 	useEffect(() => {
 		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
-		setAutoRunSourceText(autoRunSourceDisplay(data.config, sessions));
+		setSourceText(autoRunSourceText(data.config, sessions));
 	}, [node.id]);
 
-	// The source changed underneath the box: Discard restores the saved config
-	// under the same node id. Typing changes it too, and then the box already
-	// names the same agents, so that text stays as typed (a trailing comma or
+	// The sources changed underneath the box: Discard restores the saved config
+	// under the same node id. Typing changes them too, and then the box already
+	// names the same sources, so that text stays as typed (a trailing comma or
 	// space included).
-	const configuredAutoRunSource = autoRunSourceDisplay(localConfig, sessions);
+	const configuredSourceWords = autoRunSourceWords(localConfig, sessions);
+	const configuredSourceKey = autoRunSourceKey(configuredSourceWords, sessions);
+	const configuredSourceText = configuredSourceWords.join(', ');
 	useEffect(() => {
-		setAutoRunSourceText((typed) =>
-			parseAgentList(typed).join('\n') === parseAgentList(configuredAutoRunSource).join('\n')
+		setSourceText((typed) =>
+			autoRunSourceKey(parseAgentList(typed), sessions) === configuredSourceKey
 				? typed
-				: configuredAutoRunSource
+				: configuredSourceText
 		);
-	}, [configuredAutoRunSource]);
+	}, [configuredSourceKey]);
 
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
@@ -159,25 +166,27 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 	);
 
 	/**
-	 * Parse the `autorun.completed` source box (agent names, comma-separated)
-	 * into `source_session`. The stable ids YAML carried are dropped with any
-	 * edit: they named the agents the old text did, and the runtime matches on
-	 * either, so a stale id would keep firing for an agent the user removed.
+	 * Read the `autorun.completed` source box back into the trigger's sources
+	 * (see autoRunSource.ts). Nothing is committed unless the set of sources
+	 * changed, so typing a space or a comma leaves the config, and the stable
+	 * ids a hand-written cue.yaml carries, alone. When it did change, both
+	 * fields are rewritten from the text: an agent the user removed takes its
+	 * id with it, and an agent the text names is stored with its id.
 	 */
 	const updateAutoRunSource = useCallback(
 		(raw: string) => {
-			setAutoRunSourceText(raw);
-			const names = parseAgentList(raw);
+			setSourceText(raw);
+			const words = parseAgentList(raw);
+			if (autoRunSourceKey(words, sessions) === configuredSourceKey) return;
+			const { names, ids } = autoRunSourceFields(words, sessions);
 			const next = { ...localConfig };
-			delete next.source_session_ids;
-			if (names.length === 0) {
-				delete next.source_session;
-			} else {
-				next.source_session = names.length === 1 ? names[0] : names;
-			}
+			if (names.length === 0) delete next.source_session;
+			else next.source_session = names.length === 1 ? names[0] : names;
+			if (ids.length === 0) delete next.source_session_ids;
+			else next.source_session_ids = ids;
 			commitConfig(next);
 		},
-		[localConfig, commitConfig]
+		[localConfig, commitConfig, sessions, configuredSourceKey]
 	);
 
 	const updateNumericConfig = useCallback(
@@ -518,7 +527,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 						Source agent
 						<input
 							type="text"
-							value={autoRunSourceText}
+							value={sourceText}
 							onChange={(e) => updateAutoRunSource(e.target.value)}
 							placeholder="Agent name"
 							style={themedInputStyle}
@@ -800,36 +809,6 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		default:
 			return null;
 	}
-}
-
-/** The agent names typed into a comma-separated box, each once, in order. */
-function parseAgentList(raw: string): string[] {
-	return Array.from(
-		new Set(
-			raw
-				.split(',')
-				.map((entry) => entry.trim())
-				.filter(Boolean)
-		)
-	);
-}
-
-/**
- * An `autorun.completed` source as the text box shows it: the names in
- * `source_session`, or, for a subscription that names its source only by
- * `source_session_ids`, each id's agent name (the id itself when no agent on
- * the canvas has it; the runtime matches a `source_session` entry by name or id).
- */
-function autoRunSourceDisplay(
-	config: TriggerNodeData['config'],
-	sessions: CuePipelineSessionInfo[] | undefined
-): string {
-	const names = [config.source_session ?? []].flat();
-	if (names.length > 0) return names.join(', ');
-	return [config.source_session_ids ?? []]
-		.flat()
-		.map((id) => sessions?.find((session) => session.id === id)?.name ?? id)
-		.join(', ');
 }
 
 interface MaxNotificationsControlProps {

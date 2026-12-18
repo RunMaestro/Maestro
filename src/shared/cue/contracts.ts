@@ -89,9 +89,11 @@ export const CUE_AUTORUN_END_STATUSES: readonly CueAutoRunEndStatus[] = [
  * `autorun.completed` event: once per run, never once per task.
  *
  * `status` is how the run ended, not how well it went: `completed` ran to its
- * natural end (tasks may still be unchecked, compare the two counts),
+ * natural end (tasks may still be unchecked, and the two counts do not say
+ * whether they are: the total includes tasks checked before the run),
  * `stopped` was ended early on purpose (Stop, Kill, an agent's halt marker),
- * `failed` was ended while paused on an agent error.
+ * `failed` ended on an agent error (ended while paused on one, or ran out
+ * with one still standing).
  */
 export interface CueAutoRunCompletion {
 	/** The agent that ran the Auto Run. */
@@ -102,11 +104,20 @@ export interface CueAutoRunCompletion {
 	totalTasks: number;
 	status: CueAutoRunEndStatus;
 	elapsedTimeMs: number;
+	/**
+	 * Set when a Cue `action: autorun` run launched this Auto Run: that Cue run's
+	 * id, which the launch handed to the run and the run hands back here. The
+	 * engine looks its own record of that launch up by it, so the event continues
+	 * the launching run's chain. Absent for a run the user started.
+	 */
+	cueRunId?: string;
 }
 
 /** Most documents and longest name an `autorun.completed` report carries. */
 const AUTORUN_COMPLETION_MAX_DOCUMENTS = 200;
 const AUTORUN_COMPLETION_MAX_NAME_CHARS = 512;
+/** Longest Cue run id a report may name. A run id is a UUID. */
+const AUTORUN_COMPLETION_MAX_RUN_ID_CHARS = 128;
 
 function nonNegativeNumber(value: unknown): number {
 	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
@@ -135,6 +146,11 @@ export function parseCueAutoRunCompletion(raw: unknown): CueAutoRunCompletion | 
 		totalTasks: Math.floor(nonNegativeNumber(value.totalTasks)),
 		status: value.status as CueAutoRunEndStatus,
 		elapsedTimeMs: Math.floor(nonNegativeNumber(value.elapsedTimeMs)),
+		...(typeof value.cueRunId === 'string' &&
+		value.cueRunId !== '' &&
+		value.cueRunId.length <= AUTORUN_COMPLETION_MAX_RUN_ID_CHARS
+			? { cueRunId: value.cueRunId }
+			: {}),
 	};
 }
 

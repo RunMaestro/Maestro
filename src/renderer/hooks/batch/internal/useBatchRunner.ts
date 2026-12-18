@@ -716,6 +716,7 @@ export function useBatchRunner({
 				getProgramme: () => programmeLedger.toRecord(),
 				getDocuments: () => documents.map((d) => d.filename),
 				kind: 'spec-driven',
+				cueRunId: config.cueRunId,
 			};
 
 			// Per-loop tracking for loop summary. The loop's time reads off the
@@ -1999,8 +2000,11 @@ export function useBatchRunner({
 
 			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
 			// error pause (Stop or Abort, even with a task still in flight), or ran
-			// out with the error still standing.
-			const failed = takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError;
+			// out with the error still standing. Only the owner of the run's end reads
+			// it: when killBatchRun claimed the end, it read this with its claim and
+			// is the one that reports it.
+			const failed =
+				!alreadyFlushed && (takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError);
 
 			// Reset state for this session using COMPLETE_BATCH action
 			// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
@@ -2033,6 +2037,7 @@ export function useBatchRunner({
 					failed,
 					halted: haltRequest !== null,
 					kind: 'spec-driven',
+					...(config.cueRunId ? { cueRunId: config.cueRunId } : {}),
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});

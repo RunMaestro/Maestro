@@ -390,6 +390,25 @@ describe('Cue IPC Handlers', () => {
 			expect(mockEngine.notifyAutoRunCompleted).not.toHaveBeenCalled();
 		});
 
+		it('does not ask for the engine when an Auto Run ends, so a switched-off Cue is never built', async () => {
+			// In the app this getter builds the engine on first use.
+			const getCueEngine = vi.fn(() => mockEngine as any);
+			registerCueHandlers({ getCueEngine, settingsStore });
+			const handler = registeredHandlers.get('cue:notifyAutoRunCompleted')!;
+
+			await expect(
+				handler(null, {
+					sessionId: 's1',
+					documents: [],
+					completedTasks: 1,
+					totalTasks: 1,
+					status: 'completed',
+					elapsedTimeMs: 5,
+				})
+			).resolves.toBe(0);
+			expect(getCueEngine).not.toHaveBeenCalled();
+		});
+
 		it('still lets the engine be stopped', async () => {
 			const handler = registerAndGetHandler('cue:disable');
 			await handler(null);

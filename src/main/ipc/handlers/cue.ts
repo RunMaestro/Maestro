@@ -309,6 +309,12 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// An agent's Auto Run ended (fires `autorun.completed` subscriptions). Every
 	// Auto Run reports here whether or not Cue is on, so a switched-off or absent
 	// engine answers 0 instead of throwing. Returns how many subscriptions fired.
+	//
+	// The flag is checked BEFORE the engine is asked for: `getCueEngine` builds
+	// the engine on first use, and a switched-off Cue must not load it because an
+	// Auto Run ended. Answering early leaves nothing a later run could pick up:
+	// a launch record is claimed only by the run that launch started, and the
+	// engine drops them all when it stops, which turning Cue off makes it do.
 	ipcMain.handle(
 		'cue:notifyAutoRunCompleted',
 		withIpcErrorLogging(

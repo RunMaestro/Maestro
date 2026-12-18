@@ -1091,8 +1091,11 @@ export function useGoalRunner({
 			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
 			// error pause, or ran out (its last iteration, a deadlock) with an agent
 			// error still standing. A limit error is awaited above; any other agent
-			// error parks the batch without stopping the loop.
-			const failed = takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError;
+			// error parks the batch without stopping the loop. Only the owner of the
+			// run's end reads it: when killBatchRun claimed the end, it read this with
+			// its claim and is the one that reports it.
+			const failed =
+				!alreadyFlushed && (takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError);
 
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);

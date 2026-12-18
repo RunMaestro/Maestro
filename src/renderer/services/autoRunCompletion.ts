@@ -32,7 +32,7 @@ export type AutoRunCompleteToastInfo = Pick<
 	| 'failed'
 	| 'halted'
 > &
-	Partial<Pick<BatchCompleteInfo, 'programmeEntryId'>>;
+	Partial<Pick<BatchCompleteInfo, 'programmeEntryId' | 'cueRunId'>>;
 
 /**
  * How a finished run reads to Cue: ended on an agent error, ended early (Stop, Kill, or the
@@ -58,6 +58,7 @@ export function reportAutoRunCompletedToCue(info: AutoRunCompleteToastInfo): voi
 		totalTasks: info.totalTasks,
 		status: autoRunEndStatus(info),
 		elapsedTimeMs: info.elapsedTimeMs,
+		...(info.cueRunId ? { cueRunId: info.cueRunId } : {}),
 	});
 }
 

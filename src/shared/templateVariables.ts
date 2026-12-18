@@ -421,7 +421,7 @@ export const TEMPLATE_VARIABLES = [
 	{
 		variable: '{{CUE_FROM_AGENT}}',
 		description:
-			'Upstream agent/session ID - populated from sourceSessionId (agent.completed) or sourceAgentId (cli.trigger)',
+			'Upstream agent/session ID - populated from sourceSessionId (agent.completed, autorun.completed) or sourceAgentId (cli.trigger)',
 		cueOnly: true,
 	},
 	{ variable: '{{CUE_EVENT_TIMESTAMP}}', description: 'Cue event timestamp', cueOnly: true },
@@ -540,7 +540,8 @@ export const TEMPLATE_VARIABLES = [
 	{ variable: '{{CUE_SOURCE_SESSION}}', description: 'Source session name', cueOnly: true },
 	{
 		variable: '{{CUE_SOURCE_STATUS}}',
-		description: 'Source run status (completed/failed/timeout)',
+		description:
+			'Source run status (completed/failed/timeout; for autorun.completed: completed/stopped/failed)',
 		cueOnly: true,
 	},
 	{

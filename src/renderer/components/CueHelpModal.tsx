@@ -902,7 +902,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_SESSION}}'}</code> -
-							Source session name (agent.completed)
+							Source session name (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_OUTPUT}}'}</code> - Source
@@ -918,7 +918,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_DURATION}}'}</code> -
-							Source run duration in ms (agent.completed)
+							Source run duration in ms (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_TRIGGERED_BY}}'}</code> -
@@ -926,8 +926,8 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_FROM_AGENT}}'}</code> -
-							Triggering upstream agent ID - sourceSessionId (agent.completed) or sourceAgentId
-							(cli.trigger)
+							Triggering upstream agent ID - sourceSessionId (agent.completed, autorun.completed) or
+							sourceAgentId (cli.trigger)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_STATUS}}'}</code> - How

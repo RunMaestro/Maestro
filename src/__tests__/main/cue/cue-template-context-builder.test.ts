@@ -84,6 +84,7 @@ describe('autorun.completed templates', () => {
 				sourceSession: 'Worker',
 				sourceAgentId: 'worker-id',
 				status: 'failed',
+				durationMs: 610_000,
 				documents: ['phase-1', 'sub/phase-2'],
 				completedTasks: 3,
 				totalTasks: 9,
@@ -95,8 +96,11 @@ describe('autorun.completed templates', () => {
 			'run'
 		);
 
+		// Every variable the docs list for this event, under the name they give.
 		expect(buildCueEnvVars(cue)).toMatchObject({
+			CUE_SOURCE_SESSION: 'Worker',
 			CUE_SOURCE_AGENT_ID: 'worker-id',
+			CUE_SOURCE_DURATION: '610000',
 			CUE_AUTORUN_STATUS: 'failed',
 			CUE_AUTORUN_DOCS: 'phase-1, sub/phase-2',
 			CUE_AUTORUN_COMPLETED_TASKS: '3',

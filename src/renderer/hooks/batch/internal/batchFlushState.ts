@@ -30,6 +30,8 @@ export interface AutoRunFlushState {
 	getDocuments?: () => string[];
 	/** Which engine registered this run, so a force-kill reports the same kind. */
 	kind?: AutoRunKind;
+	/** The Cue run that launched this run, so a force-kill reports the same one. */
+	cueRunId?: string;
 }
 
 export type AutoRunFlushStateRefs = MutableRefObject<Record<string, AutoRunFlushState>>;

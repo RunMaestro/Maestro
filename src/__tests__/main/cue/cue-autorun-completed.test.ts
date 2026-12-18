@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
 	createCueCompletionService,
 	matchesAutoRunSource,
+	MAX_REMEMBERED_AUTO_RUN_LAUNCHES,
 	type CueCompletionServiceDeps,
 	type CueCompletionSessionView,
 } from '../../../main/cue/cue-completion-service';
@@ -188,36 +189,69 @@ describe('autorun.completed dispatch count', () => {
 });
 
 describe('autorun.completed chain lineage', () => {
+	// What the Auto Run reports at its end: the Cue run whose launch started it.
+	const launchedBy = (cueRunId: string) => completion({ cueRunId });
+
 	it('continues the chain of the Cue run that started the Auto Run, once', () => {
 		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
-		service.noteAutoRunLaunched(WORKER.id, {
-			runId: 'run-2',
-			chainDepth: 2,
-			chainRootId: 'run-0',
-		});
+		service.noteAutoRunLaunched({ runId: 'run-2', chainDepth: 2, chainRootId: 'run-0' });
 
-		service.notifyAutoRunCompleted(completion());
+		service.notifyAutoRunCompleted(launchedBy('run-2'));
 		// One hop past the run that started it, under the same root, with that run as parent.
 		expect(onDispatch.mock.calls[0].slice(4)).toEqual([3, 'run-0', 'run-2']);
 
-		// The record is spent: the agent's next run is the user's own, a new root.
-		service.notifyAutoRunCompleted(completion());
+		// The record is spent: a second report naming the same run is a new root.
+		service.notifyAutoRunCompleted(launchedBy('run-2'));
 		expect(onDispatch.mock.calls[1].slice(4)).toEqual([0, undefined, undefined]);
 	});
 
 	it('roots the chain at the launching run when that run was itself a root', () => {
 		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
-		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-0', chainDepth: 0 });
+		service.noteAutoRunLaunched({ runId: 'run-0', chainDepth: 0 });
 
-		service.notifyAutoRunCompleted(completion());
+		service.notifyAutoRunCompleted(launchedBy('run-0'));
 		expect(onDispatch.mock.calls[0].slice(4)).toEqual([1, 'run-0', 'run-0']);
+	});
+
+	it('leaves a run the user started in the same agent a new root, and the record unclaimed', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		// Cue launched into the worker, but that launch came to nothing (no
+		// unchecked task left): no run of it ever reports back.
+		service.noteAutoRunLaunched({ runId: 'run-5', chainDepth: 5 });
+
+		// The user's own run in that agent names no Cue run.
+		service.notifyAutoRunCompleted(completion());
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
+
+		// The record is still there for the run it belongs to.
+		service.notifyAutoRunCompleted(launchedBy('run-5'));
+		expect(onDispatch.mock.calls[1].slice(4)).toEqual([6, 'run-5', 'run-5']);
+	});
+
+	it('keeps two launches into one agent apart', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		service.noteAutoRunLaunched({ runId: 'run-a', chainDepth: 7, chainRootId: 'root-a' });
+		service.noteAutoRunLaunched({ runId: 'run-b', chainDepth: 0 });
+
+		service.notifyAutoRunCompleted(launchedBy('run-a'));
+		service.notifyAutoRunCompleted(launchedBy('run-b'));
+
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([8, 'root-a', 'run-a']);
+		expect(onDispatch.mock.calls[1].slice(4)).toEqual([1, 'run-b', 'run-b']);
+	});
+
+	it('treats a run id it never recorded as a new root', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+
+		service.notifyAutoRunCompleted(launchedBy('run-from-before-a-restart'));
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
 	});
 
 	it('stops at the chain depth limit, so a trigger that starts the next run cannot loop', () => {
 		const { service, onDispatch, onLog } = setup({ [REVIEWER.id]: { subs: [sub()] } });
-		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-9', chainDepth: 9, chainRootId: 'r' });
+		service.noteAutoRunLaunched({ runId: 'run-9', chainDepth: 9, chainRootId: 'r' });
 
-		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		expect(service.notifyAutoRunCompleted(launchedBy('run-9'))).toBe(0);
 		expect(onDispatch).not.toHaveBeenCalled();
 		expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('Max chain depth (10)'));
 	});
@@ -226,10 +260,35 @@ describe('autorun.completed chain lineage', () => {
 		const { service, onDispatch } = setup({
 			[REVIEWER.id]: { subs: [sub()], maxChainDepth: 2 },
 		});
-		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-1', chainDepth: 1 });
+		service.noteAutoRunLaunched({ runId: 'run-1', chainDepth: 1 });
 
-		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		expect(service.notifyAutoRunCompleted(launchedBy('run-1'))).toBe(0);
 		expect(onDispatch).not.toHaveBeenCalled();
+	});
+
+	it('forgets every recorded launch when the engine stops', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		service.noteAutoRunLaunched({ runId: 'run-4', chainDepth: 4 });
+
+		service.forgetAutoRunLaunches();
+
+		// The run Cue started ends as a new root.
+		service.notifyAutoRunCompleted(launchedBy('run-4'));
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
+	});
+
+	it('lets the oldest record go once more launches are remembered than the limit', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		// Launches that came to nothing pile up; none of them is ever claimed.
+		for (let launch = 0; launch <= MAX_REMEMBERED_AUTO_RUN_LAUNCHES; launch++) {
+			service.noteAutoRunLaunched({ runId: `run-${launch}`, chainDepth: 3 });
+		}
+
+		// The first one gave way to the newest, which is still claimable.
+		service.notifyAutoRunCompleted(launchedBy('run-0'));
+		service.notifyAutoRunCompleted(launchedBy(`run-${MAX_REMEMBERED_AUTO_RUN_LAUNCHES}`));
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
+		expect(onDispatch.mock.calls[1][4]).toBe(4);
 	});
 
 	it('spends the record even while Cue is off', () => {
@@ -247,11 +306,11 @@ describe('autorun.completed chain lineage', () => {
 			onLog: vi.fn(),
 			maxChainDepth: 10,
 		});
-		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-4', chainDepth: 4 });
+		service.noteAutoRunLaunched({ runId: 'run-4', chainDepth: 4 });
 
-		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		expect(service.notifyAutoRunCompleted(launchedBy('run-4'))).toBe(0);
 		enabled = true;
-		service.notifyAutoRunCompleted(completion());
+		service.notifyAutoRunCompleted(launchedBy('run-4'));
 		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
 	});
 });
@@ -285,6 +344,16 @@ describe('matchesAutoRunSource', () => {
 describe('parseCueAutoRunCompletion', () => {
 	it('accepts a well-formed report', () => {
 		expect(parseCueAutoRunCompletion(completion())).toEqual(completion());
+	});
+
+	it('carries the Cue run that launched the Auto Run, and drops one that is not a run id', () => {
+		expect(parseCueAutoRunCompletion({ ...completion(), cueRunId: 'run-7' })).toEqual({
+			...completion(),
+			cueRunId: 'run-7',
+		});
+		for (const cueRunId of ['', 7, null, 'x'.repeat(129)]) {
+			expect(parseCueAutoRunCompletion({ ...completion(), cueRunId })).toEqual(completion());
+		}
 	});
 
 	it('refuses a report with no agent or an unknown status', () => {

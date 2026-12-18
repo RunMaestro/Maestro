@@ -60,6 +60,14 @@ describe('reportAutoRunCompletedToCue', () => {
 		});
 	});
 
+	it('names the Cue run that launched the run, when one did', () => {
+		reportAutoRunCompletedToCue({ ...info, cueRunId: 'cue-run-7' });
+
+		expect(notifyAutoRunCompleted).toHaveBeenCalledWith(
+			expect.objectContaining({ cueRunId: 'cue-run-7' })
+		);
+	});
+
 	it('reports a goal run with no documents, and an error-ended run as failed', () => {
 		reportAutoRunCompletedToCue({ ...info, wasStopped: true, failed: true });
 

@@ -14,7 +14,7 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 
 ### Supported Trigger Types
 
-All 15 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
+All 16 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
 
 | Event Type                           | Description                                                                   | Source Module                                                            |
 | ------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ |

@@ -102,6 +102,11 @@ export interface BatchCompleteInfo {
 	halted?: boolean;
 	/** Which engine ran it. Undefined is treated as spec-driven downstream. */
 	kind?: AutoRunKind;
+	/**
+	 * The Cue run whose `action: autorun` launched this run (`BatchRunConfig.cueRunId`).
+	 * Reported back to Cue so the run's `autorun.completed` event continues that chain.
+	 */
+	cueRunId?: string;
 	/** Full final batch result suitable for downstream handoffs. */
 	result?: string;
 	/** Id of the final History entry when it carries the run's programme ("View programme"). */

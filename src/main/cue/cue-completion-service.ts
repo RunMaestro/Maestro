@@ -58,11 +58,14 @@ export interface CueCompletionService {
 	 */
 	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number;
 	/**
-	 * A Cue run (`action: autorun`) started an Auto Run in this agent. The run's
-	 * end is then a hop of that chain, not a new root, so `max_chain_depth`
-	 * bounds a pipeline whose `autorun.completed` trigger starts the next run.
+	 * A Cue run (`action: autorun`) started an Auto Run. That run's end is then a
+	 * hop of this chain, not a new root, so `max_chain_depth` bounds a pipeline
+	 * whose `autorun.completed` trigger starts the next run. The record is kept
+	 * under the launching run's id, which the Auto Run reports back at its end.
 	 */
-	noteAutoRunLaunched(sessionId: string, lineage: CueAutoRunLineage): void;
+	noteAutoRunLaunched(launch: CueAutoRunLineage): void;
+	/** The engine stopped: drop every launch recorded above, with the rest of its chain state. */
+	forgetAutoRunLaunches(): void;
 }
 
 /** The Cue run that started an Auto Run: what its `autorun.completed` event inherits. */
@@ -71,6 +74,13 @@ export interface CueAutoRunLineage {
 	chainDepth: number;
 	chainRootId?: string;
 }
+
+/**
+ * Most launches remembered at once. A launch the renderer accepted can still
+ * come to nothing (no unchecked task left, the agent already running one), and
+ * such a launch is never reported back, so the oldest records give way.
+ */
+export const MAX_REMEMBERED_AUTO_RUN_LAUNCHES = 256;
 
 /** The sources an `agent.completed` subscription waits on; more than one makes it a fan-in. */
 export function getMatchingSources(sub: CueSubscription): string[] {
@@ -154,9 +164,12 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 	};
 
 	/**
-	 * Auto Runs a Cue run started, by the agent they run in, until each one's end
-	 * is reported. In memory only: a run carried across a restart ends as a new
-	 * chain root.
+	 * Auto Runs a Cue run started, by the id of that Cue run, until each one's
+	 * end names it. Keyed by the launch and not by the agent: only the run that
+	 * launch started can claim the record, so a launch that came to nothing, a
+	 * second launch into the same agent, or a run the user starts there next can
+	 * never inherit it. In memory only, and dropped when the engine stops: a run
+	 * carried across either ends as a new chain root.
 	 */
 	const launchedAutoRuns = new Map<string, CueAutoRunLineage>();
 
@@ -317,15 +330,25 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 			}
 		},
 
-		noteAutoRunLaunched(sessionId: string, lineage: CueAutoRunLineage): void {
-			launchedAutoRuns.set(sessionId, lineage);
+		noteAutoRunLaunched(launch: CueAutoRunLineage): void {
+			launchedAutoRuns.set(launch.runId, launch);
+			if (launchedAutoRuns.size > MAX_REMEMBERED_AUTO_RUN_LAUNCHES) {
+				// A Map iterates in insertion order, so the first key is the oldest.
+				const oldest = launchedAutoRuns.keys().next().value;
+				if (oldest !== undefined) launchedAutoRuns.delete(oldest);
+			}
+		},
+
+		forgetAutoRunLaunches(): void {
+			launchedAutoRuns.clear();
 		},
 
 		notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
-			const { sessionId } = completion;
-			// Taken whether or not Cue is on: the run it names has ended either way.
-			const lineage = launchedAutoRuns.get(sessionId);
-			launchedAutoRuns.delete(sessionId);
+			const { sessionId, cueRunId } = completion;
+			// Claimed by the id the run reports back, and whether or not Cue is on:
+			// the run it names has ended either way.
+			const lineage = cueRunId ? launchedAutoRuns.get(cueRunId) : undefined;
+			if (cueRunId) launchedAutoRuns.delete(cueRunId);
 			if (!deps.enabled()) return 0;
 
 			const sessionName =

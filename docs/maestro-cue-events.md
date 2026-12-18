@@ -381,9 +381,10 @@ Either field alone identifies the source. Give both and an agent that matches ei
 - `stopped` means the run was ended early on purpose: Stop, Kill, or the agent's own halt marker
 - `failed` means the run ended on an agent error: it was stopped or killed while paused on one, or it ran out with one still unresolved
 - With several agents in `source_session`, any one of them fires the subscription. There is no fan-in wait: unlike `agent.completed`, a list here never waits for all of them
-- A Killed run fires the event after its agent processes have exited, so the subscriber does not start while the worker can still write files
+- A Killed run fires the event once its agent processes have exited, so the subscriber does not start while the worker can still write files. Maestro waits up to 10 seconds for the exits; after that it logs the processes it could not confirm and fires the event anyway
 - An Auto Run that Cue itself started (`action: autorun`) continues that chain: its `autorun.completed` event is one hop deeper than the run that started it, so `max_chain_depth` stops a pipeline whose trigger starts the next run. A run the user started is a new chain
-- A run on a hosted (Federation) agent fires it too, from the desktop that shows the run end. Such a run reports `completed` or `stopped` only
+- That link is held in memory while the run is going, so it does not survive Maestro restarting or Cue being switched off in the meantime: such a run ends as a new chain. A launch that starts no run (every task already checked, the agent busy with another Auto Run) fires no event at all
+- A run on a hosted (Federation) agent fires it too, from the desktop that shows the run end. Such a run reports `completed` or `stopped` only: a run that failed, or that its agent halted, reads as `completed` there. It always starts a new chain, and after a Kill on the host it can fire before the host's processes have exited
 - The Auto Run must be driven by the Maestro desktop app (or a browser connected to it). A headless `maestro-cli cue engine` has no Auto Run to observe
 
 **Example:**
@@ -419,7 +420,7 @@ The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so
 
 `{{CUE_SOURCE_STATUS}}` carries the same value as `{{CUE_AUTORUN_STATUS}}`. There is no `{{CUE_SOURCE_OUTPUT}}` for this event: it reports what the run did, not what its tasks printed.
 
-The two counts measure different things, so their difference is not the number of unchecked tasks. A document with two tasks, one checked before the run, reports `1/2` once the run checks the other. For a goal run they are not task counts at all: `40/100` is 40 percent progress. A Command action reads the same values from its environment (`$CUE_AUTORUN_STATUS`, `$CUE_AUTORUN_DOCS`, `$CUE_AUTORUN_COMPLETED_TASKS`, `$CUE_AUTORUN_TOTAL_TASKS`).
+The two counts measure different things, so their difference is not the number of unchecked tasks. A document with two tasks, one checked before the run, reports `1/2` once the run checks the other. For a goal run they are not task counts at all: `40/100` is 40 percent progress. A Command action reads each variable above from the environment variable of the same name: `$CUE_SOURCE_SESSION`, `$CUE_SOURCE_AGENT_ID`, `$CUE_SOURCE_DURATION`, `$CUE_AUTORUN_STATUS`, `$CUE_AUTORUN_DOCS`, `$CUE_AUTORUN_COMPLETED_TASKS` and `$CUE_AUTORUN_TOTAL_TASKS`. A variable with no value is left unset, so `$CUE_AUTORUN_DOCS` is not defined for a goal run.
 
 ---
 
