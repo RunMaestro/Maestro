@@ -145,7 +145,7 @@ async function hydrateCandidateLogs(candidate: OmpRecentSessionCandidate): Promi
 				candidate.provider,
 				candidate.cwd,
 				candidate.sessionId,
-				{ offset: 0, limit: initialLimit }
+				{ offset: 0, limit: initialLimit, omitToolUse: true }
 			);
 			let entries =
 				res?.messages && res.messages.length > 0
@@ -164,7 +164,7 @@ async function hydrateCandidateLogs(candidate: OmpRecentSessionCandidate): Promi
 					candidate.provider,
 					candidate.cwd,
 					candidate.sessionId,
-					{ offset: 0, limit: WEB_DESKTOP_WIDENED_READ_LIMIT }
+					{ offset: 0, limit: WEB_DESKTOP_WIDENED_READ_LIMIT, omitToolUse: true }
 				);
 				if (res?.messages && res.messages.length > 0) {
 					entries = transcriptMessagesToLogEntries(

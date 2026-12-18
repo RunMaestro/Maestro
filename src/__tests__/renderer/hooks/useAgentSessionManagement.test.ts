@@ -545,7 +545,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/remote/project',
 			'agent-remote',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			'studio'
 		);
 	});
@@ -597,7 +597,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/test/project',
 			'agent-456',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			undefined
 		);
 		expect(window.maestro.claude.getSessionOrigins).toHaveBeenCalledOnce();
@@ -1057,7 +1057,7 @@ describe('useAgentSessionManagement', () => {
 				'codex',
 				'/target/project',
 				'agent-x',
-				{ offset: 0, limit: 500 },
+				{ offset: 0, limit: 500, omitToolUse: true },
 				undefined
 			);
 			expect(setActiveAgentSessionId).toHaveBeenCalledWith('agent-x');
@@ -1141,7 +1141,13 @@ describe('useAgentSessionManagement', () => {
 				'grok',
 				'/project',
 				'collision',
-				{ offset: 0, limit: 500, ownerAgentId: 'owner', nativeSessionBinding: binding },
+				{
+					offset: 0,
+					limit: 500,
+					omitToolUse: true,
+					ownerAgentId: 'owner',
+					nativeSessionBinding: binding,
+				},
 				'remote-a'
 			);
 			expect(window.maestro.claude.getSessionOrigins).not.toHaveBeenCalled();

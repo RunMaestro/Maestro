@@ -393,6 +393,14 @@ async function observeGrokHistoryScope(
  */
 const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
+/** A read result with every message's `toolUse` left out (`SessionReadOptions.omitToolUse`). */
+function withoutToolUse(result: SessionMessagesResult): SessionMessagesResult {
+	return {
+		...result,
+		messages: result.messages.map(({ toolUse: _toolUse, ...message }) => message),
+	};
+}
+
 /**
  * Read messages for a provider session using the canonical history ownership,
  * account directory, SSH remote, and Grok `nativeSessionBinding` checks shared
@@ -490,7 +498,7 @@ export async function readOwnedAgentSessionMessages(
 		await restoreStarredTranscript({ agentId, projectPath, sessionId });
 	}
 
-	const result = await storage.readSessionMessages(
+	const read = await storage.readSessionMessages(
 		readProjectPath,
 		sessionId,
 		options?.ownerAgentId === undefined
@@ -511,6 +519,9 @@ export async function readOwnedAgentSessionMessages(
 				},
 		sshConfig
 	);
+	// Stripped here, before the result crosses IPC: the adapters still build
+	// `toolUse`, but a text-only caller never receives it.
+	const result = options?.omitToolUse ? withoutToolUse(read) : read;
 	if (observed) {
 		assertCurrentSelection();
 		const rechecked = await observeGrokHistoryScope(scope, requestedCwd, sessionId);

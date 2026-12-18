@@ -210,6 +210,13 @@ export interface SessionReadOptions {
 	 * This view supports context export, not certified native migration.
 	 */
 	includeNativeRecords?: boolean;
+	/** The caller keeps only each message's text and images (resume, "load
+	 * earlier", importing a CLI session), so the read leaves out `toolUse`: every
+	 * tool call's arguments and full output. Without it, resuming a long Codex
+	 * conversation sent tens of MB of tool output to the renderer, which threw it
+	 * all away (#2136). Applied by the IPC read, not by the storage adapters.
+	 */
+	omitToolUse?: boolean;
 	offset?: number;
 	limit?: number;
 	/** Host-resolved native source; paths never come directly from callers. */
