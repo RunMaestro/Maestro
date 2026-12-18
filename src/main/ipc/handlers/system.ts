@@ -47,6 +47,7 @@ import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
 import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
 import { isLinux, isMacOS } from '../../../shared/platformDetection';
+import { getAppStartedAt } from '../../utils/app-uptime';
 
 /**
  * `shell.openPath` that always settles.
@@ -398,6 +399,9 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			logger.warn(`shell:openPath failed for ${absolutePath}: ${errorMessage}`, 'Shell');
 		}
 	});
+
+	// When the app started (ms), for the uptime the About modal and palette show.
+	ipcMain.handle('app:getStartedAt', () => getAppStartedAt());
 
 	// Clipboard operations - copy text/image to system clipboard via Electron native API
 	ipcMain.handle('clipboard:writeText', async (_event, text: string) => {

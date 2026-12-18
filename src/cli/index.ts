@@ -1763,14 +1763,16 @@ directorNotes
 // Status command - check if Maestro desktop app is running and reachable
 program
 	.command('status')
-	.description('Check if the Maestro desktop app is running and reachable')
+	.description(
+		'Check if the Maestro desktop app is running and reachable, and how long it has been up'
+	)
 	.action(status);
 
 // Version command - report the running app's version + build commit hash (the
 // hash shown in the About modal), plus the CLI's own version.
 program
 	.command('version')
-	.description("Show the running Maestro app's version and build commit hash")
+	.description("Show the running Maestro app's version, build commit hash, and uptime")
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => version(cliVersion, options));
 

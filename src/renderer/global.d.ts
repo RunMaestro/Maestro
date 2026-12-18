@@ -2430,6 +2430,8 @@ interface MaestroAPI {
 		confirmQuit: () => void;
 		cancelQuit: () => void;
 		quitConfirmationPending: () => void;
+		/** When the app started (ms since epoch). Format with `describeAppUptime()`. */
+		getStartedAt: () => Promise<number>;
 		/** `sleptMs` is the machine-sleep gap the main process measured for this wake. */
 		onSystemResume: (callback: (info: { sleptMs: number }) => void) => () => void;
 		onBrowserTabShortcutKey: (

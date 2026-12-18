@@ -15,6 +15,8 @@ import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
+import { useAppStartedAt } from '../hooks/ui/useAppStartedAt';
+import { describeAppUptime } from '../../shared/appUptime';
 
 interface AboutModalProps {
 	theme: Theme;
@@ -40,6 +42,8 @@ export function AboutModal({
 }: AboutModalProps) {
 	const { globalStats, loading, isComplete: isStatsComplete } = useGlobalAgentStats();
 	const badgeEscapeHandlerRef = useRef<(() => boolean) | null>(null);
+	const appStartedAt = useAppStartedAt();
+	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 
 	// Use ref to avoid re-registering layer when onClose changes
 	const onCloseRef = useRef(onClose);
@@ -119,6 +123,16 @@ export function AboutModal({
 								v{__APP_VERSION__}
 								{__COMMIT_HASH__ && ` (${__COMMIT_HASH__})`}
 							</span>
+							{uptime && (
+								<span
+									className="text-xs font-mono"
+									style={{ color: theme.colors.textDim }}
+									title={`Running since ${uptime.since}`}
+									data-testid="about-uptime"
+								>
+									up {uptime.duration}
+								</span>
+							)}
 						</div>
 						<p className="text-xs opacity-70" style={{ color: theme.colors.textDim }}>
 							Agent Orchestration Command Center

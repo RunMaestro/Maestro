@@ -12,6 +12,7 @@ import {
 	useNotificationStore,
 } from '../../stores/notificationStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { captureException } from '../../utils/sentry';
 import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
@@ -311,6 +312,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		groupChatStates,
 		allGroupChatParticipantStates,
 	};
+
+	const appStartedAt = useAppStartedAt();
 
 	const [search, setSearch] = useState('');
 	const [mode, setMode] = useState<'main' | 'move-to-group' | 'agents'>(initialMode);
@@ -871,6 +874,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			getFeedbackDraft: () => useFeedbackDraftStore.getState(),
 			createDebugPackage: () => createDebugPackage(),
 			notifyToast,
+			notifyCenterFlash,
+			appStartedAt,
 			openUrl,
 			toggleDevtools: () => window.maestro.devtools.toggle(),
 			shortcuts: {

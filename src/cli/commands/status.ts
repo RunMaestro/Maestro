@@ -3,6 +3,7 @@
 import { readCliServerInfo, isCliServerRunning } from '../../shared/cli-server-discovery';
 import { withMaestroClient } from '../services/maestro-client';
 import { ExitCode } from '../exit-codes';
+import { describeAppUptime } from '../../shared/appUptime';
 
 export async function status(): Promise<void> {
 	const info = readCliServerInfo();
@@ -28,8 +29,15 @@ export async function status(): Promise<void> {
 			);
 
 			const sessionCount = sessionsResult.sessions?.length ?? 0;
+			const appInfo = await client.sendCommand<{ type: string; startedAt?: number }>(
+				{ type: 'get_app_info' },
+				'app_info'
+			);
+			const uptime =
+				typeof appInfo.startedAt === 'number' ? describeAppUptime(appInfo.startedAt) : null;
 			console.log(
-				`Maestro is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}`
+				`Maestro is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}` +
+					(uptime ? `, up ${uptime.duration} (since ${uptime.since})` : '')
 			);
 		});
 	} catch (error) {

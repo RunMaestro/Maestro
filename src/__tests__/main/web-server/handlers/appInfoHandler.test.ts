@@ -56,5 +56,9 @@ describe('get_app_info handler', () => {
 			commitHash: 'deadbeef',
 			platform: process.platform,
 		});
+		// Wall-clock start of this process: in the past, and recent.
+		expect(typeof response.startedAt).toBe('number');
+		expect(response.startedAt).toBeLessThanOrEqual(Date.now());
+		expect(response.startedAt).toBeGreaterThan(Date.now() - process.uptime() * 1000 - 5000);
 	});
 });

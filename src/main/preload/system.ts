@@ -216,6 +216,8 @@ export function createAppApi() {
 		quitConfirmationPending: () => {
 			ipcRenderer.send('app:quitConfirmationPending');
 		},
+		/** When the app started (ms since epoch). Format with `describeAppUptime()`. */
+		getStartedAt: (): Promise<number> => ipcRenderer.invoke('app:getStartedAt'),
 		/**
 		 * Listen for system resume event (after sleep/suspend)
 		 * Used to refresh settings that may have been reset during sleep, and to

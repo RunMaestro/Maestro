@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { AboutModal } from '../../../renderer/components/AboutModal';
+import { clearCachedResources } from '../../../renderer/hooks/utils/useCachedResource';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Theme, AutoRunStats } from '../../../renderer/types';
 import type { GlobalAgentStats } from '../../../shared/types';
@@ -266,6 +267,29 @@ describe('AboutModal', () => {
 			);
 
 			expect(screen.getByText('v1.0.0')).toBeInTheDocument();
+		});
+
+		it('should render how long the app has been up, with the start time on hover', async () => {
+			clearCachedResources();
+			vi.mocked(window.maestro.app.getStartedAt).mockResolvedValue(
+				Date.now() - (2 * 60 + 15) * 60 * 1000
+			);
+			render(
+				<AboutModal
+					theme={theme}
+					handsOnTimeMs={0}
+					autoRunStats={createAutoRunStats()}
+					onClose={onClose}
+				/>
+			);
+
+			// Fake timers are on for this file: flush the mocked start-time fetch by hand.
+			await act(async () => {
+				await vi.runAllTimersAsync();
+			});
+			const uptime = screen.getByTestId('about-uptime');
+			expect(uptime).toHaveTextContent('up 2h 15m');
+			expect(uptime.getAttribute('title')).toMatch(/^Running since /);
 		});
 
 		it('should render subtitle', () => {

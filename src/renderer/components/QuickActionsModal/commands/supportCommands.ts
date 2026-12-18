@@ -7,6 +7,8 @@ import {
 	MAESTRO_WEBSITE_URL,
 } from '../../../utils/buildMaestroUrl';
 import type { NotifyToastInput } from '../../../stores/notificationStore';
+import type { NotifyCenterFlashOptions } from '../../../stores/centerFlashStore';
+import { describeAppUptime } from '../../../../shared/appUptime';
 import { captureException } from '../../../utils/sentry';
 import type { SettingsTab } from '../../../types';
 import type { QuickAction } from '../types';
@@ -33,6 +35,9 @@ interface BuildSupportCommandsArgs {
 	getFeedbackDraft: () => FeedbackDraftActions;
 	createDebugPackage: () => Promise<{ success?: boolean; path?: string; error?: string }>;
 	notifyToast: (args: NotifyToastInput) => void;
+	notifyCenterFlash: (opts: NotifyCenterFlashOptions) => void;
+	/** When the app started (ms); `undefined` until main answers, which hides the uptime row. */
+	appStartedAt?: number;
 	openUrl: (url: string) => void;
 	toggleDevtools: () => void;
 	shortcuts: {
@@ -62,10 +67,15 @@ export function buildSupportCommands({
 	getFeedbackDraft,
 	createDebugPackage,
 	notifyToast,
+	notifyCenterFlash,
+	appStartedAt,
 	openUrl,
 	toggleDevtools,
 	shortcuts,
 }: BuildSupportCommandsArgs): QuickAction[] {
+	// The palette matches labels only, so the answer rides in the subtext: typing
+	// "uptime" shows it without running anything.
+	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 	const commands: QuickAction[] = [
 		{
 			id: 'settings',
@@ -138,6 +148,23 @@ export function buildSupportCommands({
 				setQuickActionOpen(false);
 			},
 		},
+		...(uptime
+			? [
+					{
+						id: 'appUptime',
+						label: 'Show Maestro Uptime',
+						subtext: `Up ${uptime.duration}, since ${uptime.since}`,
+						action: () => {
+							notifyCenterFlash({
+								message: `Maestro up ${uptime.duration}`,
+								detail: `Since ${uptime.since}`,
+								duration: 3000,
+							});
+							setQuickActionOpen(false);
+						},
+					},
+				]
+			: []),
 		{
 			id: 'leaderboard',
 			label: isLeaderboardRegistered ? 'Leaderboard Registration' : 'Join Leaderboard',
