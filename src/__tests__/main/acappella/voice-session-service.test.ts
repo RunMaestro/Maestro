@@ -260,6 +260,7 @@ function makeHarness(
 		getCommandsInEveryMode?: () => boolean;
 		getCommandSounds?: () => boolean;
 		playCommandSound?: () => void;
+		flash?: (message: string) => void;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
@@ -327,6 +328,7 @@ function makeHarness(
 		// Absent reads as on; absent player means no speakers, so nothing plays.
 		getCommandSounds: overrides.getCommandSounds,
 		playCommandSound: overrides.playCommandSound,
+		flash: overrides.flash,
 		// Off unless a test asks, which is the shipped default: every utterance is
 		// a command until someone turns conversation on.
 		getConversationalMode: overrides.getConversationalMode,
@@ -2370,6 +2372,121 @@ describe('VoiceSessionService adaptive send wait', () => {
 		const h = adaptiveHarness({ settleMs: 3000, holdUntilSend: true });
 		await start(h);
 		expect(await heldWaitFor(h, 'look at the auth module and')).toBe(3000);
+	});
+});
+
+describe('VoiceSessionService closers and take-backs on a pending thought', () => {
+	function controlHarness() {
+		const flash = vi.fn();
+		const playCommandSound = vi.fn();
+		const h = makeHarness({
+			getUtteranceComposerConfig: () => ({ settleMs: 900 }),
+			getAdaptiveSendWait: () => true,
+			getHoldUntilSend: () => false,
+			flash,
+			playCommandSound,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return { h, flash, playCommandSound };
+	}
+
+	function final(h: Harness, text: string) {
+		(h.stt.callbacks as { onFinal: (t: string, c: number) => void }).onFinal(text, 0.9);
+	}
+
+	/** The last partial the HUD was told: its text and the wait it counts down. */
+	function lastPartial(h: Harness): { text: string; wait: number | undefined } | undefined {
+		const partial = h.events.filter((e) => e.type === 'partial-transcript').at(-1);
+		return partial?.type === 'partial-transcript'
+			? { text: partial.text, wait: partial.held?.settlesInMs }
+			: undefined;
+	}
+
+	const finals = (h: Harness) =>
+		h.events.flatMap((e) => (e.type === 'final-transcript' ? [e.text] : []));
+
+	afterEach(async () => {
+		vi.useRealTimers();
+	});
+
+	it.each(['send it', 'Send that.', "That's it."])(
+		'%j sends the pending thought now, without the closer in it',
+		async (closer) => {
+			const { h } = controlHarness();
+			await start(h);
+			vi.useFakeTimers();
+			final(h, 'rename the helper to parse config');
+			final(h, closer);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(finals(h)).toEqual(['rename the helper to parse config']);
+			await h.service.stopSession('user');
+		}
+	);
+
+	it.each(['scratch that', 'Never mind.', 'cancel that'])(
+		'%j drops the pending thought, sends nothing, and flashes Dropped',
+		async (takeBack) => {
+			const { h, flash, playCommandSound } = controlHarness();
+			await start(h);
+			vi.useFakeTimers();
+			final(h, 'rename the helper to parse config');
+			final(h, takeBack);
+			// The HUD's held partial and its countdown are cleared.
+			expect(lastPartial(h)).toEqual({ text: '', wait: undefined });
+			expect(flash).toHaveBeenCalledWith('Dropped');
+			expect(playCommandSound).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(finals(h)).toEqual([]);
+			expect(h.service.getState()).toBe('listening');
+			await h.service.stopSession('user');
+		}
+	);
+
+	it.each(['hold on', 'Wait.', 'one second'])(
+		'%j keeps the thought open at the open wait, counted from now',
+		async (hold) => {
+			const { h } = controlHarness();
+			await start(h);
+			vi.useFakeTimers();
+			final(h, 'run the whole test suite');
+			expect(lastPartial(h)?.wait).toBe(900);
+			await vi.advanceTimersByTimeAsync(800);
+			final(h, hold);
+			// The open wait over a 900 ms base, and the words are not added.
+			expect(lastPartial(h)).toEqual({ text: 'run the whole test suite', wait: 2250 });
+			await vi.advanceTimersByTimeAsync(2249);
+			expect(finals(h)).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(finals(h)).toEqual(['run the whole test suite']);
+			await h.service.stopSession('user');
+		}
+	);
+
+	it.each(['send it', 'scratch that', 'hold on'])(
+		'%j with nothing pending is ordinary speech',
+		async (words) => {
+			const { h, flash } = controlHarness();
+			await start(h);
+			final(h, words);
+			expect(lastPartial(h)?.text).toBe(words);
+			expect(lastPartial(h)?.wait).toBeGreaterThan(0);
+			expect(flash).not.toHaveBeenCalled();
+			await h.service.stopSession('user');
+		}
+	);
+
+	it('treats a longer fragment that ends with a closer as content', async () => {
+		const { h, flash } = controlHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'draft a reply to the reviewer');
+		final(h, 'write the email and send it');
+		expect(lastPartial(h)?.text).toBe('draft a reply to the reviewer write the email and send it');
+		final(h, 'the migration failed again, never mind');
+		expect(lastPartial(h)?.text).toContain('never mind');
+		expect(flash).not.toHaveBeenCalled();
+		expect(finals(h)).toEqual([]);
+		await h.service.stopSession('user');
 	});
 });
 

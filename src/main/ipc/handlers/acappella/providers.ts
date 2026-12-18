@@ -198,11 +198,15 @@ function buildOperatorWiring(
 ): {
 	operate: VoiceOperatorExecutor;
 	getPaletteCommands: () => Promise<PaletteCommandInfo[] | null>;
+	/** The bridge's on-screen acknowledgement, for a session action with nothing else to show. */
+	flash: (message: string) => void;
 } {
+	const bridge = createRendererOperatorBridge(deps.getMainWindow);
 	return {
+		flash: (message) => bridge.flash(message),
 		operate: createVoiceOperatorExecutor({
 			navigate: createVoiceNavigator(routeExecutorOptions),
-			bridge: createRendererOperatorBridge(deps.getMainWindow),
+			bridge,
 			getEncoreFeatures: () => deps.settingsStore.get('encoreFeatures'),
 			isAgentWorking: createAgentWorkingProbe(routeExecutorOptions),
 			getBrowserHomeUrl: () => {
@@ -362,6 +366,8 @@ async function buildService(
 		// The Operator, built by the same function `voice say` uses.
 		operate: operator.operate,
 		getPaletteCommands: operator.getPaletteCommands,
+		// "scratch that" flashes "Dropped" where quiet Operator actions flash.
+		flash: operator.flash,
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.
 		onSpeechChunk: (chunk) => sharedState.audioBridge?.handleSpeechChunk(chunk),

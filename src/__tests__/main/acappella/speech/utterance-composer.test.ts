@@ -297,6 +297,15 @@ describe('UtteranceComposer', () => {
 			expect(settled[0].text).toBe('half a sentence');
 		});
 
+		it('flush reports what ended the thought', () => {
+			const { composer, settled } = makeComposer();
+
+			composer.add('half a sentence', 1);
+			composer.flush('send it');
+
+			expect(settled[0].sentBy).toBe('send it');
+		});
+
 		it('flush on an empty buffer dispatches nothing', () => {
 			const { composer, settled } = makeComposer();
 
@@ -831,6 +840,58 @@ describe('UtteranceComposer', () => {
 			composer.add('run the whole test suite', 0.9);
 			composer.retime(10_000, 'run the whole test suite');
 			vi.advanceTimersByTime(3999);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled).toHaveLength(1);
+		});
+	});
+
+	describe('a wait re-armed from now', () => {
+		function makeRearmable(overrides: { maxHoldMs?: number } = {}) {
+			const settled: ComposedUtterance[] = [];
+			const holds: number[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				maxHoldMs: overrides.maxHoldMs ?? 30_000,
+				onSettled: (utterance) => settled.push(utterance),
+				onComposing: (_text, hold) => {
+					if (hold) holds.push(hold.settlesInMs);
+				},
+			});
+			return { composer, settled, holds };
+		}
+
+		it('restarts the clock at the new wait from the moment it is asked, and tells the HUD', () => {
+			const { composer, settled, holds } = makeRearmable();
+
+			composer.add('rename the helper', 0.9);
+			vi.advanceTimersByTime(800);
+			expect(composer.rearm(2250)).toBe(true);
+			expect(holds).toEqual([SETTLE, 2250]);
+			vi.advanceTimersByTime(2249);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['rename the helper']);
+		});
+
+		it('does nothing with nothing pending, or while a push-to-talk control is down', () => {
+			const { composer, settled } = makeRearmable();
+
+			expect(composer.rearm(2250)).toBe(false);
+			composer.holdOpen();
+			composer.add('rename the helper', 0.9);
+			expect(composer.rearm(2250)).toBe(false);
+			expect(settled).toHaveLength(0);
+		});
+
+		it('still ends the thought at the hold cap', () => {
+			const { composer, settled } = makeRearmable({ maxHoldMs: 4000 });
+
+			composer.add('rename the helper', 0.9);
+			vi.advanceTimersByTime(800);
+			// Re-armed to settle at 4300 ms; the cap ends it at 4000.
+			composer.rearm(3500);
+			vi.advanceTimersByTime(3199);
 			expect(settled).toHaveLength(0);
 			vi.advanceTimersByTime(1);
 			expect(settled).toHaveLength(1);

@@ -452,6 +452,25 @@ export const INSTANT_PREFIX_LINES: InstantPrefixLine[] = [
 ];
 
 /**
+ * Fragments that end with a closer or take-back ("send it", "scratch that",
+ * "hold on") and are longer than it. Asserted in two places: the pending-thought
+ * matcher reads none of them as a control (`send-phrase.test.ts`), and as
+ * {@link REQUEST_LINES} none plans to a certain command.
+ */
+export const PENDING_CONTROL_CONTENT_LINES: string[] = [
+	'write the email and send it',
+	'fix the typo in the header, then send that',
+	"tell the agent that's it",
+	"rename the column to total, that's it",
+	'delete the second paragraph, scratch that',
+	'ask the deploy agent to cancel that',
+	'the migration failed again, never mind',
+	'make the retry back off for one second',
+	'tell the agent to hold on',
+	'the build is flaky so wait',
+];
+
+/**
  * Asserted: each line plans to nothing, or to a tentative plan, and never to a
  * certain `run` or `confirm`. Requests for an agent that open with a command's
  * words, then ordinary room talk that shares a word with a control.
@@ -568,6 +587,8 @@ export const REQUEST_LINES: string[] = [
 	'say that again',
 	// Requests that open with a whole instant command.
 	...INSTANT_PREFIX_LINES.map((entry) => entry.line),
+	// Requests that END with a closer or take-back are content, never the control.
+	...PENDING_CONTROL_CONTENT_LINES,
 ];
 
 /**

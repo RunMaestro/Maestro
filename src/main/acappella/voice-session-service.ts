@@ -91,6 +91,7 @@ import {
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_WAKE_PHRASE,
+	PENDING_DROPPED_LINE,
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
 import {
@@ -138,6 +139,7 @@ import {
 	UtteranceComposer,
 	type UtteranceComposerConfig,
 } from './speech/utterance-composer';
+import { matchPendingControl, type PendingControlMatch } from './speech/send-phrase';
 import { ConversationBuffer } from './router/conversation-buffer';
 import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
@@ -340,6 +342,12 @@ export interface VoiceSessionServiceOptions {
 	 * prompt.
 	 */
 	operate?: VoiceOperatorExecutor;
+	/**
+	 * The on-screen acknowledgement quiet Operator actions use (the executor's
+	 * `bridge.flash`), for a session action with nothing else to show: a spoken
+	 * "scratch that" flashes "Dropped". Best effort; absent, nothing flashes.
+	 */
+	flash?: (message: string) => void;
 	/**
 	 * The command palette's rows (`maestro-cli nav commands`), which is what lets
 	 * the Operator run anything Cmd+K lists. Null when the window cannot answer.
@@ -644,6 +652,10 @@ export class VoiceSessionService {
 	private readonly judgeThoughtEnd?: (text: string, signal: AbortSignal) => Promise<number | null>;
 	/** The judge's call in flight, aborted when another fragment arrives. */
 	private thoughtJudgeCall: AbortController | null = null;
+	/** See {@link VoiceSessionServiceOptions.flash}. */
+	private readonly flash?: (message: string) => void;
+	/** See {@link VoiceSessionServiceOptions.getUtteranceComposerConfig}. */
+	private readonly getComposerConfig?: () => Partial<UtteranceComposerConfig>;
 	/** What has been said while a task takes shape. See `router/conversation-buffer.ts`. */
 	private readonly conversation = new ConversationBuffer();
 	/** Whether the Conductor may talk back rather than dispatch. Read per turn. */
@@ -824,6 +836,8 @@ export class VoiceSessionService {
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
 		this.operate = options.operate;
+		this.flash = options.flash;
+		this.getComposerConfig = options.getUtteranceComposerConfig;
 		this.palette = new OperatorPaletteCache(options.getPaletteCommands);
 		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
@@ -881,9 +895,7 @@ export class VoiceSessionService {
 			// Hold until send keeps its long backstop untouched: the user chose a
 			// send word, and a "thanks" must not cut the backstop short.
 			settleMsFor: (pending) => {
-				const baseMs = resolveUtteranceComposerConfig(
-					options.getUtteranceComposerConfig?.()
-				).settleMs;
+				const baseMs = this.baseSettleMs();
 				const adaptive =
 					options.getAdaptiveSendWait?.() === true && options.getHoldUntilSend?.() !== true;
 				// A new fragment voids any opinion still coming on the text before it.
@@ -1716,6 +1728,15 @@ export class VoiceSessionService {
 				}
 				// The phrase on its own: awake, and waiting for the request.
 				if (admitted.woke && !text.trim()) return;
+				// "send it", "scratch that", "hold on" said on their own steer the
+				// thought being collected. With nothing collected they are speech.
+				if (this.composer.composing) {
+					const control = matchPendingControl(text);
+					if (control) {
+						this.runPendingControl(control);
+						return;
+					}
+				}
 				this.composer.add(text, confidence, durationMs);
 			},
 			onError: (error) => {
@@ -2267,18 +2288,6 @@ export class VoiceSessionService {
 		return true;
 	}
 
-	/**
-	 * Whether a sentence is a command Maestro carries out by itself, with no
-	 * Brain and no agent: a spoken listen-mode switch (any mode, on a recogniser
-	 * that hears a room, exactly as {@link switchListenModeBySpeech} applies it),
-	 * or an Operator command the scope's reach acts on (`operatorReach()`). Never
-	 * a sentence opened with the escape word.
-	 *
-	 * Matched against the roster as last published, because the composer asks
-	 * before any turn has read a fresh one. That only decides how soon the turn
-	 * starts and what it may skip: the turn re-matches against a fresh roster, so
-	 * a stale name costs the settle window, never a wrong action.
-	 */
 	/** Stop the thought judge's call in flight, if any: its text is no longer the pending one. */
 	private abortThoughtJudge(): void {
 		this.thoughtJudgeCall?.abort();
@@ -2337,6 +2346,62 @@ export class VoiceSessionService {
 		);
 	}
 
+	/**
+	 * Carry out a closer or take-back said on its own while a thought is pending
+	 * (`matchPendingControl()`): "send it" sends the thought now, "scratch that"
+	 * drops it and flashes "Dropped" the way a quiet Operator action is
+	 * acknowledged, and "hold on" keeps it open at the unfinished-sentence wait,
+	 * counted from now. Not a correction: `runCorrection()` handles a request
+	 * already sent. Every branch voids a thought-judge answer still on its way,
+	 * which was worked out for words the user has now answered themselves.
+	 */
+	private runPendingControl({ control, phrase }: PendingControlMatch): void {
+		this.abortThoughtJudge();
+		logger.info(`Pending thought steered by '${phrase}' (${control})`, LOG_CONTEXT);
+		switch (control) {
+			case 'send':
+				this.composer.flush(phrase);
+				return;
+			case 'drop':
+				this.composer.cancel();
+				// Clears the held partial and its countdown on every HUD.
+				this.emit('partial-transcript', { text: '', stability: 1 });
+				// On this computer's screen only for its own turn, as the tick is: a
+				// paired device sees its own HUD clear.
+				if (this.origin.kind === 'local') this.flash?.(PENDING_DROPPED_LINE);
+				this.playQuietTick();
+				return;
+			case 'wait':
+				this.composer.rearm(settleMsForThought('open', this.baseSettleMs()));
+				return;
+		}
+	}
+
+	/** The settle wait in force right now, HUD override included. */
+	private baseSettleMs(): number {
+		return resolveUtteranceComposerConfig(this.getComposerConfig?.()).settleMs;
+	}
+
+	/**
+	 * The tick that says a quiet action landed, for a user who is not looking.
+	 * Only on this computer's own turn: a paired device has its own speaker.
+	 */
+	private playQuietTick(): void {
+		if (this.origin.kind === 'local' && this.getCommandSounds()) this.playCommandSound?.();
+	}
+
+	/**
+	 * Whether a sentence is a command Maestro carries out by itself, with no
+	 * Brain and no agent: a spoken listen-mode switch (any mode, on a recogniser
+	 * that hears a room, exactly as {@link switchListenModeBySpeech} applies it),
+	 * or an Operator command the scope's reach acts on (`operatorReach()`). Never
+	 * a sentence opened with the escape word.
+	 *
+	 * Matched against the roster as last published, because the composer asks
+	 * before any turn has read a fresh one. That only decides how soon the turn
+	 * starts and what it may skip: the turn re-matches against a fresh roster, so
+	 * a stale name costs the settle window, never a wrong action.
+	 */
 	private isStandaloneCommand(text: string): boolean {
 		// "Literally next tab" is words in every scope, never an answer or a
 		// command: the turn sends them on, so nothing may skip the vocabulary pass
@@ -2784,11 +2849,8 @@ export class VoiceSessionService {
 		// The screen already shows a quiet action, and its line was flashed there.
 		// Saying it too holds the floor for a second the next command wanted.
 		const quiet = result.quiet === true && result.ok && !asked;
-		// Heard instead: a tick, so a user who is not looking knows it ran. Only
-		// on this computer's own turn: a paired device has its own speaker.
-		if (quiet && this.origin.kind === 'local' && this.getCommandSounds()) {
-			this.playCommandSound?.();
-		}
+		// Heard instead: a tick, so a user who is not looking knows it ran.
+		if (quiet) this.playQuietTick();
 		await this.speakLine(quiet ? '' : spoken, turn, 'acappella.runOperatorAction');
 		return result.ok && !asked;
 	}

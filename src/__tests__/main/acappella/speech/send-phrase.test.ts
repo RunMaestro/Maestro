@@ -10,9 +10,11 @@
 import { describe, it, expect } from 'vitest';
 import {
 	DEFAULT_SEND_PHRASES,
+	matchPendingControl,
 	matchSendPhrase,
 	normalisePhrase,
 } from '../../../../main/acappella/speech/send-phrase';
+import { PENDING_CONTROL_CONTENT_LINES } from '../../../fixtures/acappella/voice-lines';
 
 /**
  * Everyday phrases a user might add. The matcher's rules are shown on these
@@ -97,6 +99,38 @@ describe('matchSendPhrase', () => {
 		for (const phrase of ['good to go', ...EVERYDAY, 'make it so']) {
 			expect(matchSendPhrase(`do the work, ${phrase}`)).toBeNull();
 		}
+	});
+});
+
+describe('matchPendingControl', () => {
+	it.each([
+		['send it', 'send', 'send it'],
+		['Send that.', 'send', 'send that'],
+		["That's it!", 'send', "that's it"],
+		['thats it', 'send', "that's it"],
+		['Scratch that.', 'drop', 'scratch that'],
+		['never mind', 'drop', 'never mind'],
+		['Nevermind.', 'drop', 'nevermind'],
+		['cancel that', 'drop', 'cancel that'],
+		['Hold on...', 'wait', 'hold on'],
+		['Wait.', 'wait', 'wait'],
+		['one second', 'wait', 'one second'],
+	])('reads %j said on its own as %s', (text, control, phrase) => {
+		expect(matchPendingControl(text)).toEqual({ control, phrase });
+	});
+
+	it('never reads a longer fragment that ends with one as the control', () => {
+		// "write the email and send it" is content: the control is the WHOLE fragment.
+		for (const line of PENDING_CONTROL_CONTENT_LINES) {
+			expect(matchPendingControl(line)).toBeNull();
+		}
+	});
+
+	it('reads ordinary words and empty text as nothing', () => {
+		expect(matchPendingControl('send the report')).toBeNull();
+		expect(matchPendingControl('wait for the build')).toBeNull();
+		expect(matchPendingControl('')).toBeNull();
+		expect(matchPendingControl('...')).toBeNull();
 	});
 });
 

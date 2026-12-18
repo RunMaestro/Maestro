@@ -348,11 +348,34 @@ export class UtteranceComposer {
 	 * Settle now, whatever the clock says.
 	 *
 	 * For the moments that end a thought by decree rather than by silence: a stop
-	 * word, a hotkey release, the floor closing under it.
+	 * word, a hotkey release, the floor closing under it, a spoken "send it".
+	 * `sentBy` names what ended it, as {@link ComposedUtterance.sentBy} reports.
 	 */
-	flush(): void {
+	flush(sentBy?: string): void {
 		if (this.disposed || !this.buffer) return;
-		this.settle();
+		this.settle(sentBy);
+	}
+
+	/**
+	 * Restart the settle clock of the pending thought at `ms` from NOW, as though
+	 * a fragment had just arrived, and tell the HUD.
+	 *
+	 * For a spoken "hold on": the user asked for more time, so the wait counts
+	 * from when they asked. Like {@link retime} it only moves a running clock (a
+	 * held push-to-talk thought has none, and its release already ends it), and
+	 * the hold cap still ends every thought. Returns whether the clock moved.
+	 */
+	rearm(ms: number): boolean {
+		if (this.disposed || !this.buffer || this.settleTimer === null) return false;
+		if (!Number.isFinite(ms) || ms < 0) return false;
+		const settleMs = Math.round(ms);
+		this.lastFragmentAt = Date.now();
+		this.onComposing?.(this.pending, {
+			settlesInMs: settleMs,
+			sendPhrases: [...this.config.sendPhrases],
+		});
+		this.restartSettleTimer(settleMs);
+		return true;
 	}
 
 	/**

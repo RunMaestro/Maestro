@@ -33,7 +33,12 @@
 // Re-exported rather than declared here: the settings panel needs the same list
 // to seed its input, and the renderer cannot import from the main process.
 export { DEFAULT_SEND_PHRASES } from '../../../shared/acappella/voice-controls';
-import { DEFAULT_SEND_PHRASES } from '../../../shared/acappella/voice-controls';
+import {
+	DEFAULT_SEND_PHRASES,
+	PENDING_DROP_PHRASES,
+	PENDING_SEND_PHRASES,
+	PENDING_WAIT_PHRASES,
+} from '../../../shared/acappella/voice-controls';
 import { normalizeSpokenPhrase } from '../../../shared/acappella/speech-text';
 
 /** Casing, punctuation and spacing removed. One normalizer for every spoken phrase. */
@@ -81,6 +86,38 @@ export function matchSendPhrase(
 		return { text: dropTrailingWords(text, words), phrase: candidate.phrase };
 	}
 
+	return null;
+}
+
+/** What a closer or take-back does to the pending thought. */
+export type PendingControl = 'send' | 'drop' | 'wait';
+
+export interface PendingControlMatch {
+	control: PendingControl;
+	/** The phrase that matched, as listed. */
+	phrase: string;
+}
+
+const PENDING_CONTROLS: ReadonlyArray<readonly [PendingControl, readonly string[]]> = [
+	['send', PENDING_SEND_PHRASES],
+	['drop', PENDING_DROP_PHRASES],
+	['wait', PENDING_WAIT_PHRASES],
+];
+
+/**
+ * Read a fragment that is EXACTLY a closer or take-back ("send it", "scratch
+ * that", "hold on"), and nothing else.
+ *
+ * The send-phrase matcher with one more rule: nothing may be left in front of
+ * the phrase. "write the email and send it" ends in a closer and is content.
+ * Whether a thought is pending is the caller's question: with nothing pending
+ * these words are ordinary speech.
+ */
+export function matchPendingControl(text: string): PendingControlMatch | null {
+	for (const [control, phrases] of PENDING_CONTROLS) {
+		const match = matchSendPhrase(text, phrases);
+		if (match && match.text === '') return { control, phrase: match.phrase };
+	}
 	return null;
 }
 

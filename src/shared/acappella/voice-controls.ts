@@ -221,6 +221,37 @@ export type SpeechEnding = 'early' | 'silence';
 export const DEFAULT_SEND_PHRASES = ['go maestro'] as const;
 
 /**
+ * Closers and take-backs: words that steer a thought still being collected.
+ *
+ * Each acts ONLY when a fragment is exactly the phrase and nothing else, and
+ * only while words are already waiting to be sent. That is what makes "that's
+ * it" safe here when it is not safe as a send phrase (see above): said as a
+ * whole fragment after a pause, it cannot be the end of a sentence that keeps
+ * going, and "write the email and send it" stays content. With nothing pending
+ * they are ordinary speech. Matched by `matchPendingControl()` in
+ * `main/acappella/speech/send-phrase.ts`.
+ */
+/** Send what is pending now, without waiting out the pause. */
+export const PENDING_SEND_PHRASES = ['send it', 'send that', "that's it"] as const;
+
+/**
+ * Drop what is pending and send nothing. "nevermind" is how recognisers often
+ * spell "never mind".
+ */
+export const PENDING_DROP_PHRASES = [
+	'scratch that',
+	'never mind',
+	'nevermind',
+	'cancel that',
+] as const;
+
+/** Keep the thought open at the unfinished-sentence wait, counted from now. */
+export const PENDING_WAIT_PHRASES = ['hold on', 'wait', 'one second'] as const;
+
+/** What a dropped thought flashes on screen. */
+export const PENDING_DROPPED_LINE = 'Dropped';
+
+/**
  * The five-phrase list that shipped before "go maestro". Migrated away from on
  * upgrade, because the Voice Controls panel used to save every field whenever
  * any one of them changed, so this sits in settings verbatim for people who
