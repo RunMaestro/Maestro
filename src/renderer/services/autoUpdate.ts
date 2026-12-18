@@ -24,6 +24,7 @@ import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import {
 	autoRunCursorsMatch,
 	getLiveAutoRunCursor,
+	getTrackedAutoRunId,
 	saveAutoRunsForRestart,
 	selectResumableAutoRunIds,
 	type AutoRunResumeCursor,
@@ -273,6 +274,28 @@ function savedRunsStillMatchLive(runs: Map<string, AutoRunResumeCursor>): boolea
 	return true;
 }
 
+/** Each running Auto Run's session, mapped to its per-launch run id. */
+function snapshotRunningAutoRuns(): Map<string, string | undefined> {
+	return new Map(
+		Object.entries(useBatchStore.getState().batchRunStates)
+			.filter(([, state]) => state.isRunning)
+			.map(([sessionId]) => [sessionId, getTrackedAutoRunId(sessionId)])
+	);
+}
+
+/**
+ * Whether an Auto Run is running now that was not running in `before`, or
+ * that replaced the run a session had then. A forced restart saves only the
+ * runs it was asked to save, so a run that started after the click would be
+ * cut off with no checkpoint.
+ */
+function autoRunStartedSince(before: Map<string, string | undefined>): boolean {
+	for (const [sessionId, runId] of snapshotRunningAutoRuns()) {
+		if (!before.has(sessionId) || before.get(sessionId) !== runId) return true;
+	}
+	return false;
+}
+
 function decisionMatchesSavedRuns(
 	decision: AutoUpdateRestartDecision,
 	savedRuns: Map<string, AutoRunResumeCursor>
@@ -357,6 +380,7 @@ async function performDeferredRestartExclusive(
 	options?: DeferredRestartOptions
 ): Promise<DeferredRestartResult> {
 	const attemptId = generateId();
+	const runningAtStart = snapshotRunningAutoRuns();
 	const disarmQuitSave = () => {
 		if (mode === 'relaunch') {
 			window.maestro.app.cancelQuitSave?.();
@@ -473,11 +497,11 @@ async function performDeferredRestartExclusive(
 			});
 			return { ok: false, stage: 'busy', decision: latestDecision };
 		}
-	} else if (!savedRunsStillMatchLive(savedRuns)) {
+	} else if (!savedRunsStillMatchLive(savedRuns) || autoRunStartedSince(runningAtStart)) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		logger.info(`${LOG_CONTEXT} Resumable Auto Run changed during forced save; aborting`);
+		logger.info(`${LOG_CONTEXT} An Auto Run changed or started during forced save; aborting`);
 		return {
 			ok: false,
 			stage: 'busy',
@@ -595,11 +619,11 @@ async function performDeferredRestartExclusive(
 			);
 			return { ok: false, stage: 'busy', decision: syncDecision };
 		}
-	} else if (!savedRunsStillMatchLive(committedRuns)) {
+	} else if (!savedRunsStillMatchLive(committedRuns) || autoRunStartedSince(runningAtStart)) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
-		logger.info(`${LOG_CONTEXT} Committed Auto Run changed during forced commit; aborting`);
+		logger.info(`${LOG_CONTEXT} An Auto Run changed or started during forced commit; aborting`);
 		return {
 			ok: false,
 			stage: 'busy',
