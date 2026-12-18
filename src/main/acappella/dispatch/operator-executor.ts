@@ -322,7 +322,11 @@ export function createVoiceOperatorExecutor(
 				return navigate(action.request);
 			case 'composer-input':
 				// `maestro-cli nav type`: the focused box, else the composer in front.
-				return navigate({ action: 'type', text: action.text });
+				return navigate({
+					action: 'type',
+					text: action.text,
+					...(action.submit ? { submit: true } : {}),
+				});
 
 			case 'open-surface': {
 				const surface = resolveUiSurface(action.surface);

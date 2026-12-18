@@ -53,6 +53,7 @@ import {
 import { normalizedEditSimilarity } from '../stringUtils';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
 import {
+	matchDictation,
 	matchOperatorCommand,
 	normalizeCommandText,
 	spokenAddress,
@@ -141,7 +142,7 @@ function operatorActionKey(action: OperatorAction): string {
 		case 'open-tab':
 			return `open-tab:${action.tab}${action.url ? `:${action.url}` : ''}`;
 		case 'composer-input':
-			return `composer:${action.text}`;
+			return `composer:${action.submit ? 'send:' : ''}${action.text}`;
 		case 'terminal-input':
 			return `terminal:${action.submit ? 'run' : 'type'}:${action.text}`;
 		default:
@@ -1028,6 +1029,10 @@ function planTentative(
 
 /** One sentence that is one command, or null. */
 function planSingle(utterance: string, context: OperatorIntentContext): OperatorPlan | null {
+	// Words for a box are words, whatever they say: a step "dictate see you
+	// twice" types "see you twice" rather than reading a count.
+	const typed = matchDictation(utterance);
+	if (typed) return { kind: 'run', actions: [typed] };
 	// "Next tab twice": a count is explained only by a walk, so it is read first,
 	// and a count on anything else leaves the sentence unexplained.
 	const counted = splitCount(normalizeCommandText(utterance));
@@ -1117,6 +1122,11 @@ export function planOperatorIntent(
 	utterance: string,
 	context: OperatorIntentContext
 ): OperatorPlan | null {
+	// Words for a box are read whole, before any split: "dictate looks good, and
+	// send it" is one line to type, never "looks good" then a "send it" step.
+	const typed = matchDictation(utterance);
+	if (typed) return { kind: 'run', actions: [typed] };
+
 	// "Again" is a command only when what it repeats is known and safe to repeat.
 	if (AGAIN.test(normalizeCommandText(utterance))) return planAgain(context.lastActions);
 

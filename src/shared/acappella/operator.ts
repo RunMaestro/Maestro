@@ -92,8 +92,11 @@ export type OperatorAction =
 	| { kind: 'open-tab'; tab: OperatorTabKind; url?: string }
 	/** Close the tab in front, as its close button does (reopen brings it back). */
 	| { kind: 'close-tab' }
-	/** Stage text in the current AI composer without sending it. */
-	| { kind: 'composer-input'; text: string }
+	/**
+	 * Type into the box that has focus, or the composer of the tab in front, as
+	 * `maestro-cli nav type` does. `submit` sends it ("dictate ... and send it").
+	 */
+	| { kind: 'composer-input'; text: string; submit?: boolean }
 	/**
 	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
 	 * without it the text waits at the prompt ("type ..."). The session only
@@ -445,6 +448,57 @@ function matchTerminalInput(utterance: string): { text: string; submit: boolean 
 	return { text, submit: verb === 'run' || verb === 'execute' };
 }
 
+/** Courtesy words before a command, as written in a RAW utterance ("OK, ..."). */
+const RAW_LEAD = String.raw`^\s*(?:(?:ok|okay|hey|please|now)[\s,]+)*`;
+
+/** "Dictate <text>": the text as said, punctuation and casing kept. */
+const DICTATE = new RegExp(`${RAW_LEAD}dictate[\\s,:]+([\\s\\S]*?)\\s*$`, 'i');
+/** "... and send it" after dictated text: type it, then submit. */
+const DICTATE_SEND = /^([\s\S]*?)(?:^|[\s,]+)and\s+send\s+it[\s.!?]*$/i;
+/** The composer named outright: "type <text> into the input" (also "write" and "enter"). */
+const TYPE_INTO_COMPOSER = new RegExp(
+	`${RAW_LEAD}(?:type|write|enter)\\s+([\\s\\S]+?)\\s+(?:in|into)\\s+(?:the\\s+)?(?:current\\s+)?(?:input|message\\s+box|composer|tab\\s+input)[\\s.!?]*$`,
+	'i'
+);
+/**
+ * A box named by where it is: "type <text> here", "... in the box", "... into
+ * the field". Only "type" and "enter": "write the check in the field" is a
+ * request for an agent far more often than words for a box.
+ */
+const TYPE_INTO_BOX = new RegExp(
+	`${RAW_LEAD}(?:type|enter)\\s+([\\s\\S]+?)\\s+(?:here|(?:in|into)\\s+(?:the\\s+|this\\s+)?(?:current\\s+|focused\\s+)?(?:box|field|input|text\\s+(?:box|field)|search\\s+(?:box|field)))[\\s.!?]*$`,
+	'i'
+);
+
+/**
+ * Words to type into the box that has focus, or null. Read from the RAW
+ * utterance, so the text keeps the punctuation a recogniser wrote.
+ *
+ *   - "dictate <text>" types it; "dictate <text> and send it" also submits.
+ *   - "type <text> here", "... in the box", "... into the field", "... into the
+ *     input" type it and never submit.
+ *
+ * A bare "type <text>" or "write <text>" is never this: "type check the repo"
+ * and "write a test" are requests for an agent. Only the word "dictate" or a
+ * named place makes a sentence words for a box. A placed sentence keeps its
+ * text without the punctuation that ends the sentence, which belongs to the
+ * place; "dictate <text>" keeps all of it, since its text is the end.
+ */
+export function matchDictation(
+	utterance: string
+): Extract<OperatorAction, { kind: 'composer-input' }> | null {
+	const dictated = DICTATE.exec(utterance)?.[1];
+	if (dictated !== undefined) {
+		const send = DICTATE_SEND.exec(dictated);
+		const text = (send ? send[1] : dictated).replace(/[\s,]+$/, '');
+		if (!text) return null;
+		return { kind: 'composer-input', text, ...(send ? { submit: true } : {}) };
+	}
+	const placed = TYPE_INTO_COMPOSER.exec(utterance) ?? TYPE_INTO_BOX.exec(utterance);
+	const text = placed?.[1].replace(/[\s,]+$/, '');
+	return text ? { kind: 'composer-input', text } : null;
+}
+
 /** The interface command a whole (normalized) utterance is, or null. */
 function matchInterfaceCommand(text: string): OperatorAction | null {
 	const place = matchPlace(text);
@@ -569,6 +623,10 @@ export function matchOperatorCommand(
 	roster: readonly RosterAgent[],
 	surfaces: readonly UiSurface[] = UI_SURFACES
 ): OperatorAction | null {
+	// Words for a box first: whatever they say, they are the user's words.
+	const typed = matchDictation(utterance);
+	if (typed) return typed;
+
 	const text = normalizeCommandText(utterance);
 	if (!text) return null;
 
@@ -587,12 +645,6 @@ export function matchOperatorCommand(
 	if (UNREAD_WHATS_NEXT.test(text)) {
 		return { kind: 'navigate', request: { action: 'unread', direction: 'next' } };
 	}
-
-	const composer =
-		/^\s*(?:please\s+)?(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?(?:current\s+)?(?:input|message box|composer|tab input)\s*[.!?]?$/i.exec(
-			utterance
-		);
-	if (composer) return { kind: 'composer-input', text: composer[1] };
 
 	const terminal = matchTerminalInput(utterance);
 	if (terminal) return { kind: 'terminal-input', ...terminal };

@@ -518,6 +518,22 @@ describe('Operator composer input', () => {
 		expect(navigate).not.toHaveBeenCalled();
 	});
 
+	it('submits a dictated line through the same request with submit', async () => {
+		const { operate, bridge } = setup({
+			navigated: { typedInto: 'field', typedLabel: 'Commit message', submitted: true },
+		});
+		const result = await operate(
+			{ kind: 'composer-input', text: 'Fix the header, again.', submit: true },
+			{ roster: ROSTER }
+		);
+		expect(bridge.navigate).toHaveBeenCalledWith({
+			action: 'type',
+			text: 'Fix the header, again.',
+			submit: true,
+		});
+		expect(result).toEqual({ ok: true, spoken: 'Typed into Commit message and submitted it.' });
+	});
+
 	it('says which box took the text when one had focus', async () => {
 		const { operate } = setup({ navigated: { typedInto: 'field', typedLabel: 'Search files' } });
 		expect(

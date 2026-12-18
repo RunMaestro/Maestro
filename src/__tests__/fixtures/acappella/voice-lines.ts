@@ -395,6 +395,13 @@ export const COMMAND_LINES: CommandLine[] = [
 	{ line: 'Unread tabs.', expect: 'nav:unread-filter:tabs:on' },
 	{ line: 'Run npm test.', expect: 'terminal:run:npm test' },
 	{ line: 'Type git status.', expect: 'terminal:type:git status' },
+	// Dictating one line into the box that has focus.
+	{ line: 'Dictate see you at three.', expect: 'composer:see you at three.' },
+	{ line: 'Dictate looks good to me, and send it.', expect: 'composer:send:looks good to me' },
+	{ line: 'Type auth bug here.', expect: 'composer:auth bug' },
+	{ line: 'Type auth bug in the box.', expect: 'composer:auth bug' },
+	{ line: 'Type auth bug into the field.', expect: 'composer:auth bug' },
+	{ line: 'Type auth bug into the input.', expect: 'composer:auth bug' },
 	// An agent or tab by its place (phase 02, numbers).
 	{ line: 'Agent three.', expect: 'nav:agent:3' },
 	{ line: 'Third agent.', expect: 'nav:agent:3' },
@@ -489,6 +496,8 @@ export const REQUEST_LINES: string[] = [
 	'open settings is broken on the web build',
 	'what is running in the terminal and why is it slow',
 	'type check the repo',
+	'write a function that dictates the order',
+	'type the user id as a string, not a number',
 	'write a test for the next tab shortcut',
 	'find the file where we register shortcuts and add one',
 	'clear the filters before each test',

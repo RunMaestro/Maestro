@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	OPERATOR_NOTHING_UNREAD,
 	isNavigationDecision,
+	matchDictation,
 	matchOperatorCommand,
 	matchTerminalRunAnswer,
 	navigationAction,
@@ -565,5 +566,63 @@ describe('Operator typing', () => {
 			text: 'Review this change',
 		});
 		expect(matchOperatorCommand('Review this change', ROSTER)).toBeNull();
+	});
+
+	it('types "dictate <text>" as said, punctuation and casing kept, without submitting', () => {
+		expect(matchDictation('Dictate Hello, world. How are you?')).toEqual({
+			kind: 'composer-input',
+			text: 'Hello, world. How are you?',
+		});
+		expect(matchDictation('OK, dictate: ship it on Friday!')).toEqual({
+			kind: 'composer-input',
+			text: 'ship it on Friday!',
+		});
+		expect(matchOperatorCommand('dictate the release notes', ROSTER)).toEqual({
+			kind: 'composer-input',
+			text: 'the release notes',
+		});
+	});
+
+	it('submits "dictate <text> and send it"', () => {
+		expect(matchDictation('Dictate looks good to me, and send it.')).toEqual({
+			kind: 'composer-input',
+			text: 'looks good to me',
+			submit: true,
+		});
+		expect(matchDictation('dictate LGTM and send it')).toEqual({
+			kind: 'composer-input',
+			text: 'LGTM',
+			submit: true,
+		});
+	});
+
+	it.each([
+		['Type auth bug here.', 'auth bug'],
+		['type auth bug in the box', 'auth bug'],
+		['Type auth bug into the field.', 'auth bug'],
+		['type auth bug into the input', 'auth bug'],
+		['enter auth bug in the search box', 'auth bug'],
+		['Please type fix: the header, into the current input.', 'fix: the header'],
+		['write Review this change into the message box', 'Review this change'],
+	])('types "%s" without submitting', (line, text) => {
+		expect(matchDictation(line)).toEqual({ kind: 'composer-input', text });
+	});
+
+	it.each([
+		// A bare "type" or "write" is a request for an agent.
+		'type check the repo',
+		'write a test',
+		'type the user id as a string, not a number',
+		'write a function that dictates the order',
+		// "write" needs the composer named; a box by place takes only "type".
+		'write the validation in the field',
+		'write the check here',
+		// "Dictate" alone arms dictation mode; "dictated" is a word in a sentence.
+		'dictate',
+		'Dictate.',
+		'dictated the terms to the vendor',
+		'dictate, and send it',
+	])('leaves "%s" alone', (line) => {
+		expect(matchDictation(line)).toBeNull();
 	});
 });

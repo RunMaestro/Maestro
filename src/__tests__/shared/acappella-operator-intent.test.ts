@@ -24,6 +24,7 @@ import {
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
 import type { OperatorAction } from '../../shared/acappella/operator';
+import { operatorPlanActs } from '../../shared/acappella/voice-mode';
 import { agent, COMMANDS, ROSTER } from '../fixtures/acappella/voice-lines';
 
 const context = { roster: ROSTER, commands: COMMANDS };
@@ -435,6 +436,55 @@ describe('planOperatorIntent: commands that remove something', () => {
 		['remove this agent', 'removeAgent', 'Remove Agent: acappella+. Say yes to confirm.'],
 	])('asks before %s', (utterance, id, question) => {
 		expect(plan(utterance)).toEqual({ kind: 'confirm', action: run(id), question });
+	});
+});
+
+describe('planOperatorIntent: dictating one line', () => {
+	const typing = (text: string, submit?: boolean) => [
+		{ kind: 'composer-input', text, ...(submit ? { submit: true } : {}) },
+	];
+
+	it.each([
+		['Dictate Hello, world. How are you?', typing('Hello, world. How are you?')],
+		['dictate looks good to me, and send it.', typing('looks good to me', true)],
+		['Type auth bug here.', typing('auth bug')],
+		['type auth bug in the box', typing('auth bug')],
+		['type auth bug into the field', typing('auth bug')],
+		['type auth bug into the input', typing('auth bug')],
+		// The text is words, whatever it says: no count, no steps, no length cap.
+		['dictate see you twice', typing('see you twice')],
+		['dictate open settings and then next tab', typing('open settings and then next tab')],
+		[
+			'dictate the migration ran twice on staging because the lock was released before the second worker started',
+			typing(
+				'the migration ran twice on staging because the lock was released before the second worker started'
+			),
+		],
+	])('types "%s"', (utterance, expected) => {
+		expect(actions(utterance)).toEqual(expected);
+	});
+
+	it('acts at once in every scope the Operator reaches, with no confirmation and no early end', () => {
+		for (const utterance of ['dictate hello', 'dictate hello and send it', 'type hello here']) {
+			const result = plan(utterance);
+			expect(result?.kind, utterance).toBe('run');
+			expect(operatorPlanActs(result, 'full'), utterance).toBe(true);
+			expect(operatorPlanActs(result, 'certain'), utterance).toBe(true);
+			expect(operatorPlanActs(result, 'none'), utterance).toBe(false);
+			expect(isInstantPlan(result), utterance).toBe(false);
+		}
+	});
+
+	it.each([
+		'type check the repo',
+		'write a test',
+		'write a function that dictates the order',
+		'type the user id as a string, not a number',
+		'write the validation in the field',
+		'dictate',
+	])('never reads "%s" as typing', (utterance) => {
+		const result = plan(utterance);
+		expect(operatorPlanActs(result, 'certain'), JSON.stringify(result)).toBe(false);
 	});
 });
 
