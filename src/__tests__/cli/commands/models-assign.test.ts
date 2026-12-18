@@ -303,7 +303,7 @@ describe('models assign / tasks commands', () => {
 			expect(parsed.modelMap.agent).toMatchObject({
 				spec: 'provider',
 				source: 'Session provider',
-				tasks: ['Summaries'],
+				tasks: ['Summaries', "Director's Notes"],
 			});
 			expect(parsed.modelMap.housekeeping.tasks).toContain('Tab naming');
 			expect(parsed.modelMap.housekeeping.tasks).toContain('Git drafts');

@@ -283,10 +283,9 @@ describe('PeerAgentsSection', () => {
 			expect(groupCheckbox()).not.toBeChecked();
 			expect(square('Consult peers in my group')).toBeDisabled();
 			expect(square('Delegate to peers in my group')).toBeDisabled();
-			// The sub-group leads grant needs a group too, and says the same.
 			expect(
 				screen.getAllByText('This agent is not in a group. Put it in one to use this.')
-			).toHaveLength(2);
+			).toHaveLength(1);
 		});
 
 		it('is enabled in a group and counts the other members, not the agent itself', () => {

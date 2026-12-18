@@ -291,6 +291,9 @@ vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 }));
 vi.mock('../../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
+	// Session start asks whether voice routing runs on System One (the thought-end
+	// judge), which reads the Local Models assignments from the settings store.
+	getSettingsStore: vi.fn(() => settingsStore),
 }));
 
 import * as fsPromises from 'fs/promises';

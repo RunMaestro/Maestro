@@ -267,6 +267,7 @@ describe('LocalModelsAssignmentsSection', () => {
 			localModelAssignments: {
 				'tab-summary': { type: 'housekeeping-model' },
 				'git-drafts': { type: 'off' },
+				'directors-notes': { type: 'off' },
 			},
 		});
 		render(<Section />);

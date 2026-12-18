@@ -350,7 +350,7 @@ describe('resolveLocalModelAssignment', () => {
 				type: 'off',
 			});
 			expect(inheritsProviderWithoutAgentPath(undefined, id, DEFAULT_MODEL_MAP)).toBe(
-				id === 'git-drafts' ? 'agent' : 'housekeeping'
+				AGENT_MODEL_DEFAULT_TASKS.includes(id) ? 'agent' : 'housekeeping'
 			);
 		}
 		for (const id of AGENT_PATH_TASKS) {

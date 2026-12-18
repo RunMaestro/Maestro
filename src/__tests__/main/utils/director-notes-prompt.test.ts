@@ -281,7 +281,8 @@ describe('buildDirectorNotesLocalSynopsisPrompt', () => {
 			}
 		);
 		expect(result.prompt).not.toContain('Local work');
-		expect(result.prompt).toContain('### Session "Build (studio)"');
+		// Agent names are sanitized for the prompt, so the parentheses drop out.
+		expect(result.prompt).toContain('### Session "Build studio"');
 		expect(result.prompt).toContain('other hosts (studio)');
 	});
 
