@@ -850,6 +850,7 @@ export async function bootstrapPlugins(
 			activeTabId: tabId,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
+			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 			unifiedTabOrder: [
@@ -881,6 +882,7 @@ export async function bootstrapPlugins(
 		...(tabId ? { activeTabId: tabId } : {}),
 		activeFileTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		activeTerminalTabId: null,
 		inputMode: 'ai',
 		activeGroupId: null,
@@ -926,6 +928,7 @@ export async function bootstrapPlugins(
 					activeTerminalTabId: tabId,
 					activeFileTabId: null,
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					inputMode: 'terminal',
 				};
 			}

@@ -107,6 +107,9 @@ export interface InterruptTurnOptions {
 	confirmForceKill?: () => boolean;
 }
 
+/** The system note a force-killed turn ends with (Stop's is `TURN_CANCELED_NOTE`). */
+export const TURN_FORCE_KILLED_NOTE = 'Process forcefully terminated';
+
 /** The question the desktop asks before it force-kills a turn that ignored Stop. */
 const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
@@ -395,7 +398,7 @@ export async function interruptTurn(
 			targets.map((id) => window.maestro.process.kill(id))
 		);
 		if (killResults[0].status === 'rejected') throw killResults[0].reason;
-		settle(systemLog('Process forcefully terminated'), true);
+		settle(systemLog(TURN_FORCE_KILLED_NOTE), true);
 		return done(true);
 	} catch (killError: unknown) {
 		logger.error('Failed to kill process:', undefined, killError);

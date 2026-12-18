@@ -62,6 +62,32 @@ describe('ModalTabStrip', () => {
 		]);
 	});
 
+	it('shows a dim count after a label only when the tab has one', () => {
+		renderStrip('general', vi.fn(), [
+			{ id: 'general', label: 'General', count: 3 },
+			{ id: 'provider', label: 'Provider', count: 0 },
+			{ id: 'ssh', label: 'SSH' },
+		]);
+		expect(screen.getByTestId('edit-agent-tab-general-count').textContent).toBe('3');
+		expect(screen.getByTestId('edit-agent-tab-provider-count').textContent).toBe('0');
+		expect(screen.queryByTestId('edit-agent-tab-ssh-count')).toBeNull();
+	});
+
+	it('shows an accent unread badge in place of the count, and nothing at zero', () => {
+		renderStrip('general', vi.fn(), [
+			{ id: 'general', label: 'General', unread: 150, count: 3 },
+			{ id: 'provider', label: 'Provider', unread: 0 },
+			{ id: 'ssh', label: 'SSH' },
+		]);
+		const badge = screen.getByTestId('edit-agent-tab-general-unread');
+		expect(badge.textContent).toBe('99+');
+		expect(badge.getAttribute('aria-label')).toBe('150 unread messages');
+		expect(badge.style.color).toBeTruthy();
+		expect(screen.queryByTestId('edit-agent-tab-general-count')).toBeNull();
+		expect(screen.queryByTestId('edit-agent-tab-provider-unread')).toBeNull();
+		expect(screen.queryByTestId('edit-agent-tab-ssh-unread')).toBeNull();
+	});
+
 	it('can pin the strip above scrolling content with an opaque themed background', () => {
 		const props = {
 			theme: mockTheme,
@@ -153,6 +179,38 @@ describe('ModalTabStrip', () => {
 		// A render that does not move the selection scrolls nothing.
 		rerender(<ModalTabStrip {...props} activeTab="general" />);
 		expect(scrollIntoView).toHaveBeenCalledTimes(2);
+	});
+
+	it('shares the width between smaller tabs when compact', () => {
+		const { rerender } = render(
+			<ModalTabStrip
+				theme={mockTheme}
+				tabs={TABS}
+				activeTab="general"
+				onChange={vi.fn()}
+				label="Collaborate"
+				idPrefix="side"
+			/>
+		);
+		const regular = screen.getByRole('tab', { name: 'General' });
+		expect(regular).toHaveClass('text-sm');
+		expect(regular).not.toHaveClass('flex-1');
+
+		rerender(
+			<ModalTabStrip
+				theme={mockTheme}
+				tabs={TABS}
+				activeTab="general"
+				onChange={vi.fn()}
+				label="Collaborate"
+				idPrefix="side"
+				density="compact"
+			/>
+		);
+		for (const tab of screen.getAllByRole('tab')) {
+			expect(tab).toHaveClass('flex-1', 'text-xs');
+			expect(tab).not.toHaveClass('text-sm');
+		}
 	});
 
 	it('draws an error dot only on a tab that has an error', () => {

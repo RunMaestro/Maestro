@@ -70,6 +70,7 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	maestroRun: 'MaestroRun',
 	throughputGauge: 'Throughput Gauge',
 	dataview: 'Dataview',
+	sketchBook: 'Sketch Book',
 	promptLinks: 'Prompt Links',
 	crew: 'Maestro Crew',
 	recall: 'Recall',

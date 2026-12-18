@@ -70,6 +70,8 @@ export interface IpcProcessConfig extends BaseProcessConfig {
 	/** Ephemeral enqueue configuration check, never a native binding or admission. */
 	expectedGrokSpawnSelection?: GrokSpawnSelectionFingerprint | null;
 	readOnlyMode?: boolean;
+	/** A Sketch Book restricted turn: read-only with the provider's sketch recipe (restricted-posture.ts). */
+	sketchRestricted?: boolean;
 	yoloMode?: boolean;
 	// Per-session overrides (take precedence over agent-level config)
 	sessionCustomPath?: string;

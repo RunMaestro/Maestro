@@ -277,6 +277,20 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Show/Hide Throughput Gauge',
 		keys: ['Alt', 'Meta', 'Shift', 't'],
 	},
+	// K for sKetch: Opt+Cmd+S is Snooze Tab and Opt+Cmd+D hides the macOS Dock,
+	// so the Sketch Book takes the free K in the same Opt+Cmd family.
+	newSketchBook: {
+		id: 'newSketchBook',
+		label: 'New Sketch Book',
+		keys: ['Alt', 'Meta', 'k'],
+	},
+	// The list of every sketch takes the Shift sibling of New Sketch Book, the
+	// way the Throughput Gauge sits beside the Tab Switcher.
+	showSketchBooks: {
+		id: 'showSketchBooks',
+		label: 'Show Sketch Books',
+		keys: ['Alt', 'Meta', 'Shift', 'k'],
+	},
 	// L for Link. Opt+Cmd+L is System Logs and Cmd+Shift+L is taken, so the
 	// four-key chord is the free one in the L family. Inert unless the Prompt
 	// Links Encore Feature is on.
@@ -631,6 +645,29 @@ export const FIXED_SHORTCUTS: Record<string, Shortcut> = {
 		id: 'filePreviewForward',
 		label: 'File Preview: Go Forward',
 		keys: ['Meta', 'ArrowRight'],
+	},
+	// I for Invite. Fires only while focus is inside a Sketch tab
+	// (`SketchTab.tsx`). Cmd+Shift+C is Browser Design Mode, and Excalidraw
+	// binds no action to Cmd+Shift+I (its eyedropper is a bare I).
+	sketchBookCollaborate: {
+		id: 'sketchBookCollaborate',
+		label: 'Sketch Book: Collaborate',
+		keys: ['Meta', 'Shift', 'i'],
+	},
+	// Excalidraw's Add link (Cmd+K) and Open (Cmd+O) chords stay Quick Actions
+	// and Switch Agent on the canvas, so the two actions move here
+	// (`sketchKeyboard.ts` replays Excalidraw's chord to it). Canvas only, like
+	// Collaborate; neither chord is bound anywhere else, nor by Excalidraw.
+	// Opt+Cmd, never a bare Opt+letter, which types a character on macOS.
+	sketchBookAddLink: {
+		id: 'sketchBookAddLink',
+		label: 'Sketch Book: Add Link',
+		keys: ['Alt', 'Meta', 'b'],
+	},
+	sketchBookOpenFile: {
+		id: 'sketchBookOpenFile',
+		label: 'Sketch Book: Open File',
+		keys: ['Alt', 'Meta', 'o'],
 	},
 	renameAgentSession: {
 		id: 'renameAgentSession',

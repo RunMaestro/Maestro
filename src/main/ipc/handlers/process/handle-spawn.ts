@@ -172,6 +172,7 @@ import {
 	applyCopilotPreamble,
 } from '../../../../shared/maestro-lib/turns/args';
 import { cleanupSessionRelay, preparePermissionRelayArgs } from '../../../permission-relay';
+import { resolveSketchRestrictedLaunch } from '../../../sketch/sketch-restricted-launch';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -627,11 +628,27 @@ async function handleProcessSpawnImpl(
 		: launchAgent;
 	const launchRunOn = turnRunOnTarget({ runOn: config.runOnOverride }, providerAgent?.runOn);
 
+	// The legacy readOnlyMode flag counts only when permissionMode is unset.
+	const effectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
+	const isReadOnly = effectivePermissionMode === 'readonly';
+
+	// A Sketch Book restricted turn on a provider with its own recipe (Claude
+	// Code): the recipe replaces the read-only args, and custom args and
+	// Additional Directories stay off (sketch-restricted-launch.ts).
+	const sketchRestricted = await resolveSketchRestrictedLaunch({
+		sketchRestricted: config.sketchRestricted,
+		readOnly: isReadOnly,
+		toolType: config.toolType,
+		agentId: launchAgentId,
+	});
+
 	const claudeContext = await resolveClaudeSpawnContext(config, agent, {
 		sessionsStore: deps.sessionsStore,
 		settingsStore,
 		envLayers: claudeEnvLayers,
 		runOn: launchRunOn,
+		forceApiMode: sketchRestricted !== null,
 	});
 	signal.throwIfAborted();
 	const contextRefusal = refuseGrokSelection();
@@ -644,6 +661,17 @@ async function handleProcessSpawnImpl(
 		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
+	// The one way a Claude turn still reaches the TUI in API mode: the Path
+	// field names a maestro-p binary. A restricted sketch turn's posture is its
+	// command line, so it never runs through anything that may rewrite it.
+	if (sketchRestricted && claudeResolvedMode === 'interactive') {
+		reportSpawnRefusal(
+			deps,
+			config.sessionId,
+			"Sketch Book runs a restricted turn on `claude --print`, and this agent's Path points at maestro-p. Point the agent's Path at claude to run restricted sketch turns."
+		);
+		return { success: false, pid: 0 };
+	}
 	// Codex transport (app-server default, exec opt-out), read from the persisted
 	// agent record so a stale renderer cannot route the turn differently from
 	// what is saved. Handed to ProcessManager.spawn() below.
@@ -663,9 +691,6 @@ async function handleProcessSpawnImpl(
 		resolveHarnessControlSpawnMode(config, baseSessionId, deps.sessionsStore, config.sessionId),
 		'current'
 	);
-	const effectivePermissionMode =
-		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
-	const isReadOnly = effectivePermissionMode === 'readonly';
 	const isLocalWorkbenchNative =
 		ompWorkbenchEnabled && isWorkbenchNativeHarness(agent?.id) && !isSshEnabled;
 	if (isLocalWorkbenchNative && ompWorkbenchSettings?.autoNativeOmp) {
@@ -694,11 +719,12 @@ async function handleProcessSpawnImpl(
 			(config.prompt !== undefined || (!config.agentSessionId && !!config.appendSystemPrompt)),
 		cwd: config.cwd,
 		readOnlyMode: config.readOnlyMode,
+		readOnlyArgsOverride: sketchRestricted?.readOnlyArgsOverride,
 		modelId: config.modelId,
 		yoloMode: config.yoloMode,
 		permissionMode: config.permissionMode,
 		agentSessionId: config.agentSessionId,
-		additionalDirectories: config.sessionAdditionalDirectories,
+		additionalDirectories: sketchRestricted ? undefined : config.sessionAdditionalDirectories,
 	});
 
 	// Apply agent config options and session overrides (session-level wins).
@@ -709,6 +735,7 @@ async function handleProcessSpawnImpl(
 		sessionCustomArgs: config.sessionCustomArgs,
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
 		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+		omitCustomArgs: sketchRestricted !== null,
 	};
 	const configResolution = applyAgentConfigOverrides(agent, finalArgs, baseOverrideInput);
 	finalArgs = configResolution.args;

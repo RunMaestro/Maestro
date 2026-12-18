@@ -10,6 +10,7 @@ import {
 import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { createSketchInSession } from '../../services/sketchTabs';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
@@ -50,7 +51,9 @@ import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
+import { forwardKeyToMainHandler } from '../../utils/keyForwarding';
 import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 
@@ -1261,6 +1264,19 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useThroughputGaugeStore.getState().toggle();
 				trackShortcut('toggleThroughputGauge');
+			} else if (ctx.isShortcut(e, 'newSketchBook') && canUseSketchBook(ctx.encoreFeatures)) {
+				// A sketch belongs to an agent, so it needs one on screen; a group
+				// chat owns the main panel and has no tab strip to open it in.
+				e.preventDefault();
+				if (activeSession && !ctx.activeGroupChatId) {
+					void createSketchInSession(activeSession.id);
+					trackShortcut('newSketchBook');
+				}
+			} else if (ctx.isShortcut(e, 'showSketchBooks') && canUseSketchBook(ctx.encoreFeatures)) {
+				// Every agent's sketches, so unlike New Sketch Book it needs no agent on screen.
+				e.preventDefault();
+				useModalStore.getState().openModal('sketchBooks');
+				trackShortcut('showSketchBooks');
 			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
 				e.preventDefault();
 				useModalStore.getState().openModal('recall');
@@ -1616,14 +1632,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					ctx.mainPanelRef?.current?.reloadBrowserTab();
 					return;
 				}
-				// Cmd+W: Close the active tab (AI, file, browser, or terminal) via unified handler
+				// Cmd+W: Close the active tab (AI, file, browser, sketch, or terminal) via unified handler
 				if (ctx.isTabShortcut(e, 'closeTab')) {
 					e.preventDefault();
 					const closeResult = ctx.handleCloseCurrentTab();
 
 					if (closeResult.type === 'file') {
 						trackShortcut('closeTab');
-					} else if (closeResult.type === 'browser') {
+					} else if (closeResult.type === 'browser' || closeResult.type === 'sketch') {
 						trackShortcut('closeTab');
 					} else if (closeResult.type === 'terminal' && closeResult.tabId) {
 						ctx.handleCloseTerminalTab(closeResult.tabId);
@@ -1775,7 +1791,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const isAiChatTabActive =
 					activeSession.inputMode === 'ai' &&
 					!activeSession.activeFileTabId &&
-					!activeSession.activeBrowserTabId;
+					!activeSession.activeBrowserTabId &&
+					!activeSession.activeSketchTabId;
 				if (isAiChatTabActive) {
 					if (ctx.isTabShortcut(e, 'toggleReadOnlyMode')) {
 						e.preventDefault();
@@ -2032,18 +2049,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 			}
 
-			window.dispatchEvent(
-				new KeyboardEvent('keydown', {
-					key: input.key,
-					code: input.code,
-					metaKey: input.meta,
-					ctrlKey: input.control,
-					altKey: input.alt,
-					shiftKey: input.shift,
-					bubbles: true,
-					cancelable: true,
-				})
-			);
+			forwardKeyToMainHandler({
+				key: input.key,
+				code: input.code,
+				metaKey: input.meta,
+				ctrlKey: input.control,
+				altKey: input.alt,
+				shiftKey: input.shift,
+			});
 		});
 	}, []);
 

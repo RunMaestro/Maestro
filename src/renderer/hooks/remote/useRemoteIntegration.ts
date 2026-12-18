@@ -73,6 +73,8 @@ import {
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
+import { runRemoteSketchCommand } from '../../services/sketchRemoteCommands';
+import { useSketchSessionStore } from '../../stores/sketchSessionStore';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
@@ -1869,7 +1871,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				(request) => runRemoteChatShellCommand(request),
 				logRpcFailure('Chat shell command failed')
 			),
+			// `maestro-cli sketch new|open|export`: main asks the window that owns the
+			// agent to open the sketch tab, or to draw a PNG or SVG (Excalidraw needs a
+			// DOM). The runner answers every path, a failure included.
+			bindRemoteRpc(
+				window.maestro.sketch.onRemoteCommand,
+				window.maestro.sketch.sendRemoteCommandResponse,
+				(request) => runRemoteSketchCommand(request),
+				logRpcFailure('Sketch command failed')
+			),
 		];
+
+		// An agent called a sketch tool: the Sketch tab and its chip show it
+		// working until the turn that made the call ends (`useSketchAgentWork()`).
+		const unsubscribeSketchActivity = window.maestro.sketch.onAgentActivity((activity) =>
+			useSketchSessionStore.getState().noteSketchAgentActivity(activity)
+		);
 
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
@@ -2365,6 +2382,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReopenTab();
 			unsubscribeRenameTab();
 			unsubscribeStarTab();
+			unsubscribeSketchActivity();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();

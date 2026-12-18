@@ -73,3 +73,29 @@ export { updateGroupSettings } from '../update-group-settings';
 export { runGroupLifecycle } from '../run-group-lifecycle';
 export { delegationGraph } from '../delegation-graph';
 export { agentFootprint } from '../agent-footprint';
+export {
+	sketchAudit,
+	sketchBotDecision,
+	sketchBotPolicy,
+	sketchChat,
+	sketchDelete,
+	sketchExport,
+	sketchKick,
+	sketchLink,
+	sketchList,
+	sketchNew,
+	sketchOpen,
+	sketchOwner,
+	sketchRead,
+	sketchRename,
+	sketchRequests,
+	sketchResetLink,
+	sketchRevokeLink,
+	sketchRotate,
+	sketchScreeningConsent,
+	sketchShare,
+	sketchStats,
+	sketchUnlock,
+	sketchUnshare,
+	sketchUnsuspend,
+} from '../sketch';

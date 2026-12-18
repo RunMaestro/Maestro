@@ -3,6 +3,7 @@ import { newEmptyTranscript } from '../../../shared/sessionTranscript';
 // These helpers manage AITab state within Maestro sessions
 
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { SketchTab } from '../../../shared/sketch/types';
 import {
 	Session,
 	AITab,
@@ -61,12 +62,14 @@ import {
 	aiTabFocusFields,
 	fileTabFocusFields,
 	browserTabFocusFields,
+	sketchTabFocusFields,
 	terminalTabFocusFields,
 	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
 	setShowThinkingFields,
+	standaloneFocusPatch,
 } from './focusFields';
 import {
 	groupFocusFields,
@@ -91,14 +94,23 @@ export {
 	aiTabFocusFields,
 	fileTabFocusFields,
 	browserTabFocusFields,
+	sketchTabFocusFields,
 	terminalTabFocusFields,
 	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
 	setShowThinkingFields,
+	standaloneFocusPatch,
 };
 export { groupFocusFields, resolveFocusedPaneTabRef, findGroupPaneForTab };
+export {
+	createSketchTab,
+	getSketchTabLabel,
+	openSketchTab,
+	renameSketchTab,
+	type OpenSketchTabResult,
+} from './sketchTabs';
 
 /**
  * Reveal a hidden AI tab, permanently. Called when the user deliberately opens a
@@ -149,6 +161,7 @@ export function buildUnifiedTabs(session: Session): UnifiedTab[] {
 	);
 	const fileTabMap = new Map((filePreviewTabs || []).map((tab) => [tab.id, tab]));
 	const browserTabMap = new Map((browserTabs || []).map((tab) => [tab.id, tab]));
+	const sketchTabMap = new Map((session.sketchTabs || []).map((tab) => [tab.id, tab]));
 	const terminalTabMap = new Map((terminalTabs || []).map((tab) => [tab.id, tab]));
 	// Groups are the 5th unified tab type: a tiled group appears as a single chip
 	// referenced by a `group` ref in the order. Resolve those refs to their TabGroup.
@@ -176,6 +189,12 @@ export function buildUnifiedTabs(session: Session): UnifiedTab[] {
 				result.push({ type: 'browser', id: ref.id, data: tab });
 				browserTabMap.delete(ref.id);
 			}
+		} else if (ref.type === 'sketch') {
+			const tab = sketchTabMap.get(ref.id);
+			if (tab) {
+				result.push({ type: 'sketch', id: ref.id, data: tab });
+				sketchTabMap.delete(ref.id);
+			}
 		} else if (ref.type === 'group') {
 			const group = groupMap.get(ref.id);
 			if (group) {
@@ -200,6 +219,9 @@ export function buildUnifiedTabs(session: Session): UnifiedTab[] {
 	}
 	for (const [id, tab] of browserTabMap) {
 		result.push({ type: 'browser', id, data: tab });
+	}
+	for (const [id, tab] of sketchTabMap) {
+		result.push({ type: 'sketch', id, data: tab });
 	}
 	for (const [id, tab] of terminalTabMap) {
 		result.push({ type: 'terminal', id, data: tab });
@@ -227,7 +249,7 @@ export function buildUnifiedTabs(session: Session): UnifiedTab[] {
  */
 export function ensureInUnifiedTabOrder(
 	unifiedTabOrder: UnifiedTabRef[],
-	type: 'ai' | 'file' | 'browser' | 'terminal',
+	type: 'ai' | 'file' | 'browser' | 'sketch' | 'terminal',
 	id: string
 ): UnifiedTabRef[] {
 	const exists = unifiedTabOrder.some((ref) => ref.type === type && ref.id === id);
@@ -248,12 +270,14 @@ export function getRepairedUnifiedTabOrder(session: Session): UnifiedTabRef[] {
 	const aiTabs = session.aiTabs || [];
 	const fileTabs = session.filePreviewTabs || [];
 	const browserTabs = session.browserTabs || [];
+	const sketchTabs = session.sketchTabs || [];
 	const terminalTabs = session.terminalTabs || [];
 
 	// Build sets of IDs that actually exist (for pruning stale entries)
 	const liveAiIds = new Set(aiTabs.map((t) => t.id));
 	const liveFileIds = new Set(fileTabs.map((t) => t.id));
 	const liveBrowserIds = new Set(browserTabs.map((t) => t.id));
+	const liveSketchIds = new Set(sketchTabs.map((t) => t.id));
 	const liveTerminalIds = new Set(terminalTabs.map((t) => t.id));
 	// Groups are the 5th unified type: a `group` ref is live while its TabGroup
 	// exists. Tabs tiled INTO a group are represented by the group ref, so they must
@@ -280,6 +304,7 @@ export function getRepairedUnifiedTabOrder(session: Session): UnifiedTabRef[] {
 		if (ref.type === 'ai') return liveAiIds.has(ref.id);
 		if (ref.type === 'file') return liveFileIds.has(ref.id);
 		if (ref.type === 'browser') return liveBrowserIds.has(ref.id);
+		if (ref.type === 'sketch') return liveSketchIds.has(ref.id);
 		if (ref.type === 'group') return liveGroupIds.has(ref.id);
 		return liveTerminalIds.has(ref.id);
 	});
@@ -288,11 +313,13 @@ export function getRepairedUnifiedTabOrder(session: Session): UnifiedTabRef[] {
 	const aiIdsInOrder = new Set<string>();
 	const fileIdsInOrder = new Set<string>();
 	const browserIdsInOrder = new Set<string>();
+	const sketchIdsInOrder = new Set<string>();
 	const terminalIdsInOrder = new Set<string>();
 	for (const ref of prunedOrder) {
 		if (ref.type === 'ai') aiIdsInOrder.add(ref.id);
 		else if (ref.type === 'file') fileIdsInOrder.add(ref.id);
 		else if (ref.type === 'browser') browserIdsInOrder.add(ref.id);
+		else if (ref.type === 'sketch') sketchIdsInOrder.add(ref.id);
 		else terminalIdsInOrder.add(ref.id);
 	}
 
@@ -313,6 +340,11 @@ export function getRepairedUnifiedTabOrder(session: Session): UnifiedTabRef[] {
 	for (const tab of browserTabs) {
 		if (!browserIdsInOrder.has(tab.id) && !groupMemberKeys.has(`browser:${tab.id}`)) {
 			orphanedRefs.push({ type: 'browser', id: tab.id });
+		}
+	}
+	for (const tab of sketchTabs) {
+		if (!sketchIdsInOrder.has(tab.id) && !groupMemberKeys.has(`sketch:${tab.id}`)) {
+			orphanedRefs.push({ type: 'sketch', id: tab.id });
 		}
 	}
 	for (const tab of terminalTabs) {
@@ -709,17 +741,19 @@ export function filterUnifiedTabOrderForUnread(
 }
 
 /**
- * Shared predicate: does this file, browser or terminal tab pass the "unread"
- * filter? They have no unread state, so each kind passes only when its opt-in
- * setting is on, or when it is the active tab of its kind (never hide what the
- * user is looking at). TabBar and the keyboard filter both ask here.
+ * Shared predicate: does this file, browser, sketch or terminal tab pass the
+ * "unread" filter? They have no unread state, so each kind passes only when its
+ * opt-in setting is on, or when it is the active tab of its kind (never hide what
+ * the user is looking at). A sketch has no opt-in setting yet, so only the active
+ * one stays. TabBar and the keyboard filter both ask here.
  */
 export function nonAiTabPassesUnreadFilter(
-	kind: 'file' | 'browser' | 'terminal',
+	kind: 'file' | 'browser' | 'sketch' | 'terminal',
 	tabId: string,
 	active: {
 		activeFileTabId?: string | null;
 		activeBrowserTabId?: string | null;
+		activeSketchTabId?: string | null;
 		activeTerminalTabId?: string | null;
 	},
 	settings: {
@@ -733,6 +767,8 @@ export function nonAiTabPassesUnreadFilter(
 			return settings.showFilePreviewsInUnreadFilter || tabId === active.activeFileTabId;
 		case 'browser':
 			return settings.showBrowserTabsInUnreadFilter || tabId === active.activeBrowserTabId;
+		case 'sketch':
+			return tabId === (active.activeSketchTabId ?? null);
 		case 'terminal':
 			return settings.showTerminalTabsInUnreadFilter || tabId === active.activeTerminalTabId;
 	}
@@ -887,7 +923,7 @@ export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): 
 /**
  * Keep this client's selection valid after replacing or merging its tab
  * inventory. A selection whose tab is gone is dropped, in the precedence the
- * `*FocusFields` helpers write (terminal, file, browser, AI). When that leaves
+ * `*FocusFields` helpers write (terminal, file, browser, sketch, AI). When that leaves
  * nothing in front and there is no visible AI tab to fall back to, it lands on
  * a tab that is still there, as closing a tab does.
  */
@@ -903,6 +939,15 @@ export function getValidTabSelection(session: Session) {
 		session.browserTabs?.some((tab) => tab.id === session.activeBrowserTabId)
 			? session.activeBrowserTabId
 			: null;
+	// A sketch tab renders in AI mode below file and browser, and only while its
+	// tab still exists.
+	const activeSketchTabId =
+		!terminalMode &&
+		!activeFileTabId &&
+		!activeBrowserTabId &&
+		session.sketchTabs?.some((tab) => tab.id === session.activeSketchTabId)
+			? (session.activeSketchTabId ?? null)
+			: null;
 	let activeTerminalTabId = session.terminalTabs?.some(
 		(tab) => tab.id === session.activeTerminalTabId
 	)
@@ -915,6 +960,7 @@ export function getValidTabSelection(session: Session) {
 		inputMode !== 'terminal' &&
 		!activeFileTabId &&
 		!activeBrowserTabId &&
+		!activeSketchTabId &&
 		(!aiTab || isAiTabHidden(aiTab));
 	if (nothingInFront) {
 		if (session.filePreviewTabs?.[0]) {
@@ -931,6 +977,9 @@ export function getValidTabSelection(session: Session) {
 		activeTabId: aiTab?.id ?? '',
 		activeFileTabId,
 		activeBrowserTabId,
+		// Only written when the session tracks one, so a session from before Sketch
+		// Book keeps its shape.
+		...(session.activeSketchTabId !== undefined ? { activeSketchTabId } : {}),
 		activeTerminalTabId,
 		inputMode,
 	};
@@ -1582,7 +1631,8 @@ export function closeTab(
 	const otherTabCount =
 		(session.filePreviewTabs?.length ?? 0) +
 		(session.terminalTabs?.length ?? 0) +
-		(session.browserTabs?.length ?? 0);
+		(session.browserTabs?.length ?? 0) +
+		(session.sketchTabs?.length ?? 0);
 
 	let newActiveTabId = session.activeTabId;
 	// Fallback unified tab ref when the closed tab was active - may be terminal or file
@@ -1773,6 +1823,7 @@ export function restoreOrphanedTab(
 			activeTabId: orphan.id,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
+			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 			unifiedTabOrder: ensureInUnifiedTabOrder(session.unifiedTabOrder || [], 'ai', orphan.id),
@@ -1977,6 +2028,7 @@ function closeUnifiedNonAiTab(
 		const noFallbackFocus: Partial<Session> = {
 			activeFileTabId: null,
 			activeBrowserTabId: null,
+			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 		};
@@ -2024,6 +2076,86 @@ export function closeBrowserTab(session: Session, tabId: string): CloseBrowserTa
 	return closeUnifiedNonAiTab(session, tabId, 'browser');
 }
 
+export interface CloseSketchTabResult {
+	closedTabEntry: ClosedTabEntry;
+	session: Session;
+}
+
+/**
+ * Close a Sketch Book tab. Only the tab goes: the sketch file and the live
+ * `SketchSession` (room socket, bot) stay, so Cmd+Shift+T or reopening the
+ * sketch brings the same drawing back. When the closed tab was the visible one,
+ * the left neighbor in the navigable order takes over, like every other close.
+ */
+export function closeSketchTab(session: Session, tabId: string): CloseSketchTabResult | null {
+	const tabToClose = session?.sketchTabs?.find((tab) => tab.id === tabId);
+	if (!tabToClose) return null;
+
+	const repairedOrder = getRepairedUnifiedTabOrder(session);
+	const isClosed = (ref: UnifiedTabRef) => ref.type === 'sketch' && ref.id === tabId;
+	const unifiedIndex = repairedOrder.findIndex(isClosed);
+	const closedTabEntry: ClosedTabEntry = {
+		type: 'sketch',
+		tab: { ...tabToClose },
+		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
+		closedAt: Date.now(),
+	};
+	const updatedUnifiedTabOrder = repairedOrder.filter((ref) => !isClosed(ref));
+
+	let focusPatch: Partial<Session> = {};
+	if (session.activeSketchTabId === tabId) {
+		// Same two coordinate spaces as closeBrowserTab: the neighbor comes from the
+		// NAVIGABLE order, the reopen slot above from the persisted one.
+		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
+		const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(isClosed);
+		const fallbackRef =
+			navigableRemaining.length > 0 && navigableIndex !== -1
+				? navigableRemaining[Math.max(0, navigableIndex - 1)]
+				: (navigableRemaining[0] ?? null);
+		const group =
+			fallbackRef?.type === 'group'
+				? session.tabGroups?.find((candidate) => candidate.id === fallbackRef.id)
+				: undefined;
+		focusPatch = group
+			? groupFocusFields(group)
+			: { activeSketchTabId: null, ...(fallbackRef ? standaloneFocusPatch(fallbackRef) : {}) };
+	}
+
+	return {
+		closedTabEntry,
+		session: ensureAgentHasVisibleTab({
+			...session,
+			sketchTabs: session.sketchTabs!.filter((tab) => tab.id !== tabId),
+			unifiedTabOrder: updatedUnifiedTabOrder,
+			...focusPatch,
+			unifiedClosedTabHistory: [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
+				0,
+				MAX_CLOSED_TAB_HISTORY
+			),
+		}),
+	};
+}
+
+/**
+ * Drop every trace of a DELETED sketch from an agent: each tab pointing at it
+ * closes the way a click closes it, and no closed-tab entry is left behind
+ * for Cmd+Shift+T to reopen onto a record that is gone. Returns the session
+ * unchanged when nothing points at the sketch.
+ */
+export function forgetSketchInSession(session: Session, sketchId: string): Session {
+	const pointsAt = (tab: { sketchId: string }) => tab.sketchId === sketchId;
+	let next = session;
+	for (const tab of session.sketchTabs ?? []) {
+		if (pointsAt(tab)) next = closeSketchTab(next, tab.id)?.session ?? next;
+	}
+	const history = next.unifiedClosedTabHistory ?? [];
+	const keptHistory = history.filter((entry) => entry.type !== 'sketch' || !pointsAt(entry.tab));
+	if (keptHistory.length !== history.length) {
+		next = { ...next, unifiedClosedTabHistory: keptHistory };
+	}
+	return next;
+}
+
 /**
  * Add an AI tab to the unified closed tab history.
  * This should be called when closing an AI tab to enable Cmd+Shift+T for all tab types.
@@ -2062,7 +2194,7 @@ export function addAiTabToUnifiedHistory(
  * Result of reopening a tab from unified closed tab history.
  */
 export interface ReopenUnifiedClosedTabResult {
-	tabType: 'ai' | 'file' | 'browser' | 'terminal'; // Type of tab that was reopened
+	tabType: 'ai' | 'file' | 'browser' | 'sketch' | 'terminal'; // Type of tab that was reopened
 	tabId: string; // ID of the restored or existing tab
 	session: Session; // Updated session with tab restored/selected
 	wasDuplicate: boolean; // True if we switched to an existing tab instead of restoring
@@ -2336,6 +2468,7 @@ export function reopenUnifiedClosedTab(
 					...session,
 					activeFileTabId: existingTab.id,
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					unifiedTabOrder: ensureInUnifiedTabOrder(session.unifiedTabOrder, 'file', existingTab.id),
 					unifiedClosedTabHistory: remainingHistory,
 				},
@@ -2383,6 +2516,7 @@ export function reopenUnifiedClosedTab(
 				filePreviewTabs: updatedFilePreviewTabs,
 				activeFileTabId: restoredTab.id,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				unifiedTabOrder: updatedUnifiedTabOrder,
 				unifiedClosedTabHistory: remainingHistory,
 			},
@@ -2428,6 +2562,47 @@ export function reopenUnifiedClosedTab(
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 				unifiedTabOrder: updatedUnifiedTabOrder,
+				unifiedClosedTabHistory: remainingHistory,
+			},
+			wasDuplicate: false,
+		};
+	} else if (closedEntry.type === 'sketch') {
+		// A sketch tab only points at a sketch, so reopening never touches the
+		// drawing. A sketch already open in another tab is focused, not doubled.
+		const existingTab = (session.sketchTabs || []).find(
+			(tab) => tab.sketchId === closedEntry.tab.sketchId
+		);
+		if (existingTab) {
+			return {
+				tabType: 'sketch',
+				tabId: existingTab.id,
+				session: {
+					...session,
+					...sketchTabFocusFields(existingTab.id),
+					unifiedTabOrder: ensureInUnifiedTabOrder(
+						session.unifiedTabOrder,
+						'sketch',
+						existingTab.id
+					),
+					unifiedClosedTabHistory: remainingHistory,
+				},
+				wasDuplicate: true,
+			};
+		}
+		const restoredTab: SketchTab = { ...closedEntry.tab, id: generateId() };
+		const targetUnifiedIndex = Math.min(closedEntry.unifiedIndex, session.unifiedTabOrder.length);
+		return {
+			tabType: 'sketch',
+			tabId: restoredTab.id,
+			session: {
+				...session,
+				sketchTabs: [...(session.sketchTabs || []), restoredTab],
+				...sketchTabFocusFields(restoredTab.id),
+				unifiedTabOrder: [
+					...session.unifiedTabOrder.slice(0, targetUnifiedIndex),
+					{ type: 'sketch', id: restoredTab.id },
+					...session.unifiedTabOrder.slice(targetUnifiedIndex),
+				],
 				unifiedClosedTabHistory: remainingHistory,
 			},
 			wasDuplicate: false,
@@ -2592,6 +2767,7 @@ export function setActiveTab(session: Session, tabId: string): SetActiveTabResul
 				activeTabId: tabId,
 				activeFileTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 			},
@@ -2606,6 +2782,7 @@ export function setActiveTab(session: Session, tabId: string): SetActiveTabResul
 		session.activeTabId === tabId &&
 		session.activeFileTabId === null &&
 		session.activeBrowserTabId === null &&
+		!session.activeSketchTabId &&
 		session.activeTerminalTabId === null &&
 		session.activeGroupId == null &&
 		session.inputMode === 'ai'
@@ -2845,7 +3022,7 @@ export function navigateToLastTab(
  * Result of navigating to a unified tab (can be AI or file tab).
  */
 export interface NavigateToUnifiedTabResult {
-	type: 'ai' | 'file' | 'browser' | 'terminal' | 'group';
+	type: 'ai' | 'file' | 'browser' | 'sketch' | 'terminal' | 'group';
 	id: string;
 	session: Session;
 }
@@ -2878,6 +3055,7 @@ function isUnifiedTabRefFocused(session: Session, ref: UnifiedTabRef): boolean {
 				session.activeTabId === ref.id &&
 				session.activeFileTabId === null &&
 				session.activeBrowserTabId === null &&
+				!session.activeSketchTabId &&
 				session.activeTerminalTabId === null &&
 				session.activeGroupId == null &&
 				session.inputMode === 'ai'
@@ -2898,11 +3076,22 @@ function isUnifiedTabRefFocused(session: Session, ref: UnifiedTabRef): boolean {
 				session.activeGroupId == null &&
 				session.inputMode === 'ai'
 			);
+		// Every id that outranks a sketch must be clear before this counts as a no-op.
+		case 'sketch':
+			return (
+				session.activeSketchTabId === ref.id &&
+				session.activeFileTabId === null &&
+				session.activeBrowserTabId === null &&
+				session.activeTerminalTabId === null &&
+				session.activeGroupId == null &&
+				session.inputMode === 'ai'
+			);
 		case 'group':
 			return (
 				session.activeGroupId === ref.id &&
 				session.activeFileTabId === null &&
 				session.activeBrowserTabId === null &&
+				!session.activeSketchTabId &&
 				session.activeTerminalTabId === null &&
 				session.inputMode === 'ai'
 			);
@@ -2939,6 +3128,8 @@ export function navigateToUnifiedTabByIndex(
 		if (!session.filePreviewTabs.some((t) => t.id === targetTabRef.id)) return null;
 	} else if (targetTabRef.type === 'browser') {
 		if (!(session.browserTabs || []).some((t) => t.id === targetTabRef.id)) return null;
+	} else if (targetTabRef.type === 'sketch') {
+		if (!(session.sketchTabs || []).some((t) => t.id === targetTabRef.id)) return null;
 	} else if (targetTabRef.type === 'group') {
 		group = (session.tabGroups || []).find((g) => g.id === targetTabRef.id);
 		if (!group) return null;
@@ -2967,7 +3158,7 @@ export function navigateToUnifiedTabByIndex(
  * in navigateToUnifiedTabByIndex. Returns null when the tab no longer exists.
  *
  * Used by breadcrumb navigation (back/forward) to restore a previously-visited
- * tab of any kind (ai, file, browser, terminal).
+ * tab of any kind (ai, file, browser, sketch, terminal).
  *
  * @param session - The Maestro session
  * @param tabKind - The kind of tab to activate

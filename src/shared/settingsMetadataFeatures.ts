@@ -182,6 +182,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 		category: 'advanced',
 	},
+	sketchBook: {
+		description:
+			'Sketch Book settings. cloudScreenConsent holds the consent to screen guest text on a cloud System One engine: { jev?: {grantedAt}, openjev?: {host, grantedAt} } (grantedAt in ms; OpenJev consent is bound to its host). Granted only with a confirmation: use "maestro-cli sketch screening-consent grant|revoke --engine jev|openjev".',
+		type: 'object',
+		default: {},
+		category: 'advanced',
+	},
 	ompWorkbenchSettings: {
 		description:
 			'Native Workbench settings: persistent warm RPC/ACP sessions, auto-native harness routing, lean interactive wrapper, live status indicators, editable live todos, working-directory delete path guards, and >100 MB transcript streaming.',

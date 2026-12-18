@@ -73,6 +73,11 @@ import {
 	type ThroughputGaugeSettings,
 } from '../../shared/throughputGauge';
 import {
+	SKETCH_BOOK_SETTINGS_KEY,
+	normalizeSketchBookSettings,
+	type SketchBookSettings,
+} from '../../shared/sketch/cloud-consent';
+import {
 	OMP_WORKBENCH_SETTINGS_KEY,
 	resolveOmpWorkbenchSettings,
 	type OmpWorkbenchSettings,
@@ -801,6 +806,7 @@ export interface SettingsStoreState
 	preventSleepEnabled: boolean;
 	preventDisplaySleepEnabled: boolean;
 	throughputGaugeSettings: ThroughputGaugeSettings;
+	sketchBookSettings: SketchBookSettings;
 	ompWorkbenchSettings: OmpWorkbenchSettings;
 	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
 	pianolaAutoWatchNewAgents: boolean;
@@ -833,6 +839,8 @@ export interface SettingsStoreActions
 	setPersistentWebLink: (value: boolean) => Promise<void>;
 	/** Resolves once the write lands on disk (`false` when it failed), for `maestro-cli throughput-gauge set`. */
 	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
+	/** Sketch Book settings; main follows a consent change (revoke) through the store's change event. */
+	setSketchBookSettings: (value: SketchBookSettings) => void;
 	setOmpWorkbenchSettings: (value: OmpWorkbenchSettings) => Promise<boolean>;
 	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
 	setPianolaAutoFixEnabled: (value: boolean) => Promise<void>;
@@ -995,6 +1003,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		preventSleepEnabled: false,
 		preventDisplaySleepEnabled: false,
 		throughputGaugeSettings: resolveThroughputGaugeSettings(undefined),
+		sketchBookSettings: {},
 		ompWorkbenchSettings: resolveOmpWorkbenchSettings(undefined),
 		filePreviewToolbarVisibility: { ...DEFAULT_FILE_PREVIEW_TOOLBAR_VISIBILITY },
 		pianolaAutoWatchNewAgents: false,
@@ -1174,6 +1183,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setThroughputGaugeSettings: (value) => {
 			set({ throughputGaugeSettings: value });
 			return window.maestro.settings.set(THROUGHPUT_GAUGE_SETTINGS_KEY, value);
+		},
+
+		setSketchBookSettings: (value) => {
+			set({ sketchBookSettings: value });
+			window.maestro.settings.set(SKETCH_BOOK_SETTINGS_KEY, value);
 		},
 
 		setOmpWorkbenchSettings: (value) => {
@@ -1968,6 +1982,11 @@ export async function loadAllSettings(): Promise<void> {
 			patch.throughputGaugeSettings = resolveThroughputGaugeSettings(
 				allSettings[THROUGHPUT_GAUGE_SETTINGS_KEY]
 			);
+		}
+
+		// Sketch Book settings (the cloud screening consent; malformed entries read as no consent)
+		if (allSettings[SKETCH_BOOK_SETTINGS_KEY] !== undefined) {
+			patch.sketchBookSettings = normalizeSketchBookSettings(allSettings[SKETCH_BOOK_SETTINGS_KEY]);
 		}
 
 		// OMP Workbench settings

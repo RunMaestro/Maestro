@@ -44,6 +44,7 @@ export interface SpawnProcessConfig {
 	 *  when any of that cannot hold. Grok only. */
 	grokNativeCommand?: GrokAcpNativeCommandIntent;
 	readOnlyMode?: boolean; // For read-only/plan mode
+	sketchRestricted?: boolean; // A Sketch Book restricted turn: read-only with the provider's sketch recipe (restricted-posture.ts)
 	modelId?: string; // For model selection
 	yoloMode?: boolean; // For YOLO/full-access mode (bypasses confirmations)
 	permissionMode?: 'full' | 'standard' | 'readonly'; // 3-way permission mode (overrides readOnlyMode/yoloMode)

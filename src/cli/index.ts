@@ -173,6 +173,30 @@ const accountSwitch = lazyFn('extra', 'accountSwitch');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
 const curtainsCmd = lazyNs('core', 'curtainsCmd');
+const sketchAudit = lazyFn('extra', 'sketchAudit');
+const sketchBotDecision = lazyFn('extra', 'sketchBotDecision');
+const sketchBotPolicy = lazyFn('extra', 'sketchBotPolicy');
+const sketchChat = lazyFn('extra', 'sketchChat');
+const sketchDelete = lazyFn('extra', 'sketchDelete');
+const sketchExport = lazyFn('extra', 'sketchExport');
+const sketchKick = lazyFn('extra', 'sketchKick');
+const sketchLink = lazyFn('extra', 'sketchLink');
+const sketchList = lazyFn('extra', 'sketchList');
+const sketchNew = lazyFn('extra', 'sketchNew');
+const sketchOpen = lazyFn('extra', 'sketchOpen');
+const sketchOwner = lazyFn('extra', 'sketchOwner');
+const sketchRead = lazyFn('extra', 'sketchRead');
+const sketchRename = lazyFn('extra', 'sketchRename');
+const sketchRequests = lazyFn('extra', 'sketchRequests');
+const sketchResetLink = lazyFn('extra', 'sketchResetLink');
+const sketchRevokeLink = lazyFn('extra', 'sketchRevokeLink');
+const sketchRotate = lazyFn('extra', 'sketchRotate');
+const sketchScreeningConsent = lazyFn('extra', 'sketchScreeningConsent');
+const sketchShare = lazyFn('extra', 'sketchShare');
+const sketchStats = lazyFn('extra', 'sketchStats');
+const sketchUnlock = lazyFn('extra', 'sketchUnlock');
+const sketchUnshare = lazyFn('extra', 'sketchUnshare');
+const sketchUnsuspend = lazyFn('extra', 'sketchUnsuspend');
 const navCmd = lazyNs('core', 'navCmd');
 const sessionList = lazyFn('extra', 'sessionList');
 const sessionShow = lazyFn('extra', 'sessionShow');
@@ -1384,7 +1408,7 @@ registerSubcommands(
 				'--sub-tab <sub-tab>': 'Deep-link to a tab inside that tab (needs --tab)',
 				'-g, --group <id>':
 					'Open the surface on one agent group (Delegation Graph, Group Settings)',
-				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent)",
+				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent, Sketch Books)",
 				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
@@ -5752,6 +5776,243 @@ registerGroup(
 	},
 	{ json: true }
 );
+
+// Sketch Book commands - the verbs that need no room (spec section 9). Each
+// rides `sketch_command` to the SketchService the Sketch tab uses.
+const sketchCmd = encoreCommand(program, 'sketch', 'sketchBook', encoreFlags).description(
+	'Sketch Book: create, list, open, rename, delete, read, export and share Excalidraw whiteboards owned by an agent, answer @bot requests, run the shared room (stats, kick, unlock, unsuspend, audit), and manage cloud screening consent'
+);
+
+sketchCmd
+	.command('new')
+	.description('Create a sketch owned by a local agent and open it in a background tab there')
+	.requiredOption('--agent <id>', 'Agent that owns the sketch (local agents only)')
+	.option('--name <name>', 'Sketch name (default: "Untitled Sketch")')
+	.option('--background', 'Open the tab without moving the view (the default)')
+	.option('--focus', 'Show the new sketch: switch to its agent and tab')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchNew(options));
+
+sketchCmd
+	.command('list')
+	.description('List every sketch, or the sketches one agent owns')
+	.option('--agent <id>', 'Only the sketches this agent owns')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchList(options));
+
+sketchCmd
+	.command('open <sketchId>')
+	.description('Show a sketch in a tab on the agent that owns it')
+	.option('--background', 'Add the tab without moving the view')
+	.option('--focus', 'Switch to the agent and tab (the default)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchOpen(sketchId, options));
+
+sketchCmd
+	.command('rename <sketchId> <name>')
+	.description('Rename a sketch (its tabs keep their own labels)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, name, options) => sketchRename(sketchId, name, options));
+
+sketchCmd
+	.command('delete <sketchId>')
+	.description(
+		'Delete a sketch and close its tabs. Refused while it is shared. An agent caller gets a desktop confirmation'
+	)
+	.option('--yes', 'Delete without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchDelete(sketchId, options));
+
+sketchCmd
+	.command('read <sketchId>')
+	.description('Print the saved board: a summary of shapes and connections, or its elements')
+	.option('--format <format>', 'summary or elements', 'summary')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchRead(sketchId, options));
+
+sketchCmd
+	.command('export <sketchId>')
+	.description('Write the saved board to a file as PNG, SVG or Excalidraw JSON')
+	.requiredOption('--format <format>', 'png, svg or json')
+	.requiredOption('--output <path>', 'File to write (relative paths resolve against the cwd)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchExport(sketchId, options));
+
+sketchCmd
+	.command('screening-consent <op>')
+	.description(
+		'grant, revoke or show your consent to screen guest text on a cloud engine (Jev, OpenJev). An agent caller gets a desktop confirmation'
+	)
+	.option('--engine <engine>', 'jev or openjev (grant and revoke)')
+	.option('--yes', 'Grant without the terminal prompt (you have read what it sends)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((op, options) => sketchScreeningConsent(op, options));
+
+sketchCmd
+	.command('share <sketchId>')
+	.description(
+		'Share a sketch on RunMaestro.ai and print a new link (the room on the first share). An agent caller gets a desktop confirmation'
+	)
+	.option('--role <role>', 'rw (view and edit, the default) or ro (view only)')
+	.option('--expires-days <days>', 'Days until the link expires (default 7 for rw, 30 for ro)')
+	.option('--label <label>', 'A name for the link, shown in the Collaborate panel')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchShare(sketchId, options));
+
+sketchCmd
+	.command('unshare <sketchId>')
+	.description(
+		'Stop sharing: delete the room on RunMaestro.ai (the sketch stays). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchUnshare(sketchId, options));
+
+sketchCmd
+	.command('revoke-link <sketchId> <capId>')
+	.description(
+		'Revoke one share link (its id is in sketch share and sketch list --json). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchRevokeLink(sketchId, capId, options));
+
+sketchCmd
+	.command('link <sketchId> <capId>')
+	.description(
+		"Print a live share link again (the Collaborate panel's Copy link). An agent caller gets a desktop confirmation"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchLink(sketchId, capId, options));
+
+sketchCmd
+	.command('reset-link <sketchId> <capId>')
+	.description(
+		'Revoke one share link and print its replacement with the same access. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchResetLink(sketchId, capId, options));
+
+sketchCmd
+	.command('rotate <sketchId>')
+	.description(
+		'Reset all access: revoke every link, clear the room, re-upload under a new key. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchRotate(sketchId, options));
+
+sketchCmd
+	.command('owner <op>')
+	.description("status, register or sign-out: this device's RunMaestro.ai sign-in for sharing")
+	.option('--email <address>', 'The address to confirm (register)')
+	.option('--wait', 'Wait for the confirmation link to be clicked (register, up to 15 minutes)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((op, options) => sketchOwner(op, options));
+
+sketchCmd
+	.command('chat <sketchId> [message...]')
+	.description(
+		"Read a sketch's chat, or post a message as you first. A message that starts with @bot asks the agent; anything else goes to the room. An agent caller's post gets a desktop confirmation, and an agent caller never reads a guest's text"
+	)
+	.option('--last <n>', 'How many of the newest messages to print (default 20)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, message, options) => sketchChat(sketchId, message ?? [], options));
+
+sketchCmd
+	.command('requests')
+	.description(
+		'List open @bot requests: approvals, running turns, held replies, and your messages that can run with full access'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchRequests(options));
+
+sketchCmd
+	.command('approve <replyTo>')
+	.description(
+		'Run a guest @bot request (the approval chip): restricted posture. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('approve', replyTo, options));
+
+sketchCmd
+	.command('deny <replyTo>')
+	.description('Deny a guest @bot request (the approval chip); it counts toward their lockout')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('deny', replyTo, options));
+
+sketchCmd
+	.command('escalate <replyTo>')
+	.description(
+		'Run with full access: run your own @bot message again once, after a guest edit made it restricted. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('escalate', replyTo, options));
+
+sketchCmd
+	.command('publish <replyTo>')
+	.description(
+		'Publish anyway: post a bot reply the outbound screen held. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('publish', replyTo, options));
+
+sketchCmd
+	.command('discard <replyTo>')
+	.description('Discard a held bot reply: the request ends as failed')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('discard', replyTo, options));
+
+sketchCmd
+	.command('bot-policy <sketchId> [policy]')
+	.description(
+		'Who may ask the agent: conductor (only you) or writers (read-write guests too, each request needs your approval). No policy prints it. An agent setting writers gets a desktop confirmation'
+	)
+	.option(
+		'--yes',
+		'Turn writers on without the terminal confirmation (after reading what it allows)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, policy, options) => sketchBotPolicy(sketchId, policy, options));
+
+sketchCmd
+	.command('stats <sketchId>')
+	.description(
+		"Print the shared sketch's room (the Collaborate panel): screening, members with their counters and lock state, links with expiry and @bot suspension"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchStats(sketchId, options));
+
+sketchCmd
+	.command('kick <sketchId> <actorId>')
+	.description(
+		'Disconnect a guest and block that device for a while (60 minutes by default). Temporary: revoke the link to keep someone out'
+	)
+	.option('--minutes <minutes>', 'How long the device stays blocked, 1 to 1440 (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, actorId, options) => sketchKick(sketchId, actorId, options));
+
+sketchCmd
+	.command('unlock <sketchId> <actorId>')
+	.description(
+		"Clear a guest's lockout (3 rejected @bot requests in a row) so they may ask the agent again. An agent caller gets a desktop confirmation"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, actorId, options) => sketchUnlock(sketchId, actorId, options));
+
+sketchCmd
+	.command('unsuspend <sketchId> <capId>')
+	.description(
+		'Give a link back its @bot access after the server suspended it (5 rejected requests). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchUnsuspend(sketchId, capId, options));
+
+sketchCmd
+	.command('audit <sketchId>')
+	.description(
+		"Print the guardrail's audit log for a sketch: every screening decision (never the text), and the elements withheld as flagged"
+	)
+	.option('--flagged', 'Only the elements whose newest decision is flagged')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchAudit(sketchId, options));
 
 // Quick Chat commands - the hotkey-summoned floating chat window
 const qcSimple = (
